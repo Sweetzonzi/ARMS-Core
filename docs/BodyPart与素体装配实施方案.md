@@ -258,7 +258,7 @@ Machine-Max 用 `RotationOrder.XYZ` 建关节，并在写入原生 `yr` 限位�
 
 活动区间参考成人关节测量，并为模型选取独立轴限位。平衡姿态取低头 10°、肩前屈 30° / 外展 20° / 内旋 20°、屈肘 65°、屈髋 30° / 外展 10°、屈膝 40°。这些角度取自 NASA STS‑57 表 1 所展示的姿态趋势，向较舒展、手臂靠近身体的形态取值。见 [CDC 成人关节活动范围](https://archive.cdc.gov/www_cdc_gov/ncbddd/jointrom/index_1715172647.html)、[颈部活动度测量](https://pmc.ncbi.nlm.nih.gov/articles/PMC6341704/)、[肩部主动活动度测量](https://pmc.ncbi.nlm.nih.gov/articles/PMC9937824/) 和 [NASA/TM-2003-104805 表 1](https://ntrs.nasa.gov/api/citations/20040200967/downloads/20040200967.pdf)。
 
-`lower_limit`、`upper_limit` 和 `equilibrium` 用度，`stiffness` 用 N·m/度，`damping` 用 N·m·s/度。未声明的自由度锁定。直伸姿态与 `equilibrium` 的角差提供被动弹簧的初始力矩，大小约为刚度乘角差。弹簧增益按人形零件的估算惯量起步，最终姿态与回弹速度取决于零件惯量、重力和碰撞。主动马达接管哪个轴，就暂时关闭该轴的被动弹簧，释放马达时恢复弹簧。参数写入见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#adjustJoint`，单轴切换见 `common/control/presentation/MechaBodyAnimation.java#Drive`。
+`lower_limit`、`upper_limit` 和 `equilibrium` 用度，`stiffness` 用 N·m/度，`damping` 用 N·m·s/度。未声明的自由度锁定。直伸姿态与 `equilibrium` 的角差提供被动弹簧的初始力矩，大小约为刚度乘角差。弹簧增益按人形零件的估算惯量起步，最终姿态与回弹速度取决于零件惯量、重力和碰撞。Machine-Max 的 `JointDriverSubsystem` 接管连接点配置的伺服轴，并在停止驱动时恢复其原有马达状态；弹簧仍由连接点配置决定。参数写入见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#adjustJoint`。
 
 ## 6. 后续字段与动画接线
 
@@ -273,37 +273,21 @@ Machine-Max 用 `RotationOrder.XYZ` 建关节，并在写入原生 `yr` 限位�
 
 整机配置的既有入口为 `common/control/attr/MechAttr.java#MechAttr` 存根，总体分工见 `docs/总体设计文档.md` §3.5。表中内容不进入首版 Codec。
 
-### 6.2 用同一 Locator 的动画差值驱动关节
+### 6.2 关节动画驱动：复用 Machine-Max 子系统
 
-使用 Locator 作为动画目标时，每个关节由配置指定驱动端。直接读取该端的 `locator` 所引用的模型定位器。装配点存在或转角为零均不代表马达启用。AllBody 从共享动画的原腿骨取得目标，见 §6.3。
+关节目标由关节所在 Part 的本地动画姿态提供，驱动生命周期交给 Machine-Max `JointDriverSubsystem`。每个关节驱动定义通过 Part 连接点中的 Locator 读取本地混合姿态，并按子系统定义的轴、力矩和速度限制驱动对应 Connector；没有对应驱动定义的连接点保持被动。ARMS 不再自行采样中央动画骨骼、换算关节坐标或直接写马达。
 
-例如躯干的肩部 Connector 引用随 `shoulder_drive` 骨骼运动的 Locator；上臂的肘部 Connector 引用随 `elbow_drive` 骨骼运动的 Locator。驱动骨骼属于该 Connector 所在 SubPart 的骨骼范围，并能相对基准骨骼转动。若 Locator 固定在基准骨骼上，其局部变化为零。内部关节也可以按同一规则驱动，地址始终是具体 SubPart 和 Connector。
+AllBody 的髋、膝驱动定义位于 `src/main/resources/spark_modules/arms_core.builtin/arms_core/subsystems/joint_driver/`。驱动器与高级连接器都由关节父侧 SubPart 持有：躯干驱动髋关节，大腿驱动膝关节；对应子件只保留简单连接器。躯干模型中的无几何 `LeftLeg` / `RightLeg` 骨骼复用 AllBody 的动画轨道作为髋 Locator 的骨骼链；大腿模型延伸至无几何 `LeftLowerLeg` / `RightLowerLeg` 骨骼，膝 Locator 随屈膝轨道移动，小腿 SubPart 则以该骨骼为 `start_bone` 并提供简单插头。具体连接见 §6.3。`ArmsCore` 先推进中央状态机，再推进每个 Part 的动画控制器，最后调用 `SubsystemController#postAnimationPhysicsTick`，使驱动在本物理子步读取已混合的父侧 Part 姿态。关闭、拆卸或切换子系统时由 Machine-Max 管理驱动马达状态恢复。
 
-以列向量变换记号表示，`M(t)` 是同一个 Locator 在模型空间的姿态，`B(t)` 是驱动端 SubPart 的基准坐标系在同一模型空间的姿态。两者使用同一份混合姿态求值。基准可取 `start_bone` 加静止时确定的质心偏移。求得局部姿态后，先提取刚性旋转再求差：
+### 6.3 AllBody 的中央状态机与 Part 动画
 
-```text
-L0   = inverse(B(0)) × M(0)       # 静止模型姿态，可缓存
-Lt   = inverse(B(t)) × M(t)       # 本物理步的混合动画姿态
-Δloc = inverse(rotation(L0)) × rotation(Lt)
-```
+无参 `/arms spawn` 使用 `arms_core:allbody_joint_test`。`common/ArmsCore.java` 在所有 Part 与子系统构造完成后，将中央 `MechaBodyAnimation` 和全部 Part 一次性注入 `MechaAnimPresenter`。中央姿态状态机对每个动画目标执行同一状态切换；每个 Part 保留自己的 `AnimController`、`MechMolangContext` 和模型姿态。动画解析复用 Machine-Max / Spark 已有的三级查找：Part 本地动画集优先，其次是当前素体的中央动画集，最后是引擎内置动画集。Part 本地集缺动画时才回退中央集，不复制中央骨骼姿态，也不重复混合。缺少本地动画时，中央集提供共享内容包动画；如果中央集也没有该动画，则由引擎内置集兜底。
 
-这里的 `0` 指无动画的模型静止姿态，不是动画片段的第一帧。驱动端整个刚体转动时，Locator 与基准一起动，这部分在局部计算中抵消。直接比较两份世界矩阵会把父件整体转动误计为目标转角。
+`common/ArmsCore.java#prePhysicsTick` 先推进中央状态机，再调用每个 `AbstractPart#onPrePhysicsTick` 混合该 Part 的动画，最后由 `SubsystemController#postAnimationPhysicsTick` 调用关节驱动。髋驱动挂在躯干父 SubPart，Locator 骨骼链为 `AllBody -> DownBody -> LeftLeg/RightLeg`；大腿侧仅是简单插头。膝驱动挂在大腿父 SubPart，Locator 随大腿模型内的 `LeftLowerLeg/RightLowerLeg` 动画骨骼；小腿 SubPart 从同名骨骼起算并仅提供简单插头。父侧高级 Connector 与驱动器同属一个 SubPart，`JointDriverSubsystem` 按静态定义中的 XR 力矩和速度限制驱动关节。定义位于 `arms_core/subsystems/joint_driver/`，连接配置位于 `arms_core/parts/allbody_torso.json`、`allbody_thigh.json` 与 `allbody_shin.json`。旧 `MechaBodyAnimation#Drive` 已删除，关节不再由中央动画体直接写马达。
 
-把 `Δloc` 换算到实际安装的关节轴，按该约束的旋转顺序、符号和限位写马达目标。若 `C` 是「关节参考系 → 静止 Locator 参考系」的旋转，则目标增量是 `inverse(C) × Δloc × C`；`C` 需计入装配对齐与 MM 的关节构造约定，见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#attachJoint`。首版转轴只消费旋转，平移和缩放不改枢轴，`actualTransform` 保持装配时确定的参考系。关闭驱动时关节保留，肢体可受重力与外力运动。
+每个 `BodyPart` 在构造时绑定本地 `MechaMolangContext`：Machine-Max 的 `local.*` 仍读取当前 Part，ARMS 的运动与姿态 `q.*` 则从中央动画上下文同步。`client/MechaPlayerRenderer.java#renderBodyParts` 使用 SubPart 的插值刚体矩阵和部件自己的模型与贴图绘制。
 
-服务端先推进动画并混合，再在同一物理子步求目标。可复用 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/animation/model/ModelPose.kt#getSpaceBoneLocatorMatrix` 的矩阵构造规则；现有 getter 读取的是主线程已发布的姿态。引擎在 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/animation/anim/AnimController.kt#physTick` 写内部姿态，在 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/animation/model/BonePose.kt#setChanged` 发布给渲染。物理驱动需要本步混合姿态的读口，采样不受视觉 LOD 影响；仅取目标无需引入 IK 处理器。
-
-每条被驱动边独立取目标，物理求解器处理整张装配图，包括被动支撑边。只断开一条驱动边时停止该马达。含核心的连通分量保留在装配体中，见 §4.1 的分裂规则。
-
-### 6.3 AllBody 的共享动画接线
-
-无参 `/arms spawn` 使用 `arms_core:allbody_joint_test`。`common/ArmsCore.java#bodyAnimation` 在每一端持有一个 bmpt 动画体，`common/ArmsCore.java#tickBody` 在主线程推进动画 tick。`common/control/presentation/MechaAnimPresenter.java#progress` 在物理步推进现有姿态状态机、并行层和骨骼混合。`common/ArmsCore.java#prePhysicsTick` 在混合后调用服务端 `common/control/presentation/MechaBodyAnimation.java#drive`，于同一子步写入关节目标。
-
-bmpt 片段动画化的是大腿和小腿原骨骼。绑定从连接两端的 `start_bone` 取得源骨骼路径。髋路径从 `AllBody` 下方到 `LeftLeg` 或 `RightLeg`，膝路径从大腿下方到 `LeftLowerLeg` 或 `RightLowerLeg`。路径旋转相对于静止姿态求差，再通过子零件静止骨骼、质心和实际关节 B 端参考系换轴。关节仅消费 X 旋转，马达目标按实际关节限位钳制。髋与膝的力矩上限分别为 600 N·m 和 180 N·m，追赶速度上限为 360°/s，见 `common/control/presentation/MechaBodyAnimation.java#Drive`。进入布娃娃状态时恢复动画驱动接管前的马达与弹簧参数。
-
-客户端由 `common/part/BodyPart.java#applySharedAnimation` 按名称复制同一混合姿态的装饰骨骼增量。各 `start_bone` 及其祖先使用静止动画增量，因为该部件的整体运动已由同步的刚体位姿提供。`client/MechaPlayerRenderer.java#renderBodyParts` 使用 SubPart 的插值刚体矩阵和部件自己的模型与贴图绘制。
-
-启动开发客户端后执行 `/arms spawn` 即可检查站立、行走、跑步和蹲伏。`src/test/java/io/github/sweetzonzi/arms_core/common/control/presentation/MechaBodyAnimationTest.java#sharedWalkClipMovesEveryHipAndKneeAlongItsBoneChain` 加载真实 bmpt 模型与 `walk` 片段，确认两髋两膝的源旋转随片段推进而变化。该测试覆盖动画取样与骨骼路径，游戏内观感由客户端验收。
+`src/main/java/io/github/sweetzonzi/arms_core/common/gametest/BodyPartGameTest.java#allBodyFrameConstructsAndRestoresJoints` 验证 AllBody 注册四个 Machine-Max 关节驱动、中央编排器纳入全部 Part，并保留组成恢复验收。客户端站立、行走、跑步和蹲伏观感仍需通过 `/arms spawn` 实机检查。
 
 ## 7. 实施顺序与验收
 

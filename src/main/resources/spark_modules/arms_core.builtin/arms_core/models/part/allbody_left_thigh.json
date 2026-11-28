@@ -1028,12 +1028,17 @@
           }
         },
         {
-          "name": "left_knee_drive",
+          "name": "LeftLowerLeg",
           "parent": "LeftLeg",
           "pivot": [
             2.044,
             9.43725,
             1.1
+          ],
+          "rotation": [
+            2,
+            0,
+            0
           ],
           "locators": {
             "left_knee_socket": {
@@ -1043,7 +1048,7 @@
                 1.1
               ],
               "rotation": [
-                2.0,
+                0.0,
                 0.0,
                 0.0
               ]

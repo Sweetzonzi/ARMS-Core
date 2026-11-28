@@ -338,6 +338,7 @@ public final class MechaCoreRegistry {
         for (ArmsCore core : cores) {
             if (!core.isInLevel()) continue;
             PacketDistributor.sendToPlayer(player, createPayload(core, core.getBoundHostEntityId()));
+            core.getSubsystemController().pushAllTo(core.getAssemblyId(), player);
         }
         ARMS.LOGGER.info("[ARMS-Core] 向玩家 {} 补发维度 {} 的 {} 个装配体",
                 player.getGameProfile().getName(), player.level().dimension().location(), cores.size());

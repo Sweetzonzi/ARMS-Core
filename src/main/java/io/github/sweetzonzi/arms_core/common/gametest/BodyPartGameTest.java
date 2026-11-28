@@ -12,9 +12,11 @@ import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMolangContext;
 import io.github.sweetzonzi.arms_core.common.part.*;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.part.*;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.RegularPart;
 import jme3utilities.math.MyMath;
 import net.minecraft.gametest.framework.GameTest;
@@ -86,6 +88,69 @@ public final class BodyPartGameTest {
             helper.assertTrue(source.getPartMap().size() == 5 && source.getBodyLinks().size() == 4
                             && second.getPartMap().keySet().stream().noneMatch(source.getPartMap()::containsKey),
                     "同一素体的两次构造应产生各自的五个成员和四条边");
+            long jointDrivers = source.getSubsystemController().getAllSubsystems().stream()
+                    .filter(JointDriverSubsystem.class::isInstance).count();
+            var animationTargets = source.getMechaControl().getPresentation().getTargets();
+            helper.assertTrue(jointDrivers == 4
+                            && animationTargets.size() == source.getPartMap().size() + 1
+                            && animationTargets.containsAll(source.getPartMap().values())
+                            && source.getPartMap().values().stream()
+                            .allMatch(part -> part.getMolangContext() instanceof MechaMolangContext),
+                    "四个关节应注册 Machine-Max 驱动，中央动画应调度每个 Part 的本地上下文");
+            var torso = source.getCorePart();
+            var leftThigh = findPartByModel(source, "arms_core:allbody_left_thigh");
+            var rightThigh = findPartByModel(source, "arms_core:allbody_right_thigh");
+            var leftShin = findPartByModel(source, "arms_core:allbody_left_shin");
+            var rightShin = findPartByModel(source, "arms_core:allbody_right_shin");
+            var leftHip = source.getBodyLinks().stream()
+                    .filter(link -> link.advanced().name.equals("left_hip_socket")).findFirst().orElseThrow();
+            var rightHip = source.getBodyLinks().stream()
+                    .filter(link -> link.advanced().name.equals("right_hip_socket")).findFirst().orElseThrow();
+            var leftKnee = source.getBodyLinks().stream()
+                    .filter(link -> link.advanced().name.equals("left_knee_socket")).findFirst().orElseThrow();
+            var rightKnee = source.getBodyLinks().stream()
+                    .filter(link -> link.advanced().name.equals("right_knee_socket")).findFirst().orElseThrow();
+            var leftHipDriver = torso.rootSubPart.findOwnSubsystem("subsystem.arms_core.left_hip_driver");
+            var rightHipDriver = torso.rootSubPart.findOwnSubsystem("subsystem.arms_core.right_hip_driver");
+            var leftKneeDriver = leftThigh.rootSubPart.findOwnSubsystem("subsystem.arms_core.left_knee_driver");
+            var rightKneeDriver = rightThigh.rootSubPart.findOwnSubsystem("subsystem.arms_core.right_knee_driver");
+            var torsoModel = torso.modelController.getModel();
+            var leftThighModel = leftThigh.modelController.getModel();
+            var rightThighModel = rightThigh.modelController.getModel();
+            var leftHipLocator = torsoModel == null ? null
+                    : torsoModel.getOrigin().getLocators().get("left_hip_socket");
+            var rightHipLocator = torsoModel == null ? null
+                    : torsoModel.getOrigin().getLocators().get("right_hip_socket");
+            var leftKneeLocator = leftThighModel == null ? null
+                    : leftThighModel.getOrigin().getLocators().get("left_knee_socket");
+            var rightKneeLocator = rightThighModel == null ? null
+                    : rightThighModel.getOrigin().getLocators().get("right_knee_socket");
+            helper.assertTrue(leftHip.advanced().subPart.part == torso
+                            && leftHip.simple().subPart.part == leftThigh
+                            && leftHipDriver instanceof JointDriverSubsystem leftHipJointDriver
+                            && leftHipJointDriver.connector == leftHip.advanced()
+                            && leftThigh.rootSubPart.attr.startBone.equals("LeftLeg")
+                            && leftHipLocator != null && leftHipLocator.getBone().getName().equals("LeftLeg")
+                            && rightHip.advanced().subPart.part == torso
+                            && rightHip.simple().subPart.part == rightThigh
+                            && rightHipDriver instanceof JointDriverSubsystem rightHipJointDriver
+                            && rightHipJointDriver.connector == rightHip.advanced()
+                            && rightThigh.rootSubPart.attr.startBone.equals("RightLeg")
+                            && rightHipLocator != null && rightHipLocator.getBone().getName().equals("RightLeg"),
+                    "髋驱动与高级连接点应位于躯干父 SubPart，并读取腿根动画骨骼");
+            helper.assertTrue(leftKnee.advanced().subPart.part == leftThigh
+                            && leftKnee.simple().subPart.part == leftShin
+                            && leftKneeDriver instanceof JointDriverSubsystem leftKneeJointDriver
+                            && leftKneeJointDriver.connector == leftKnee.advanced()
+                            && leftShin.rootSubPart.attr.startBone.equals("LeftLowerLeg")
+                            && leftKneeLocator != null && leftKneeLocator.getBone().getName().equals("LeftLowerLeg")
+                            && rightKnee.advanced().subPart.part == rightThigh
+                            && rightKnee.simple().subPart.part == rightShin
+                            && rightKneeDriver instanceof JointDriverSubsystem rightKneeJointDriver
+                            && rightKneeJointDriver.connector == rightKnee.advanced()
+                            && rightShin.rootSubPart.attr.startBone.equals("RightLowerLeg")
+                            && rightKneeLocator != null && rightKneeLocator.getBone().getName().equals("RightLowerLeg"),
+                    "膝驱动应位于大腿父 SubPart，小腿从下肢骨骼起算并只提供简单端");
             helper.assertTrue(source.getCorePart().rootSubPart.body.getPhysicsLocation(null)
                             .subtract(pose.getTranslation()).lengthSquared() < 1e-8f,
                     "核心根应放在调用者指定的锚点");
@@ -95,8 +160,7 @@ public final class BodyPartGameTest {
                                 && !link.advanced().subPart.body.isInWorld() && !link.simple().subPart.body.isInWorld(),
                         "两端应持有同一真实约束，整套身体保持未入世");
             }
-            var knee = source.getBodyLinks().stream()
-                    .filter(link -> link.advanced().name.equals("left_knee_socket")).findFirst().orElseThrow();
+            var knee = leftKnee;
             var shin = knee.simple().subPart.part;
             var before = shin.rootSubPart.body.getTransform(null);
             // 绕当前枢轴弯曲小腿，检验恢复不拿当前弯曲姿态重设关节零位。
@@ -403,5 +467,12 @@ public final class BodyPartGameTest {
             source.disposeBody();
             if (restored != null) restored.disposeBody();
         }
+    }
+
+    private static AbstractPart<?> findPartByModel(ArmsCore core, String model) {
+        var modelId = ResourceLocation.parse(model);
+        return core.getPartMap().values().stream()
+                .filter(part -> part.variant.getModel().equals(modelId))
+                .findFirst().orElseThrow();
     }
 }

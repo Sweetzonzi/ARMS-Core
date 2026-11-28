@@ -80261,12 +80261,17 @@
           ]
         },
         {
-          "name": "left_hip_drive",
-          "parent": "AllBody",
+          "name": "LeftLeg",
+          "parent": "DownBody",
           "pivot": [
             1.969,
             15.886,
             1.0
+          ],
+          "rotation": [
+            -2.0,
+            0.0,
+            0.0
           ],
           "locators": {
             "left_hip_socket": {
@@ -80276,7 +80281,7 @@
                 1.0
               ],
               "rotation": [
-                0.0,
+                2.0,
                 0.0,
                 0.0
               ]
@@ -80284,12 +80289,17 @@
           }
         },
         {
-          "name": "right_hip_drive",
-          "parent": "AllBody",
+          "name": "RightLeg",
+          "parent": "DownBody",
           "pivot": [
             -1.969,
             15.886,
             1.0
+          ],
+          "rotation": [
+            -2.0,
+            0.0,
+            0.0
           ],
           "locators": {
             "right_hip_socket": {
@@ -80299,7 +80309,7 @@
                 1.0
               ],
               "rotation": [
-                0.0,
+                2.0,
                 0.0,
                 0.0
               ]

@@ -1,8 +1,9 @@
 package io.github.sweetzonzi.arms_core.common.control.presentation;
 
 import cn.solarmoon.spark_core.animation.IAnimatable;
-import cn.solarmoon.spark_core.molang.SparkMolangContext;
 import cn.solarmoon.spark_core.molang.runtime.binding.QueryBinding;
+import io.github.sweetzonzi.machine_max.common.mech.molang.MechMolangContext;
+import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
@@ -12,14 +13,12 @@ import org.jetbrains.annotations.Nullable;
 /**
  * 机娘的 MoLang 求值上下文 —— 把内容包用到的 {@code query.*} 落到 ARMS-Core 的真实数据上。
  * <p>
- * 基类 {@link SparkMolangContext} 只提供五个通用查询（{@code anim_time} / {@code lod} 等），
- * 内容包用到的运动与姿态量在引擎里没有来源：未绑定的 {@code query.*} 会被编译成常量 0，
- * 而且它在布尔上下文里会产出非法字节码。本类把这些名字接到本仓库的状态上。
+ * 在 Machine-Max 的 {@link MechMolangContext} 零件上下文上补充机娘运动与姿态查询；
+ * 中央素体动画与每个 Part 共用这些值，但仍各自保留动画体绑定。
  *
- * <h3>为什么泛型取 {@code IAnimatable<ArmsCore>}</h3>
- * 求值对象是装配体 {@link ArmsCore}，经 {@code getEntity().getAnimatable()} 直接取到，
- * 调用方可以直接使用装配体接口。
- * 这条形状与 Machine-Max 的 {@code MechMolangContext} 一致。
+ * <h3>绑定对象</h3>
+ * Part 上下文绑定当前 {@link AbstractPart}，中央素体上下文绑定 {@link ArmsCore}；
+ * Machine-Max 的 {@code local.*} 查询只对 Part 生效，ARMS 的姿态与运动查询则对两者一致。
  *
  * <h3>值的来源与线程约定</h3>
  * 每个量都是「一个 volatile 字段 + 一个发布方法 + 一个只读 {@link QueryBinding}」：
@@ -40,7 +39,7 @@ import org.jetbrains.annotations.Nullable;
  *
  * @author Sweetzonzi
  */
-public class MechaMolangContext extends SparkMolangContext<IAnimatable<ArmsCore>> {
+public class MechaMolangContext extends MechMolangContext {
 
     /** 水平速度 (m/s)，恒非负 */
     private volatile float groundSpeed;
@@ -85,8 +84,24 @@ public class MechaMolangContext extends SparkMolangContext<IAnimatable<ArmsCore>
     /**
      * @param animatable 本上下文服务的动画体
      */
-    public MechaMolangContext(@Nullable IAnimatable<ArmsCore> animatable) {
-        super(animatable);
+    @SuppressWarnings("unchecked")
+    public MechaMolangContext(@Nullable IAnimatable<?> animatable) {
+        super((IAnimatable<AbstractPart<?>>) animatable);
+    }
+
+    public void copyCoreValuesFrom(MechaMolangContext source) {
+        if (source == this) return;
+        groundSpeed = source.groundSpeed;
+        verticalSpeed = source.verticalSpeed;
+        bodyYRotation = source.bodyYRotation;
+        yawSpeed = source.yawSpeed;
+        headXRotation = source.headXRotation;
+        headYRotation = source.headYRotation;
+        positionDeltaX = source.positionDeltaX;
+        positionDeltaY = source.positionDeltaY;
+        positionDeltaZ = source.positionDeltaZ;
+        lifeTime = source.lifeTime;
+        variables = source.variables;
     }
 
     // ==========================================

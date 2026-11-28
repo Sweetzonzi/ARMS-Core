@@ -3,6 +3,7 @@ package io.github.sweetzonzi.arms_core.common.control.presentation;
 import cn.solarmoon.spark_core.animation.IAnimatable;
 import cn.solarmoon.spark_core.animation.anim.AnimGroups;
 import cn.solarmoon.spark_core.animation.anim.AnimInstance;
+import cn.solarmoon.spark_core.animation.anim.AnimState;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimation;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
 import cn.solarmoon.spark_core.animation.model.ModelController;
@@ -16,6 +17,7 @@ import cn.solarmoon.spark_core.molang.SparkMolangContext;
 import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import lombok.Getter;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
@@ -51,8 +53,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link #attach(List)} 发布一个不可变目标列表。
  * {@link #progress(float)} 由物理线程调用，其余字段都只被物理线程访问。
  *
- * AllBody 两端的目标都是 {@link MechaBodyAnimation}。服务端用混合结果驱动关节，
- * 客户端用混合结果更新零件的装饰骨骼。
+ * 中央姿态图广播到整机各 Part；每个目标先查自己的动画集，再回退到 AllBody 动画集。
+ * Part 的本地控制器仍由 Machine-Max 的 Part 生命周期推进。
  *
  * @author Sweetzonzi
  */
@@ -68,7 +70,7 @@ public final class MechaAnimPresenter {
     @Getter
     private volatile List<IAnimatable<?>> targets = List.of();
 
-    /** 是否已注入过。注入是幂等的：第一次非空注入生效，之后不再改变 */
+    /** 是否已注入过。目标在装配体构造完成后一次性发布 */
     private final AtomicBoolean attached = new AtomicBoolean(false);
 
     /** 四台姿态状态机，按 {@link MechaPresentationGraphs#all()} 的顺序 */
@@ -104,7 +106,7 @@ public final class MechaAnimPresenter {
     /**
      * 注入动画目标，幂等。
      * <p>
-     * 每端注入整机动画体。AllBody 的零件读取同一个混合姿态，复用片段时间与过渡权重。
+     * 注入中央动画体（若有）及装配体所有 Part。
      * <p>
      * 空列表无效：它表达的是「还没准备好」，不是一次注入。
      *
@@ -121,7 +123,7 @@ public final class MechaAnimPresenter {
     // ==========================================
 
     /**
-     * 每物理步推进一次：就绪守卫 → 资源失效检查 → 惰性建立 → 状态机推进 → 动画时间推进。
+     * 每物理步推进一次：就绪守卫 → 资源失效检查 → 惰性建立 → 中央状态机推进。
      * <p>
      * <b>必须按物理子步调用，不能按游戏刻调用。</b> {@code AnimInstance#physTick} 每次只推进
      * {@code 1 / tps} 秒，而客户端 {@code tps = 60}、游戏刻是 20 Hz：每游戏刻调用一次会让动画以
@@ -133,12 +135,11 @@ public final class MechaAnimPresenter {
         List<IAnimatable<?>> current = targets;
         if (current.isEmpty()) return;
 
-        // 判据落在目标粒度：某个目标还没好不该拖累其余目标，因此过滤而不是整体返回
         List<IAnimatable<?>> ready = new ArrayList<>(current.size());
         for (IAnimatable<?> target : current) {
-            if (isTargetReady(target)) ready.add(target);
+            if (!isTargetReady(target)) return;
+            ready.add(target);
         }
-        if (ready.isEmpty()) return;
 
         // 资源对象失效：清空并重建，本步不再推进（重建在下一步的 start 里完成）
         if (resourcesReplaced(ready)) {
@@ -151,11 +152,12 @@ public final class MechaAnimPresenter {
             if (!started) return;
         }
 
+        syncPartContexts(current);
         for (MultiAnimStateMachine machine : postureMachines) {
             machine.progress(dt);
         }
         for (IAnimatable<?> target : current) {
-            target.getAnimController().physTick();
+            if (!(target instanceof AbstractPart<?>)) target.getAnimController().physTick();
         }
     }
 
@@ -166,10 +168,8 @@ public final class MechaAnimPresenter {
     /**
      * 目标是否可用于建立表现层。两个条件：
      * <ol>
-     *   <li><b>内容包已读到本模型的模型与动画集</b>——两个 ORIGINS 都有本模型索引的条目，且当前
-     *       模型实例的骨骼姿态非空。动画集与模型是两件独立的事（客户端收到装配体创建包不保证已经
-     *       读到内容包），缺动画集时不建立：常驻层会全部静默跳过而无从重试。</li>
-     *   <li><b>客户端物理级别已建立</b>——用可空入口判空，不用捕获
+     *   <li><b>模型已就绪</b>——动画集可缺省，因为中央回退集可能为目标补足动画。</li>
+     *   <li><b>物理级别已建立</b>——用可空入口判空，不用捕获
      *       {@code getPhysicsLevel()} 的异常：后者在未就绪时抛 IllegalStateException，
      *       拿它做流程控制既慢又会吞掉真正的初始化错误。</li>
      * </ol>
@@ -177,8 +177,6 @@ public final class MechaAnimPresenter {
     private static boolean isTargetReady(IAnimatable<?> target) {
         ModelIndex index = target.getDefaultModelIndex();
         if (!OModel.getORIGINS().containsKey(index)) return false;
-        if (!OAnimationSet.getORIGINS().containsKey(index)) return false;
-
         ModelInstance model = target.getModelController().getModel();
         if (model == null || model.getPose().getBonePoseList().isEmpty()) return false;
 
@@ -193,6 +191,7 @@ public final class MechaAnimPresenter {
     private void start(List<IAnimatable<?>> ready) {
         List<IAnimatable<?>> readyTargets = List.copyOf(ready);
         molangContext = readyTargets.get(0).getMolangContext();
+        OAnimationSet fallbackAnimations = findCentralFallback(readyTargets);
 
         // 把逻辑层与表现层共用的变量容器交给 MoLang 上下文：内容包里的 q.is_in_water / q.is_sneaking
         // 问的是逻辑层的姿态，只有拿到同一个容器才读得到。注入必须早于四台机器——它们在被构造时
@@ -200,9 +199,10 @@ public final class MechaAnimPresenter {
         if (molangContext instanceof MechaMolangContext mechaMolang) {
             mechaMolang.attachVariables(variables);
         }
+        syncPartContexts(readyTargets);
 
-        startPersistentLayers(readyTargets);
-        startPostureMachines(readyTargets);
+        startPersistentLayers(readyTargets, fallbackAnimations);
+        startPostureMachines(readyTargets, fallbackAnimations);
         captureResourceStamps(readyTargets);
         started = true;
     }
@@ -218,11 +218,11 @@ public final class MechaAnimPresenter {
      * 这里是经 {@code AnimInstance#enter()} 投递到物理线程的，而任务在本次物理步的事件处理
      * 返回之后才被消费，因此新建实例的第一个 {@code physTick} 发生在下一个物理步，属预期。
      */
-    private void startPersistentLayers(List<IAnimatable<?>> readyTargets) {
+    private void startPersistentLayers(List<IAnimatable<?>> readyTargets, @Nullable OAnimationSet fallbackAnimations) {
         for (Map.Entry<Integer, String> slot : MechaAnimPreset.PERSISTENT_SLOT_ANIMATIONS.entrySet()) {
             int layer = AnimGroups.INSTANCE.persistent(slot.getKey());
             for (IAnimatable<?> target : readyTargets) {
-                OAnimation animation = findAnimation(target, slot.getValue());
+                OAnimation animation = findAnimation(target, slot.getValue(), fallbackAnimations);
                 if (animation == null) continue;
 
                 AnimInstance instance = new AnimInstance(target, animation);
@@ -244,13 +244,13 @@ public final class MechaAnimPresenter {
      * 变量与标签容器传的是 {@link #variables} / {@link #tags}（外部实例），不是 null：
      * 传 null 会让控制器自建一个空容器，条件就读不到逻辑层写下的值。
      */
-    private void startPostureMachines(List<IAnimatable<?>> readyTargets) {
+    private void startPostureMachines(List<IAnimatable<?>> readyTargets, @Nullable OAnimationSet fallbackAnimations) {
         for (StateMachineGraph graph : MechaPresentationGraphs.all()) {
             MultiAnimStateMachine machine = new MultiAnimStateMachine(
                     graph,
                     readyTargets,
                     () -> molangContext,
-                    null,
+                    fallbackAnimations,
                     null,
                     MechaAnimGroups.LOCOMOTION,
                     Map.of(),
@@ -267,7 +267,7 @@ public final class MechaAnimPresenter {
             ModelIndex index = target.getDefaultModelIndex();
             if (resourceStamps.containsKey(index)) continue;
             resourceStamps.put(index, new ResourceStamp(
-                    OAnimationSet.getORIGINS().get(index),
+                    target.getAnimController().getOriginAnimations(),
                     OModel.getORIGINS().get(index)));
         }
     }
@@ -289,7 +289,7 @@ public final class MechaAnimPresenter {
             ModelIndex index = target.getDefaultModelIndex();
             ResourceStamp stamp = resourceStamps.get(index);
             if (stamp == null) continue;
-            if (OAnimationSet.getORIGINS().get(index) != stamp.animations) return true;
+            if (target.getAnimController().getOriginAnimations() != stamp.animations) return true;
             if (OModel.getORIGINS().get(index) != stamp.model) return true;
         }
         return false;
@@ -308,11 +308,11 @@ public final class MechaAnimPresenter {
      * 按模型索引推导的、可能不存在的默认路径。
      */
     private void teardown(List<IAnimatable<?>> current) {
-        for (IAnimatable<?> target : current) {
-            target.getAnimController().stopAllAnimation();
-        }
         for (MultiAnimStateMachine machine : postureMachines) {
             if (machine.isStarted()) machine.stop();
+        }
+        for (AnimInstance instance : persistentInstances) {
+            if (instance.getState() != AnimState.IDLE) instance.exit();
         }
         postureMachines.clear();
         persistentInstances.clear();
@@ -369,6 +369,34 @@ public final class MechaAnimPresenter {
     private static @Nullable OAnimation findAnimation(IAnimatable<?> target, String name) {
         OAnimationSet set = target.getAnimController().getOriginAnimations();
         return set == null ? null : set.getAnimation(name);
+    }
+
+    private static @Nullable OAnimation findAnimation(IAnimatable<?> target, String name,
+                                                       @Nullable OAnimationSet fallbackAnimations) {
+        OAnimation animation = findAnimation(target, name);
+        return animation != null || fallbackAnimations == null ? animation : fallbackAnimations.getAnimation(name);
+    }
+
+    @Nullable
+    private static OAnimationSet findCentralFallback(List<IAnimatable<?>> targets) {
+        for (IAnimatable<?> target : targets) {
+            if (target instanceof MechaBodyAnimation animation) {
+                OAnimationSet set = animation.getAnimController().getOriginAnimations();
+                return set == OAnimationSet.getEMPTY() ? null : set;
+            }
+        }
+        return null;
+    }
+
+    private void syncPartContexts(List<IAnimatable<?>> current) {
+        if (!(molangContext instanceof MechaMolangContext source)) return;
+        source.attachVariables(variables);
+        for (IAnimatable<?> target : current) {
+            if (target.getMolangContext() instanceof MechaMolangContext context) {
+                context.attachVariables(variables);
+                context.copyCoreValuesFrom(source);
+            }
+        }
     }
 
     /** 建立时观察到的资源对象引用。 */

@@ -22,6 +22,18 @@
             "type": "box"
           }
         },
+        "subsystems": {
+          "subsystem.arms_core.left_hip_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:allbody_hip_driver",
+            "connector": "left_hip_socket"
+          },
+          "subsystem.arms_core.right_hip_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:allbody_hip_driver",
+            "connector": "right_hip_socket"
+          }
+        },
         "connectors": {
           "left_hip_socket": {
             "locator": "left_hip_socket",

@@ -163,8 +163,8 @@ public class MechaControl {
     /**
      * 表现层编排器：常驻并行动画层与四台姿态状态机。
      * <p>
-     * 两端都由 {@link #onPhysicsStep(float)} 推进。AllBody 的权威侧目标由
-     * {@link io.github.sweetzonzi.arms_core.common.ArmsCore} 注入，供动画关节驱动采样。
+     * 两端都由 {@link #onPhysicsStep(float)} 推进。AllBody 姿态图广播到中央动画目标及各 Part，
+     * 关节执行由 Part 自身的 Machine-Max 子系统负责。
      */
     @Getter
     private final MechaAnimPresenter presentation;

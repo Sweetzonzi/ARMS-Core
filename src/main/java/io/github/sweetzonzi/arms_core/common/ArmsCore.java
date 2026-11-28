@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common;
 
 import cn.solarmoon.spark_core.api.SparkLevel;
+import cn.solarmoon.spark_core.animation.IAnimatable;
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent;
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyExtensionKt;
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
@@ -33,6 +34,7 @@ import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemControlle
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
+import io.github.sweetzonzi.machine_max.common.mech.signal.ISignalSender;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.RegularPartType;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.collision.CollisionPostSettlement;
@@ -50,6 +52,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
+import net.minecraft.server.level.ServerLevel;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -281,6 +284,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     private List<ArmsBodyAssembly.Link> bodyLinks;
     @Getter
     private final SubsystemController subsystemController;
+    private boolean subsystemsInitialized;
     @Getter
     private String assemblyName = "ArmsCore";
     private boolean bodyDirty;
@@ -349,7 +353,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         this.frameId = frameId;
         this.frame = frame;
         this.bodyLinks = bodyData.links();
-        this.subsystemController = new SubsystemController(level);
+        this.subsystemController = new ArmsSubsystemController(this, level);
         // 先校验核心和成员的归属，再建立控制器，防止无效输入产生半成品装配体。
         bodyData.parts().forEach(this::validateMember);
         if (authoritative) {
@@ -365,7 +369,6 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             this.mechaControl = new MechaControl(this, null);
         }
         this.bodyAnimation = DEFAULT_FRAME_ID.equals(frameId.orElse(null)) ? new MechaBodyAnimation(this) : null;
-        if (bodyAnimation != null) mechaControl.getPresentation().attach(List.of(bodyAnimation));
         this.syncedData = buildSyncedData(this);
         // 呈现缓冲只在客户端分配：服务端没有呈现路径，{@code DATA_POS} 在那边就是权威值本身
         this.presentationPose = level.isClientSide()
@@ -375,7 +378,18 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         // 不以字段初始化器写在声明处，那样会在 level 赋值之前构造它
         this.positionIntake = new HostPositionIntake(this);
         bodyData.parts().forEach(this::addPart);
+        subsystemController.initAllSubsystems();
+        subsystemController.onVehicleStructureChanged();
+        subsystemsInitialized = true;
+        attachAnimationTargets();
         this.assemblyName = bodyData.name();
+    }
+
+    private void attachAnimationTargets() {
+        List<IAnimatable<?>> targets = new ArrayList<>();
+        if (bodyAnimation != null) targets.add(bodyAnimation);
+        targets.addAll(partMap.values());
+        mechaControl.getPresentation().attach(targets);
     }
 
     /**
@@ -641,19 +655,14 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             bodyAnimation.ensureModel();
             if (authoritative) bodyAnimation.updateServerInputs(control, dt);
         }
+        subsystemController.prePhysicsTick();
         // ② 下行状态写入 → 帧逻辑（仅权威侧） → 表现层推进 → extractAnimRootDelta → 控制器物理步
         control.onPhysicsStep(dt);
+        partMap.values().forEach(AbstractPart::onPrePhysicsTick);
         if (bodyPhysics != null) {
             bodyPhysics.followControllerStep(getBody());
-            if (bodyAnimation != null) bodyAnimation.drive(control);
-        } else if (!authoritative && bodyAnimation != null) {
-            var model = bodyAnimation.getModelController().getModel();
-            if (model != null) {
-                for (var part : partMap.values()) {
-                    if (part instanceof BodyPart bodyPart) bodyPart.applySharedAnimation(model.getPose());
-                }
-            }
         }
+        subsystemController.postAnimationPhysicsTick();
         // 调试录制：未开启时只是一次 volatile 读，开销可忽略（见 common/debug/MechaTelemetry）
         MechaTelemetry.onPhysicsStep(this, dt);
 
@@ -668,6 +677,13 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         this.logicState = previous == null
                 ? control.snapshotLogicState()
                 : control.snapshotLogicStateIfChanged(previous);
+    }
+
+    /** 求解完成后由 Level 的物理 Post 相位调用。 */
+    public void postPhysicsTick() {
+        if (isRemoved || authoritative && !isInLevel()) return;
+        subsystemController.postPhysicsTick();
+        partMap.values().forEach(AbstractPart::onPostPhysicsTick);
     }
 
     /**
@@ -875,6 +891,8 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         for (SubPart subPart : part.subParts.values()) {
             attachRideContactHandlers(subPart.body);
         }
+        subsystemController.addSubsystems(part.getAllSubsystems());
+        if (subsystemsInitialized) subsystemController.onVehicleStructureChanged();
         bodyDirty = true;
     }
 
@@ -898,10 +916,12 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         if (isInLevel()) throw new IllegalStateException("身体入世后暂不支持更换成员");
         if (part == corePart) throw new IllegalArgumentException("核心不能单独移除，请释放整个装配体");
         if (!mutableParts.remove(part.uuid, part)) return;
+        subsystemController.removeSubsystems(part.getAllSubsystems(), false);
         bodyLinks = bodyLinks.stream().filter(link -> link.advanced().subPart.part != part
                 && link.simple().subPart.part != part).toList();
         part.assembly = null;
         part.destroy();
+        if (subsystemsInitialized) subsystemController.onVehicleStructureChanged();
         bodyDirty = true;
     }
 
@@ -918,6 +938,11 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     @Override
     public void onPartDamage(AbstractPart<?> part, float damage) {
         // 占位身体不参与世界命中，宿主伤害转发由身体伤害接入阶段定义。
+    }
+
+    @Override
+    public void broadcastInteractionEvent(String eventName) {
+        partMap.values().forEach(part -> part.triggerInteractionEvent(eventName));
     }
 
     @Override
@@ -1101,6 +1126,8 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         Map<UUID, AbstractPart<?>> next = new LinkedHashMap<>();
         prepared.parts().forEach(part -> next.put(part.uuid, part == prepared.core() ? corePart : part));
         var previous = new ArrayList<>(partMap.values());
+        previous.stream().filter(part -> part != corePart)
+                .forEach(part -> subsystemController.removeSubsystems(part.getAllSubsystems(), false));
         next.values().forEach(part -> part.assembly = this);
         // 修改固定容器的内容；外部持有的只读视图始终对应这一份容器。
         mutableParts.clear();
@@ -1111,6 +1138,9 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             part.assembly = null;
             part.destroy();
         });
+        next.values().forEach(part -> subsystemController.addSubsystems(part.getAllSubsystems()));
+        subsystemController.onVehicleStructureChanged();
+        subsystemsInitialized = true;
         if (!authoritative) enterClientBody();
         bodyDirty = true;
     }
@@ -1123,12 +1153,20 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             bodyAnimation.getAnimController().tick();
         }
         partMap.values().forEach(AbstractPart::onTick);
+        subsystemController.tick();
+        subsystemController.postTick();
         if (authoritative && bodyDirty && MechaCoreRegistry.get(level, assemblyId) == this) {
             MechaCoreRegistry.syncBody(this);
             // 先发送组成及初始位姿，再允许 MM 按整数 ID 广播增量。
             collectSubParts(partMap.values()).forEach(ObjectManager::addDestroyableObject);
+            if (level instanceof ServerLevel serverLevel) {
+                for (var player : serverLevel.players()) {
+                    subsystemController.pushAllTo(assemblyId, player);
+                }
+            }
             bodyDirty = false;
         }
+        subsystemController.flushSync(assemblyId);
     }
 
     /** 停止步进，先在物理线程移除约束与刚体，再回主线程释放成员。 */
@@ -1139,7 +1177,6 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         if (authoritative && isInLevel()) {
             var physicsLevel = SparkLevel.getPhysicsLevel(level);
             physicsLevel.submitImmediateTask(PPhase.PRE, () -> {
-                if (bodyAnimation != null) bodyAnimation.releaseDrives();
                 var space = physicsLevel.getWorld();
                 if (bodyPhysics != null) {
                     bodyPhysics.leave(space);
@@ -1173,6 +1210,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
 
     private void releaseMembers() {
         if (bodyReleased.isDone()) return;
+        subsystemController.destroy();
         var previous = new ArrayList<>(partMap.values());
         mutableParts.clear();
         bodyLinks = List.of();
@@ -1183,6 +1221,20 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         });
         bodyDirty = false;
         bodyReleased.complete(null);
+    }
+
+    private static final class ArmsSubsystemController extends SubsystemController {
+        private final ArmsCore core;
+
+        private ArmsSubsystemController(ArmsCore core, Level level) {
+            super(level);
+            this.core = core;
+        }
+
+        @Override
+        public void onSignalEvent(String channelName, ISignalSender sender, Object payload) {
+            core.broadcastInteractionEvent(channelName);
+        }
     }
 
     @Override

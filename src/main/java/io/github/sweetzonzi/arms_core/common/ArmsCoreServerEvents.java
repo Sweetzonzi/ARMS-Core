@@ -109,7 +109,11 @@ public final class ArmsCoreServerEvents {
     @SubscribeEvent
     public static void onPostPhysicsTick(PhysicsLevelTickEvent.Post event) {
         PhysicsLevel physicsLevel = event.getLevel();
-        collectSupportImpulses(physicsLevel.getMcLevel(), 1f / physicsLevel.getTps());
+        Level level = physicsLevel.getMcLevel();
+        collectSupportImpulses(level, 1f / physicsLevel.getTps());
+        for (ArmsCore core : MechaCoreRegistry.all(level)) {
+            core.postPhysicsTick();
+        }
     }
 
     /**

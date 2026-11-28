@@ -18,6 +18,13 @@
               "type": "box"
             }
           },
+          "subsystems": {
+            "subsystem.arms_core.left_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:allbody_knee_driver",
+              "connector": "left_knee_socket"
+            }
+          },
           "connectors": {
             "left_knee_socket": {
               "locator": "left_knee_socket",
@@ -46,6 +53,13 @@
           "hit_boxes": {
             "right_thigh_hit_thigh": {
               "type": "box"
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.right_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:allbody_knee_driver",
+              "connector": "right_knee_socket"
             }
           },
           "connectors": {
