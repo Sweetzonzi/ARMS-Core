@@ -12,43 +12,36 @@ plugins {
 
 rootProject.name = 'ARMS-Core'
 
-// ==========================================
-// 复合构建：优先使用同级源码目录作为依赖
-// 若目录不存在则回退到 Maven / 本地 jar
-// ==========================================
+def useUpstreamSources = providers.gradleProperty('armsUseUpstreamSources')
+        .map { it.toBoolean() }
+        .getOrElse(false)
 
-def sparkCoreDir = file("${spark_core_dir}")
-if (sparkCoreDir.exists()) {
-    includeBuild(sparkCoreDir) {
-        dependencySubstitution {
-            substitute(module("io.github.solarmoonqaq:spark-core-${mod_loader}"))
-                    .using(project(":"))
+println(useUpstreamSources
+        ? '[ARMS-Core] Included upstream builds; resolving upstream dependencies from source'
+        : '[ARMS-Core] Included upstream builds for IDE tasks; resolving upstream dependencies from binaries')
+
+def includeUpstreamBuild = { String name, String path, String moduleCoordinate ->
+    def sourceDir = file(path)
+    if (!sourceDir.isDirectory()) {
+        if (useUpstreamSources) {
+            throw new GradleException("armsUseUpstreamSources=true but ${name} source is missing: ${sourceDir}")
+        }
+        println("[ARMS-Core] ${name} source not found; its Gradle tasks are unavailable")
+        return
+    }
+
+    includeBuild(sourceDir) {
+        if (useUpstreamSources) {
+            dependencySubstitution {
+                substitute(module(moduleCoordinate)).using(project(":"))
+            }
         }
     }
-} else {
-    println("[ARMS-Core] Spark-Core 源码未找到，将使用已发布的 jar")
 }
 
-def ballisticsFrameworkDir = file("${ballistics_framework_dir}")
-if (ballisticsFrameworkDir.exists()) {
-    includeBuild(ballisticsFrameworkDir) {
-        dependencySubstitution {
-            substitute(module("io.github.sweetzonzi:ballistics_framework-${minecraft_version}-${mod_loader}"))
-                    .using(project(":"))
-        }
-    }
-} else {
-    println("[ARMS-Core] BallisticsFramework 源码未找到，将使用已发布的 jar")
-}
-
-def machineMaxDir = file("${machine_max_dir}")
-if (machineMaxDir.exists()) {
-    includeBuild(machineMaxDir) {
-        dependencySubstitution {
-            substitute(module("io.github.sweetzonzi.machine_max:MachineMax-${minecraft_version}"))
-                    .using(project(":"))
-        }
-    }
-} else {
-    println("[ARMS-Core] Machine-Max 源码未找到，将使用已发布的 jar")
-}
+includeUpstreamBuild('Spark-Core', spark_core_dir,
+        "io.github.solarmoonqaq:spark-core-${mod_loader}")
+includeUpstreamBuild('BallisticsFramework', ballistics_framework_dir,
+        "io.github.sweetzonzi:ballistics_framework-${minecraft_version}-${mod_loader}")
+includeUpstreamBuild('Machine-Max', machine_max_dir,
+        "io.github.sweetzonzi.machine_max:MachineMax-${minecraft_version}")

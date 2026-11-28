@@ -80,17 +80,27 @@
 
 ## 复合构建依赖（极易踩坑）
 
-`settings.gradle` 通过**复合构建（composite build）**引入三个同级源码目录：
+三个上游源码目录存在时，默认就会作为复合构建纳入 Gradle/IDEA，因此可以直接从 ARMS-Core 的 Gradle 工具窗口运行 `:Machine-Max:runClient` 等上游任务。默认依赖仍使用 `gradle.properties` 中固定版本的二进制制品，不会因 ARMS-Core 的构建而重建或占用上游 jar；日常 `build`、`test`、`runClient`、`runGameTestServer` 无需额外参数。只有需要 ARMS-Core 与上游源码联调时才开启源码替换：
 
-| 依赖 | 源码目录 | 缺失时的回退 |
+```powershell
+.\gradlew --offline -ParmsUseUpstreamSources=true build
+.\gradlew --offline -ParmsUseUpstreamSources=true runClient
+```
+
+`settings.gradle` 通过**复合构建（composite build）**引入三个同级源码目录；`-ParmsUseUpstreamSources=true` 才会把 ARMS-Core 对应的二进制依赖替换成这些工程。默认模式会关闭 ARMS-Core 配置上的 Gradle 全局依赖替换规则，以免“可见上游任务”意外变成“依赖上游源码”：
+
+| 依赖 | 源码目录 | 默认二进制坐标 |
 |------|----------|--------------|
 | Spark-Core | `../Spark-Core` | Maven `io.github.solarmoonqaq:spark-core-neoforge` |
 | BallisticsFramework | `../BallisticsFramework` | Maven `io.github.sweetzonzi:ballistics_framework-1.21.1-neoforge` |
 | Machine-Max | `../Machine-Max` | Maven `io.github.sweetzonzi.machine_max:MachineMax-1.21.1` |
 
-- 若三个目录之一存在，Gradle 会优先用源码；否则自动回退到发布 jar（`repositories.gradle` 中声明版本）。
+- 默认模式下缺少目录只会使对应上游 Gradle 任务不可见；源码模式要求三个目录全部存在，缺少任一目录会立即报错，不会静默回退到二进制。
 - 修改 `settings.gradle` 或 `gradle.properties` 中 `spark_core_dir` / `ballistics_framework_dir` / `machine_max_dir` 可改变源码路径。
-- 同步 IDE 或 `gradlew` 报错时，先检查这三个目录是否对应真实分支，否则确认 Maven 版本号与源码 API 兼容。
+- 默认二进制模式按 `spark_core_version` / `ballistics_framework_version` / `machine_max_version` 解析固定坐标；升级版本时确保对应制品已发布到 Maven Local 或 `repositories.gradle` 配置的远程 Maven 仓库。
+- Machine-Max 没有对应的远程发布版本时，可从 ARMS-Core 根目录运行 `.\gradlew --offline :Machine-Max:publishToMavenLocal`，将当前源码构建发布到 Maven Local；固定坐标解析仍由 `machine_max_version` 控制，版本升级时同步更新该值。Maven Local 是本机共享缓存，不会随仓库提交，也不要在多个工作树中并行覆盖同一版本。
+- 新环境若 `--offline` 报依赖没有缓存，先联网解析固定版本，或将相应上游版本发布到 Maven Local；之后日常离线构建仍不需要源码模式参数。
+- 复合构建会把上游项目的开发期依赖带入本项目运行类路径，可能造成客户端冲突，也可能占用上游 `build/` 下的 jar；并行开发时保持默认二进制模式。同步 IDE 或 `gradlew` 在源码模式下报错时，检查三个目录对应的分支及 API 兼容性。
 
 ## 构建与资源生成
 

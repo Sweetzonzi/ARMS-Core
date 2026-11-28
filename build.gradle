@@ -39,6 +39,10 @@ dependencies {
 //
 // 放置说明见各目录 README.md，判据与不能用的落点见 AGENTS.md「开发期 mod 目录」。
 configurations {
+    localRuntime {
+        canBeConsumed = false
+        canBeResolved = true
+    }
     devMods {
         canBeConsumed = false
         canBeResolved = true
@@ -182,6 +186,8 @@ tasks.register("measurementTest", Test) {
 // 双端挂 main 的 runtimeClasspath——run 的 JVM 类路径就是它，所以四个 run 全加载；仅客户端挂 runClient
 // 任务自己的 classpathProvider，不能进那条共享类路径。判据与理由见 AGENTS.md「开发期 mod 目录」。
 configurations.runtimeClasspath.extendsFrom(configurations.devMods)
+configurations.runtimeClasspath.extendsFrom(configurations.localRuntime)
+configurations.testRuntimeClasspath.extendsFrom(configurations.localRuntime)
 
 tasks.named('runClient').configure { runClient ->
     runClient.classpathProvider.from(configurations.devClientMods)

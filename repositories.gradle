@@ -77,15 +77,12 @@ repositories {
             includeGroup "dev.latvian.apps"
         }
     }
-    flatDir {
-        dir 'libs'
-    }
 }
 
 dependencies {
     // ---- 核心依赖 ----
     //
-    // 三个同级项目经 settings.gradle 的复合构建接入。复合构建会把被依赖项目的
+    // 源码模式下，三个同级项目经 settings.gradle 的复合构建接入。复合构建会把被依赖项目的
     // dependencies 原样带进本项目的 runtimeClasspath：那些项目为自己的 runClient
     // 声明的开发期集成模组（第三方 mod 及其前置）会一并出现在本模组的 run 环境里。
     //
@@ -99,27 +96,36 @@ dependencies {
     // 因此对三个同级项目的依赖逐个排除已知会破坏本模组 run 环境的条目（见下方
     // 排除清单）。本项目不在编译期引用这些 mod 的任何类，排除只影响运行环境。
 
+    // 源码模式由 settings.gradle 按模块坐标替换成 composite build；默认解析固定版本制品。
     // 1) Spark-Core：物理引擎 + 实体注册框架
-    try {
-        // 复合构建模式下使用源码
-        implementation project(':Spark-Core')
-    } catch (Exception ignore) {
-        // 回退到已发布的 jar
-        implementation "io.github.solarmoonqaq:spark-core-${mod_loader}:${spark_core_version}"
-    }
+    implementation "io.github.solarmoonqaq:spark-core-${mod_loader}:${spark_core_version}"
 
     // 2) BallisticsFramework：终端弹道计算 API
-    try {
-        implementation project(':BallisticsFramework')
-    } catch (Exception ignore) {
-        implementation "io.github.sweetzonzi:ballistics_framework-${minecraft_version}-${mod_loader}:${ballistics_framework_version}"
-    }
+    implementation "io.github.sweetzonzi:ballistics_framework-${minecraft_version}-${mod_loader}:${ballistics_framework_version}"
 
     // 3) Machine-Max：载具模组（Part-SubPart-Connector 装配系统、子系统网络、信号总线、能量网）
-    try {
-        implementation project(':Machine-Max')
-    } catch (Exception ignore) {
-        implementation "io.github.sweetzonzi.machine_max:MachineMax-${minecraft_version}:${machine_max_version}"
+    implementation "io.github.sweetzonzi.machine_max:MachineMax-${minecraft_version}:${machine_max_version}"
+
+    // Binary upstream artifacts omit development runtime dependencies. Keep them local to this
+    // project; source mode already receives them from the included upstream projects.
+    def useUpstreamSources = providers.gradleProperty('armsUseUpstreamSources')
+            .map { it.toBoolean() }
+            .getOrElse(false)
+    if (!useUpstreamSources) {
+        compileOnly "thedarkcolour:kotlinforforge-neoforge:${kotlinforforge_version}"
+        testCompileOnly "thedarkcolour:kotlinforforge-neoforge:${kotlinforforge_version}"
+        localRuntime "thedarkcolour:kotlinforforge-neoforge:${kotlinforforge_version}"
+        localRuntime "software.bernie.geckolib:geckolib-neoforge-${minecraft_version}:${geckolib_version}"
+        localRuntime "mod.azure.azurelib:azurelib-neo-${minecraft_version}:${azurelib_version}"
+        localRuntime "dev.kosmx.player-anim:player-animation-lib-forge:${player_animator_version}"
+        localRuntime "maven.modrinth:jade:${jade_version}"
+        localRuntime("com.simibubi.create:create-${minecraft_version}:${create_version}:slim") { transitive = false }
+        localRuntime "net.createmod.ponder:ponder-neoforge:${ponder_version}+mc${minecraft_version}"
+        localRuntime "dev.engine-room.flywheel:flywheel-neoforge-api-${minecraft_version}:${flywheel_version}"
+        localRuntime "dev.engine-room.flywheel:flywheel-neoforge-${minecraft_version}:${flywheel_version}"
+        localRuntime "com.tterrag.registrate:Registrate:${registrate_version}"
+        localRuntime "maven.modrinth:kubejs:${kubejs_version}"
+        localRuntime "maven.modrinth:rhino:${rhino_version}"
     }
 
     // ---- 编译/运行时辅助工具 ----
@@ -157,8 +163,14 @@ dependencies {
 // 若将来还需要排除别的同级项目传递依赖，在这里追加；排除只影响运行环境，
 // 不影响编译期可见性。
 
+def useUpstreamSources = providers.gradleProperty('armsUseUpstreamSources')
+        .map { it.toBoolean() }
+        .getOrElse(false)
+
 configurations.configureEach { configuration ->
     if (configuration.canBeResolved) {
+        // Keep included builds visible to IDEs without substituting binary dependencies by default.
+        configuration.resolutionStrategy.useGlobalDependencySubstitutionRules = useUpstreamSources
         configuration.exclude group: 'curse.maven', module: 'accelerated-rendering-1314021'
     }
 }
