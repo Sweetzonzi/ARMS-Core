@@ -8,6 +8,7 @@ import io.github.sweetzonzi.machine_max.common.entity.MMPartEntity;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.VehicleCore;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import org.jetbrains.annotations.Nullable;
@@ -116,7 +117,7 @@ public interface MechaControlHolder extends PhysicsHost {
      * 调用方按物理步缓存结果即可——{@code ArmsCore#prePhysicsTick} 每步解析一次并写进
      * {@code ArmsCore#riddenAssembly}，窄相否决每个接触点只读那个字段。</p>
      *
-     * @return 载具装配体；没有宿主、没有乘坐、或载具不是 MM 零件代理实体时返回 {@code null}
+     * @return 载具装配体；没有有效乘坐目标，或目标载具不再活跃时返回 {@code null}
      */
     default @Nullable IPartAssembly getRiddenAssembly() {
         IArmsHost host = getHost();
@@ -129,13 +130,14 @@ public interface MechaControlHolder extends PhysicsHost {
             vehicle = root;
         }
         if (!(vehicle instanceof MMPartEntity partEntity)) return null;
+        IPartAssembly assembly = null;
         if (partEntity.subPart != null) {
-            return partEntity.subPart.part.assembly;
+            assembly = partEntity.subPart.part.assembly;
+        } else if (partEntity.vehicleUUID != null) {
+            assembly = ObjectManager.getVehicle(partEntity.level(), partEntity.vehicleUUID);
         }
-        if (partEntity.vehicleUUID != null) {
-            return ObjectManager.getVehicle(partEntity.level(), partEntity.vehicleUUID);
-        }
-        return null;
+        // 载具总表也能查到已登记但未参与物理步进的载具。
+        return assembly instanceof VehicleCore core && !ObjectManager.isVehicleActive(core) ? null : assembly;
     }
 
     // ==========================================
