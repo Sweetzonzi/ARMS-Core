@@ -39,6 +39,15 @@
             -1.969,
             15.886,
             1
+          ]
+        },
+        {
+          "name": "RightThighBody",
+          "parent": "RightLeg",
+          "pivot": [
+            -1.969,
+            15.886,
+            1
           ],
           "rotation": [
             -2,
@@ -1029,7 +1038,7 @@
         },
         {
           "name": "RightLowerLeg",
-          "parent": "RightLeg",
+          "parent": "RightThighBody",
           "pivot": [
             -2.044,
             9.43725,
@@ -1057,7 +1066,7 @@
         },
         {
           "name": "right_thigh_hit_thigh",
-          "parent": "RightLeg",
+          "parent": "RightThighBody",
           "pivot": [
             0,
             0,

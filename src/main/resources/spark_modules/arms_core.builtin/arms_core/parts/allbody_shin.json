@@ -10,7 +10,7 @@
       ],
       "sub_parts": {
         "body": {
-          "start_bone": "LeftLowerLeg",
+          "start_bone": "LeftShinBody",
           "block_collision": "false",
           "mass": 5.0,
           "hit_boxes": {
@@ -39,7 +39,7 @@
       ],
       "sub_parts": {
         "body": {
-          "start_bone": "RightLowerLeg",
+          "start_bone": "RightShinBody",
           "block_collision": "false",
           "mass": 5.0,
           "hit_boxes": {

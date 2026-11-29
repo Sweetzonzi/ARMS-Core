@@ -68,13 +68,15 @@ public final class MechaPlayerRenderer {
         poseStack.translate(-playerPosition.x, -playerPosition.y, -playerPosition.z);
         for (var part : core.getPartMap().values()) {
             var model = part.getModelController().getModel();
-            if (model == null || model.getPose().getBonePoseList().isEmpty()) continue;
+            if (model == null) continue;
+            var pose = model.getPose();
+            if (pose.getBonePoseList().isEmpty()) continue;
             for (var sub : part.subParts.values()) {
                 var lightPosition = sub.getRenderPosition(partialTick);
                 int light = sampleLight(level, BlockPos.containing(lightPosition));
                 poseStack.pushPose();
                 poseStack.mulPose(sub.getRenderWorldPositionMatrix(partialTick));
-                renderBones(sub.getBones().values(), model.getPose(), model.getTextureLocation(), poseStack, buffers, light, partialTick);
+                renderBones(sub.getBones().values(), pose, model.getTextureLocation(), poseStack, buffers, light, partialTick);
                 poseStack.popPose();
             }
         }

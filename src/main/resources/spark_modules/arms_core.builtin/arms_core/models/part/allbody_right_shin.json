@@ -53,6 +53,15 @@
             -2.044,
             9.43725,
             1.1
+          ]
+        },
+        {
+          "name": "RightShinBody",
+          "parent": "RightLowerLeg",
+          "pivot": [
+            -2.044,
+            9.43725,
+            1.1
           ],
           "rotation": [
             2,
@@ -1636,7 +1645,7 @@
         },
         {
           "name": "RightLowerLeg_Armor",
-          "parent": "RightLowerLeg",
+          "parent": "RightShinBody",
           "pivot": [
             -2.044,
             9.68725,
@@ -6018,7 +6027,7 @@
         },
         {
           "name": "RightFoot",
-          "parent": "RightLowerLeg",
+          "parent": "RightShinBody",
           "pivot": [
             -2.0571,
             2.66575,
@@ -9800,7 +9809,7 @@
         },
         {
           "name": "right_shin_hit_shin",
-          "parent": "RightLowerLeg",
+          "parent": "RightShinBody",
           "pivot": [
             0,
             0,
@@ -9824,7 +9833,7 @@
         },
         {
           "name": "right_shin_hit_foot",
-          "parent": "RightLowerLeg",
+          "parent": "RightShinBody",
           "pivot": [
             0,
             0,

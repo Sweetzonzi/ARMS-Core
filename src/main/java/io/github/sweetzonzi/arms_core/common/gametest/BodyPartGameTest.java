@@ -18,6 +18,7 @@ import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.part.*;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.RegularPart;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import jme3utilities.math.MyMath;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -129,28 +130,30 @@ public final class BodyPartGameTest {
                             && leftHip.simple().subPart.part == leftThigh
                             && leftHipDriver instanceof JointDriverSubsystem leftHipJointDriver
                             && leftHipJointDriver.connector == leftHip.advanced()
-                            && leftThigh.rootSubPart.attr.startBone.equals("LeftLeg")
+                            && hasBodyBone(leftThigh.rootSubPart, "LeftThighBody", "LeftLeg", "left_hip_plug")
                             && leftHipLocator != null && leftHipLocator.getBone().getName().equals("LeftLeg")
                             && rightHip.advanced().subPart.part == torso
                             && rightHip.simple().subPart.part == rightThigh
                             && rightHipDriver instanceof JointDriverSubsystem rightHipJointDriver
                             && rightHipJointDriver.connector == rightHip.advanced()
-                            && rightThigh.rootSubPart.attr.startBone.equals("RightLeg")
+                            && hasBodyBone(rightThigh.rootSubPart, "RightThighBody", "RightLeg", "right_hip_plug")
                             && rightHipLocator != null && rightHipLocator.getBone().getName().equals("RightLeg"),
-                    "髋驱动与高级连接点应位于躯干父 SubPart，并读取腿根动画骨骼");
+                    "髋驱动应读取躯干上的腿根动画骨骼，大腿使用各自的刚体子骨骼并在其上提供简单端");
             helper.assertTrue(leftKnee.advanced().subPart.part == leftThigh
                             && leftKnee.simple().subPart.part == leftShin
                             && leftKneeDriver instanceof JointDriverSubsystem leftKneeJointDriver
                             && leftKneeJointDriver.connector == leftKnee.advanced()
-                            && leftShin.rootSubPart.attr.startBone.equals("LeftLowerLeg")
+                            && hasBodyBone(leftShin.rootSubPart, "LeftShinBody", "LeftLowerLeg", "left_knee_plug")
                             && leftKneeLocator != null && leftKneeLocator.getBone().getName().equals("LeftLowerLeg")
+                            && leftKneeLocator.getBone().getParent() == leftThigh.rootSubPart.getBones().get("LeftThighBody")
                             && rightKnee.advanced().subPart.part == rightThigh
                             && rightKnee.simple().subPart.part == rightShin
                             && rightKneeDriver instanceof JointDriverSubsystem rightKneeJointDriver
                             && rightKneeJointDriver.connector == rightKnee.advanced()
-                            && rightShin.rootSubPart.attr.startBone.equals("RightLowerLeg")
-                            && rightKneeLocator != null && rightKneeLocator.getBone().getName().equals("RightLowerLeg"),
-                    "膝驱动应位于大腿父 SubPart，小腿从下肢骨骼起算并只提供简单端");
+                            && hasBodyBone(rightShin.rootSubPart, "RightShinBody", "RightLowerLeg", "right_knee_plug")
+                            && rightKneeLocator != null && rightKneeLocator.getBone().getName().equals("RightLowerLeg")
+                            && rightKneeLocator.getBone().getParent() == rightThigh.rootSubPart.getBones().get("RightThighBody"),
+                    "膝驱动应位于大腿父 SubPart，小腿使用各自的刚体子骨骼并在其上提供简单端");
             helper.assertTrue(source.getCorePart().rootSubPart.body.getPhysicsLocation(null)
                             .subtract(pose.getTranslation()).lengthSquared() < 1e-8f,
                     "核心根应放在调用者指定的锚点");
@@ -467,6 +470,15 @@ public final class BodyPartGameTest {
             source.disposeBody();
             if (restored != null) restored.disposeBody();
         }
+    }
+
+    private static boolean hasBodyBone(SubPart subPart, String bodyBone, String parentBone, String plug) {
+        var bones = subPart.getBones();
+        var bone = bones.get(bodyBone);
+        return subPart.attr.startBone.equals(bodyBone)
+                && bone != null && bone.getParent() != null && bone.getParent().getName().equals(parentBone)
+                && !bone.getCubes().isEmpty() && bone.getLocators().containsKey(plug)
+                && bones.keySet().containsAll(subPart.attr.hitBoxes.keySet());
     }
 
     private static AbstractPart<?> findPartByModel(ArmsCore core, String model) {

@@ -277,15 +277,15 @@ Machine-Max 用 `RotationOrder.XYZ` 建关节，并在写入原生 `yr` 限位�
 
 关节目标由关节所在 Part 的本地动画姿态提供，驱动生命周期交给 Machine-Max `JointDriverSubsystem`。每个关节驱动定义通过 Part 连接点中的 Locator 读取本地混合姿态，并按子系统定义的轴、力矩和速度限制驱动对应 Connector；没有对应驱动定义的连接点保持被动。ARMS 不再自行采样中央动画骨骼、换算关节坐标或直接写马达。
 
-AllBody 的髋、膝驱动定义位于 `src/main/resources/spark_modules/arms_core.builtin/arms_core/subsystems/joint_driver/`。驱动器与高级连接器都由关节父侧 SubPart 持有：躯干驱动髋关节，大腿驱动膝关节；对应子件只保留简单连接器。躯干模型中的无几何 `LeftLeg` / `RightLeg` 骨骼复用 AllBody 的动画轨道作为髋 Locator 的骨骼链；大腿模型延伸至无几何 `LeftLowerLeg` / `RightLowerLeg` 骨骼，膝 Locator 随屈膝轨道移动，小腿 SubPart 则以该骨骼为 `start_bone` 并提供简单插头。具体连接见 §6.3。`ArmsCore` 先推进中央状态机，再推进每个 Part 的动画控制器，最后调用 `SubsystemController#postAnimationPhysicsTick`，使驱动在本物理子步读取已混合的父侧 Part 姿态。关闭、拆卸或切换子系统时由 Machine-Max 管理驱动马达状态恢复。
+AllBody 的髋、膝驱动定义位于 `src/main/resources/spark_modules/arms_core.builtin/arms_core/subsystems/joint_driver/`。驱动器与高级连接器都由关节父侧 SubPart 持有：躯干驱动髋关节，大腿驱动膝关节；对应子件提供简单连接器。关节 Locator 绑定到有共享动画轨道的骨骼，子件用独立的实体骨骼承载网格、碰撞与被动插头，具体连接见 §6.3。`ArmsCore` 先推进中央状态机，再推进每个 Part 的动画控制器，最后调用 `SubsystemController#postAnimationPhysicsTick`，使驱动在本物理子步读取已混合的父侧 Part 姿态。关闭、拆卸或切换子系统时由 Machine-Max 管理驱动马达状态恢复。
 
 ### 6.3 AllBody 的中央状态机与 Part 动画
 
 无参 `/arms spawn` 使用 `arms_core:allbody_joint_test`。`common/ArmsCore.java` 在所有 Part 与子系统构造完成后，将中央 `MechaBodyAnimation` 和全部 Part 一次性注入 `MechaAnimPresenter`。中央姿态状态机对每个动画目标执行同一状态切换；每个 Part 保留自己的 `AnimController`、`MechMolangContext` 和模型姿态。动画解析复用 Machine-Max / Spark 已有的三级查找：Part 本地动画集优先，其次是当前素体的中央动画集，最后是引擎内置动画集。Part 本地集缺动画时才回退中央集，不复制中央骨骼姿态，也不重复混合。缺少本地动画时，中央集提供共享内容包动画；如果中央集也没有该动画，则由引擎内置集兜底。
 
-`common/ArmsCore.java#prePhysicsTick` 先推进中央状态机，再调用每个 `AbstractPart#onPrePhysicsTick` 混合该 Part 的动画，最后由 `SubsystemController#postAnimationPhysicsTick` 调用关节驱动。髋驱动挂在躯干父 SubPart，Locator 骨骼链为 `AllBody -> DownBody -> LeftLeg/RightLeg`；大腿侧仅是简单插头。膝驱动挂在大腿父 SubPart，Locator 随大腿模型内的 `LeftLowerLeg/RightLowerLeg` 动画骨骼；小腿 SubPart 从同名骨骼起算并仅提供简单插头。父侧高级 Connector 与驱动器同属一个 SubPart，`JointDriverSubsystem` 按静态定义中的 XR 力矩和速度限制驱动关节。定义位于 `arms_core/subsystems/joint_driver/`，连接配置位于 `arms_core/parts/allbody_torso.json`、`allbody_thigh.json` 与 `allbody_shin.json`。旧 `MechaBodyAnimation#Drive` 已删除，关节不再由中央动画体直接写马达。
+`common/ArmsCore.java#prePhysicsTick` 先推进中央状态机，再调用每个 `AbstractPart#onPrePhysicsTick` 混合该 Part 的动画，最后由 `SubsystemController#postAnimationPhysicsTick` 调用关节驱动。髋驱动挂在躯干父 SubPart，Locator 骨骼链为 `AllBody -> DownBody -> LeftLeg/RightLeg`。大腿 SubPart 的 `start_bone` 是 `LeftLeg/RightLeg` 下同枢轴的 `LeftThighBody/RightThighBody`，髋插头在该实体骨上；膝 Locator 在大腿模型内的 `LeftLowerLeg/RightLowerLeg` 动画骨上，仍属大腿实体骨的子树。小腿 SubPart 的 `start_bone` 是 `LeftLowerLeg/RightLowerLeg` 下同枢轴的 `LeftShinBody/RightShinBody`，膝插头在该实体骨上。四个实体骨保留各自的绑定旋转，不参与共享动画轨道。父侧高级 Connector 与驱动器同属一个 SubPart，`JointDriverSubsystem` 按静态定义中的 XR 力矩和速度限制驱动关节。定义位于 `arms_core/subsystems/joint_driver/`，连接配置位于 `arms_core/parts/allbody_torso.json`、`allbody_thigh.json` 与 `allbody_shin.json`。
 
-每个 `BodyPart` 在构造时绑定本地 `MechaMolangContext`：Machine-Max 的 `local.*` 仍读取当前 Part，ARMS 的运动与姿态 `q.*` 则从中央动画上下文同步。`client/MechaPlayerRenderer.java#renderBodyParts` 使用 SubPart 的插值刚体矩阵和部件自己的模型与贴图绘制。
+每个 `BodyPart` 在构造时绑定本地 `MechaMolangContext`：Machine-Max 的 `local.*` 读取当前 Part，ARMS 的运动与姿态 `q.*` 从中央动画上下文同步。`client/MechaPlayerRenderer.java#renderBodyParts` 使用 Part 的原始模型姿态绘制，绘制基矩阵取自 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/SubPart.java#getRenderWorldPositionMatrix`。该方法用同一帧插值抵消从模型根到 `start_bone` 的动画，使实体骨保留碰撞所用的绑定变换并跟随刚体。关节目标由父 SubPart 的动画 Locator 提供，从动 SubPart 的位姿由连接器决定；实体骨子树内的装饰骨仍可播放动画。
 
 `src/main/java/io/github/sweetzonzi/arms_core/common/gametest/BodyPartGameTest.java#allBodyFrameConstructsAndRestoresJoints` 验证 AllBody 注册四个 Machine-Max 关节驱动、中央编排器纳入全部 Part，并保留组成恢复验收。客户端站立、行走、跑步和蹲伏观感仍需通过 `/arms spawn` 实机检查。
 
