@@ -2,6 +2,7 @@
   "type": "arms_core:body",
   "variants": {
     "model": "arms_core:allbody_torso",
+    "scale": 0.7,
     "textures": "arms_core:textures/part/allbody.png",
     "tags": [
       "arms_core:allbody/torso"

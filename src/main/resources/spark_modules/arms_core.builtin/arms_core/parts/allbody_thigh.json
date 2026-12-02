@@ -3,6 +3,7 @@
   "variants": {
     "left": {
       "model": "arms_core:allbody_left_thigh",
+      "scale": 0.7,
       "textures": "arms_core:textures/part/allbody.png",
       "tags": [
         "arms_core:allbody/thigh",
@@ -40,6 +41,7 @@
     },
     "right": {
       "model": "arms_core:allbody_right_thigh",
+      "scale": 0.7,
       "textures": "arms_core:textures/part/allbody.png",
       "tags": [
         "arms_core:allbody/thigh",

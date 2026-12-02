@@ -83,9 +83,10 @@ public final class BodyPartGameTest {
                     .flatMap(part -> part.subParts.values().stream())
                     .mapToDouble(child -> child.body.boundingBox(null).getMin(null).y)
                     .min().orElseThrow();
-            helper.assertTrue(Math.abs(lowestBodyY + MechaBodyPreset.HALF_TOTAL
-                            + frame.coreHeightOffset() - pose.getTranslation().y) < 0.01f,
-                    "默认站姿下，校准后的身体底面应贴合控制器脚底");
+            float footGap = lowestBodyY + MechaBodyPreset.HALF_TOTAL
+                    + frame.coreHeightOffset() - pose.getTranslation().y;
+            helper.assertTrue(Math.abs(footGap) < 0.01f,
+                    "默认站姿下，校准后的身体底面应贴合控制器脚底，残差 " + footGap + " m");
             helper.assertTrue(source.getPartMap().size() == 5 && source.getBodyLinks().size() == 4
                             && second.getPartMap().keySet().stream().noneMatch(source.getPartMap()::containsKey),
                     "同一素体的两次构造应产生各自的五个成员和四条边");
@@ -320,15 +321,16 @@ public final class BodyPartGameTest {
                                 "核心应跟随由玩家输入驱动前进的控制器：" + step);
                         helper.assertTrue(Math.abs(step.initialHeightError) < 0.001f,
                                 "核心入世时应直接放到带偏移的锚点，误差 " + step.initialHeightError);
-                        helper.assertTrue(Math.abs(step.kneeAngle) > 0.15f && Math.abs(step.kneeAngle) < step.kneeLimit + 0.10f
+                        // 下限只验证扰动确实传到关节：残余角随素体倍率与采样时刻变化，不按单一倍率卡时间点。
+                        helper.assertTrue(Math.abs(step.kneeAngle) > 0.10f && Math.abs(step.kneeAngle) < step.kneeLimit + 0.10f
                                         && step.pivotError < 0.08f,
                                 "膝应受扰动转动，并保持限位和挂点约束：" + step);
                         helper.assertTrue(warpError.join() < 0.15f,
                                 "宿主传送时身体与控制器应整体移动，误差 " + warpError.join());
                         var facing = turn.join();
                         var fastFacing = rapidTurn.join();
-                        ARMS.LOGGER.info("AllBody 跟随：60° 转向 {}，150° 急转 {}，0.3 m 平移误差 {} m",
-                                facing, fastFacing, stepError.join());
+                        ARMS.LOGGER.info("AllBody 跟随：60° 转向 {}，150° 急转 {}，0.3 m 平移误差 {} m，膝角 {} rad，挂点误差 {} m",
+                                facing, fastFacing, stepError.join(), step.kneeAngle(), step.pivotError());
                         helper.assertTrue(Math.abs(facing.controllerYaw - 60f) < 1f
                                         && Math.abs(Mth.wrapDegrees(facing.bodyForwardYaw - facing.controllerYaw)) < 8f,
                                 "正偏航应转向西，核心应在六个子步内跟上：" + facing);
