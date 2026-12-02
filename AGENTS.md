@@ -65,9 +65,10 @@
 | 目录 | 放什么 | 挂载点 | 哪些 run 加载 |
 |------|--------|--------|---------------|
 | `mods/` | 双端都要：Curios、SuperbWarfare | 私有配置 `devMods` → main 的 `runtimeClasspath` | `runClient`、`runServer`、`runGameTestServer`、`runData` |
-| `mods-client/` | 仅客户端：DistantHorizons、Iris、Sodium | 私有配置 `devClientMods` → `runClient` 任务的 `classpathProvider` | 只有 `runClient` |
+| `mods-client/` | runClient 专用：DistantHorizons、Iris、Sodium、AutoJS（MCP 客户端验收） | 私有配置 `devClientMods` → `runClient` 任务的 `classpathProvider` | 只有 `runClient` |
 
 - **jar 不入库**：两份目录都只提交各自的 `README.md`，`.gitignore` 忽略其中的 `*.jar`；clone 之后按 README 里的清单自行下载放置（版本以 README 为准）。目录为空或整个不存在时，对应的 run 只是少加载几个 mod。Machine-Max 用的是同一套目录布局与同两条挂载规则。
+- **AutoJS 由 Gradle 提供**：`autojs_version` 锁定版本，通过 `devClientMods` 从 Sighs Maven 解析；不需要手动下载或提交 jar，也只进入 `runClient`。
 - **不要写进 `runtimeOnly`**：文件依赖没有坐标，会作为 root component 进入 `runtimeElements`，本项目被下游消费（或发布到 `repo/`）时会被一并带出去。`runtimeClasspath` 只用于解析，不属于任何 variant。
 - **判据是 jar 在不在该 run 的 JVM 类路径上**。run 的类路径就是 main 的 `runtimeClasspath`：moddev 的 `RunGameTask.exec()` 执行 `classpath(getClasspathProvider())`，`classpathProvider` 由 `setupRunInGradle` 用 `sourceSet.runtimeClasspath` 填充。FML 的开发期 mod 发现读的也是这条类路径——`UserdevLocator` 用 `DevEnvUtils` 在系统类加载器上枚举 `META-INF/neoforge.mods.toml`，即 `java.class.path`。
 - **不能挂 `<run>AdditionalRuntimeClasspath`**：那条配置只被 `WriteLegacyClasspath` 写进 `build/moddev/<run>LegacyClasspath.txt`，由 `BootstrapLauncher` 读取后建 MC-BOOTSTRAP 模块层，并用它取代 `java.class.path`；写在那里的 jar 不属于任何 run 的类路径，不会被当作 mod 扫描。本项目用的 moddev 2.0.141 把这条配置描述为「给 manifest 里没有 `FMLModType` 的普通库用的」（`VersionCapabilities.legacyClasspath()`）。

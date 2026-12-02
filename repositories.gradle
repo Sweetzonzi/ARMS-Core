@@ -141,6 +141,7 @@ dependencies {
     // ---- 开发期第三方 jar（jar 不入库，放置说明见各目录 README.md）----
     devMods files(fileTree(dir: 'mods', includes: ['*.jar']))
     devClientMods files(fileTree(dir: 'mods-client', includes: ['*.jar']))
+    devClientMods "com.sighs.autojs:AutoJS-neoforge-1.21.1:${autojs_version}"
 }
 
 // ==========================================
