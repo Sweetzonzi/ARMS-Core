@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.gametest;
 
 import cn.solarmoon.spark_core.api.SparkLevel;
+import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
 import cn.solarmoon.spark_core.util.PPhase;
 import cn.solarmoon.spark_core.util.SparkMathKt;
 import com.jme3.bullet.joints.motors.MotorParam;
@@ -24,6 +25,7 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.GameType;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -225,11 +227,19 @@ public final class BodyPartGameTest {
         helper.succeed();
     }
 
-    /** 走正常宿主入世路径，验证核心跟随、被动膝关节和完整注销。 */
-    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 400)
+    /**
+     * 走正常宿主入世路径，验证核心跟随、被动膝关节和完整注销。
+     * <p>
+     * 超时按游戏 tick 计，而这条用例等的是物理步：无头测试服的 tick 循环比物理线程快一个数量级，
+     * 物理一 tick 只能推进不到一步，`400` tick 的预算仅够约 `50` 个物理步，而本用例累计要等
+     * `57` 步（`35`、`6`、`6`、`5`、`5`），余量不足时最后的等待先撞上超时。这里按五倍余量取。
+     */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 2000)
     public static void allBodyRunsAlongsidePlayerController(GameTestHelper helper) {
         var level = helper.getLevel();
         var physics = SparkLevel.getPhysicsLevel(level);
+        ARMS.LOGGER.info("AllBody 物理等待基线：游戏时间 {}，物理 tick {}，累计掉步 {}",
+                level.getGameTime(), physics.getTickCount(), physics.getSkippedRequests());
         var frameId = ResourceLocation.parse("arms_core:allbody_joint_test");
         var frame = ArmsFrameModule.INSTANCE.get(false, frameId);
         var source = ArmsCore.fromFrame(level, UUID.randomUUID(), frameId, new Transform());
@@ -280,16 +290,16 @@ public final class BodyPartGameTest {
             return null;
         });
         helper.startSequence()
-                .thenWaitUntil(() -> helper.assertTrue(sample.isDone(), "等待控制器和身体完成物理步"))
+                .thenWaitUntil(() -> helper.assertTrue(sample.isDone(), "等待控制器和身体完成物理步" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> {
                     helper.assertTrue(core.getPositionIntake().getIntakeCount() == 0, "普通前进不应触发外部位移摄入");
                     helper.assertTrue(core.getRootSubPart().getPosition().z > spawn.z,
                             "MM 的主线程采样应发布身体的前进位姿");
                     sampleTurn(core, 60f, turn);
                 })
-                .thenWaitUntil(() -> helper.assertTrue(turn.isDone(), "等待核心跟随偏航"))
+                .thenWaitUntil(() -> helper.assertTrue(turn.isDone(), "等待核心跟随偏航" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> sampleTurn(core, -90f, rapidTurn))
-                .thenWaitUntil(() -> helper.assertTrue(rapidTurn.isDone(), "等待核心跟随 150° 急转"))
+                .thenWaitUntil(() -> helper.assertTrue(rapidTurn.isDone(), "等待核心跟随 150° 急转" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> physics.submitImmediateTask(PPhase.PRE, () -> {
                     // 模拟控制器小幅落位，走常规跟随路径，保留原有身体动量。
                     var controller = core.getBody();
@@ -300,7 +310,7 @@ public final class BodyPartGameTest {
                     });
                     return null;
                 }))
-                .thenWaitUntil(() -> helper.assertTrue(stepError.isDone(), "等待核心跟随控制器平移"))
+                .thenWaitUntil(() -> helper.assertTrue(stepError.isDone(), "等待核心跟随控制器平移" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> {
                     host.setPos(64, 180, 12);
                     physics.submitImmediateTask(PPhase.PRE, () -> {
@@ -312,7 +322,7 @@ public final class BodyPartGameTest {
                         return null;
                     });
                 })
-                .thenWaitUntil(() -> helper.assertTrue(warpError.isDone(), "等待宿主位移摄入"))
+                .thenWaitUntil(() -> helper.assertTrue(warpError.isDone(), "等待宿主位移摄入" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> {
                     try {
                         var step = sample.join();
@@ -472,6 +482,22 @@ public final class BodyPartGameTest {
             source.disposeBody();
             if (restored != null) restored.disposeBody();
         }
+    }
+
+    /**
+     * 等待型断言的失败后缀：游戏时间、物理 tick、累计掉步与每 tick 步数。
+     * <p>
+     * 物理延迟任务按物理步计数，GameTest 的超时按游戏 tick 计数，而无头测试服的 tick 循环
+     * 比物理线程快约一个数量级；两者的比例随负载变化，所以等待失败时把两个钟面与掉步一并带出，
+     * 用来区分「物理被拖慢」和「延迟任务没有执行」。
+     *
+     * @param level   被测关卡，用于读游戏时间
+     * @param physics 该关卡的物理线程，用于读物理 tick 与掉步计数
+     * @return 直接拼在断言信息末尾的片段
+     */
+    private static String physicsWaitDetail(ServerLevel level, PhysicsLevel physics) {
+        return "：游戏时间 " + level.getGameTime() + "，物理 tick " + physics.getTickCount()
+                + "，累计掉步 " + physics.getSkippedRequests() + "，每 tick " + physics.getDynamicRepeat() + " 步";
     }
 
     private static boolean hasBodyBone(SubPart subPart, String bodyBone, String parentBone, String plug) {

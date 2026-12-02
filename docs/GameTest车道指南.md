@@ -80,7 +80,7 @@ BlockPos blockpos = new BlockPos(
 
 **用例能看到的是相对量。** `helper.absolutePos(...)` 返回的是「随机原点 + 相对量」，因此断言里用绝对坐标比较只在同一进程内自洽，跨运行不可复现。
 
-## 5. 这条车道的三条硬限制
+## 5. 这条车道的四条硬限制
 
 ### 5.1 随机原点 → 不可复现
 
@@ -110,6 +110,16 @@ float32 在整数坐标上的可表示间隔（ULP）：
 
 因此**跨用例的污染是可能的**：别的格位上正在跑的用例、强制加载的区块、被写坏的世界状态都可能被观察到。`helper.getLevel()` 拿到的是那个全局 `ServerLevel`，`helper.getLevel().getGameTime()`、时间、天气都是同一个。写用例时不要假设「世界是干净的」。
 
+### 5.4 等物理步的断言：预算按游戏 tick 计
+
+`@GameTest(timeoutTicks = …)` 与 `GameTestSequence#thenWaitUntil` 都以**游戏 tick** 计，而 `Level#submitDelayedTask` / `PhysicsLevel#submitDelayedTask` 以**物理步**计（`PhysicsLevel#tickCount` 每 `world.update` 一次加一）。两个钟面在这条车道上不同速：无头测试服的 tick 循环按 CPU 速度推进，物理线程由 `PhysicsLevel#requestStep` 每 tick 请求一轮，上一轮没跑完就整轮丢弃（`skippedRequests`），因此只按实时节奏推进。
+
+代价是等待物理步的用例把预算烧在 tick 上。`BodyPartGameTest#allBodyRunsAlongsidePlayerController` 超时那次的读数：`等待核心跟随控制器平移：游戏时间 428，物理 tick 187，累计掉步 389，每 tick 5 步`——从基线（游戏时间 27、物理 tick 135）算起，401 个游戏 tick 里物理只推进 52 步，约 **8 个游戏 tick 换 1 个物理步**，且比值随负载浮动。写这类用例时：
+
+- `timeoutTicks` 覆盖「全部等待的物理步之和 × 8」，再留三到五倍余量。上面这条用例累计等 57 步（35、6、6、5、5），取 2000 tick；`400` tick 只能换到约 50 个物理步，压不住 57 步，表现为最后几个等待随机超时。
+- 等待失败时把两个钟面都打出来（`common/gametest/BodyPartGameTest.java#physicsWaitDetail` 给出的游戏时间、物理 tick、累计掉步、每 tick 步数），才能区分「物理被拖慢」与「延迟任务没有执行」——只看超时无法判断。
+- 不要靠调大 `dynamicRepeat` 或加长单次等待来绕：掉步本身就是测试服 tick 循环快于物理线程的必然结果，能调的只有预算。
+
 ## 6. 想控制落点时可选的路
 
 | 方案 | 落点 | 代价 |
@@ -124,7 +134,7 @@ float32 在整数坐标上的可表示间隔（ULP）：
 ## 7. 本仓库现在的用法与边界
 
 - `common/gametest/ArmsCoreGameTest.java` 两条（批次 `armsCore`）：`common/gametest/ArmsCoreGameTest.java#physicsSpaceIsReadyAndCoreConstructs` 只断言服务端构造成功、拿到权威实例与控制器刚体、装配体持有位移摄入状态、物理步长是有限正数；`#intakeClassifiesMirrorsAndAdoptsOnlyRealDisplacement` 绑一个 `GameTestHelper#makeMockPlayer` 到装配体，在作用域内外直接调 `Entity#setPos`，断言三类已知镜像不摄入（第 2/4 类推进锚点、第 1 类不推进）、栈空且目标 ≠ 锚点才采纳一次、重复写入不重复采纳。两条都是纯逻辑断言，与坐标无关。
-- `common/gametest/BodyPartGameTest.java` 四条（批次 `armsBody`）：`common/gametest/BodyPartGameTest.java#allBodyFrameLoadsFromContentPack`、`#allBodyFrameConstructsAndRestoresJoints`、`#allBodyRunsAlongsidePlayerController`、`#bodyCompositionRoundTripsWithoutEnteringPhysics`。
+- `common/gametest/BodyPartGameTest.java` 四条（批次 `armsBody`）：`common/gametest/BodyPartGameTest.java#allBodyFrameLoadsFromContentPack`、`#allBodyFrameConstructsAndRestoresJoints`、`#allBodyRunsAlongsidePlayerController`、`#bodyCompositionRoundTripsWithoutEnteringPhysics`。其中 `#allBodyRunsAlongsidePlayerController` 等的是物理步，按 §5.4 取 `timeoutTicks = 2000`：它累计等 57 个物理步，预算按每步 8 个游戏 tick 再留五倍余量。
 - 批次名必须自成一档：每个批次至多一个 `@BeforeBatch`，兄弟仓库 BallisticsFramework 的用例占用 `defaultBatch`，撞上会让服务端在注册阶段直接失败。
 - 这两个类只服务本车道：`gradlew build` 的 jar 与 sourcesJar 排除 `io/github/sweetzonzi/arms_core/common/gametest/**`（`build.gradle` 的 `tasks.withType(Jar)`），与 Machine-Max 同一写法。
 - 该车道**不适合**承载的东西：位移量本身（`/tp`、末影珍珠、紫颂果落在哪）、KCC 落地与越障、速度积分、闪避冲量、跳跃继承——全部是 §5.2 那一类。这些走 `gradlew test` 的 JUnit 车道（`MechaCharacterWalkPhysicsTest`、`MechaCharacterStepTest` 在裸 `PhysicsSpace` 里按 100 Hz 步进，坐标在原点附近）。
