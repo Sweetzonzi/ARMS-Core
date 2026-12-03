@@ -73,7 +73,7 @@ Exosuit 里每个模块有「地上物品 / 身上装备」两套定义，`MechU
 
 Exosuit 用 `SlotDef` + `CompProperties_ExosuitModule` 的 `occupiedSlots` / `disabledSlots` / `supportedSlots` / `uiPriority` 表达「这个模块占哪些槽、装了核心后开放哪些新槽、哪些槽互斥、UI 上排第几」，并在 `ConfigErrors()` 里一次性报出「没配槽」「槽位 UI 优先级重复」。
 
-**ARMS-Core 已有**：`ArmsFrame.CODEC` 的 `validate`、`ArmsFrameModule#publish` 的引用校验、`PackCodec` 诊断，以及 MachineMax 的 `checkContent` 构建期扫描。
+**ARMS-Core 已有**：`ArmsFrame.CODEC` 的 `validate`、`ArmsFrameModule#onFinish` 的引用校验、`PackCodec` 诊断，以及 MachineMax 的 `checkContent` 构建期扫描。
 
 **建议**：在 `ArmsFrame` / `BodyPartType` 上补一层**面向玩家与 UGC 的语义约束** —— 素体可声明「启用/禁用哪些挂点」、一个部件可占用多个挂点、变体互斥规则、改装 UI 的布局优先级，并在 `publish` 阶段集中报全部错误。
 ⚠️ **不要把自由拓扑降级成固定槽位**：Connector / 关节 / 图分裂是 ARMS-Core 相对它的核心优势，固定槽是它在没有刚体时的妥协。这里借鉴的只是「把复杂拓扑翻译成玩家能理解、作者能校验的约束」。

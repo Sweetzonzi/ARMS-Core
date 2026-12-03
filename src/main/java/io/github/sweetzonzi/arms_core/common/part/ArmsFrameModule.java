@@ -2,9 +2,9 @@ package io.github.sweetzonzi.arms_core.common.part;
 
 import cn.solarmoon.spark_core.pack.diagnostic.PackCodec;
 import cn.solarmoon.spark_core.pack.diagnostic.PackContentException;
+import cn.solarmoon.spark_core.pack.diagnostic.PackLoadContext;
 import cn.solarmoon.spark_core.pack.diagnostic.PackSeverity;
 import cn.solarmoon.spark_core.pack.diagnostic.SparkPackIssues;
-import cn.solarmoon.spark_core.pack.diagnostic.event.PackAllFinishedEvent;
 import cn.solarmoon.spark_core.pack.graph.SparkPackage;
 import cn.solarmoon.spark_core.pack.modules.SparkPackModule;
 import io.github.sweetzonzi.machine_max.common.mech.part.PartDefinitions;
@@ -33,9 +33,7 @@ public final class ArmsFrameModule implements SparkPackModule {
     @Override
     public void onStart(boolean clientSide, boolean fromServer) {
         if (!fromServer) return;
-        Side side = side(clientSide);
-        side.candidates.clear();
-        side.published = Map.of();
+        side(clientSide).candidates.clear();
     }
 
     @Override
@@ -51,11 +49,11 @@ public final class ArmsFrameModule implements SparkPackModule {
         candidates.put(id, new Candidate(PackCodec.read(ArmsFrame.CODEC, content), location));
     }
 
-    /** 在本端全部模块结束后解析跨模块引用，无效候选只进诊断，不进权威表。 */
-    public void publish(PackAllFinishedEvent event) {
-        var context = event.getContext();
-        if (!context.getFromServer()) return;
-        boolean clientSide = context.isClientSide();
+    /** MM 的 parts 模块已发布本轮定义；只将通过引用校验的素体一起换入。 */
+    @Override
+    public void onFinish(boolean clientSide, boolean fromServer) {
+        if (!fromServer) return;
+        var context = clientSide ? PackLoadContext.CLIENT_REMOTE : PackLoadContext.SERVER_LOCAL;
         Side side = side(clientSide);
         var next = new LinkedHashMap<ResourceLocation, ArmsFrame>();
         var definitions = PartDefinitions.all(clientSide);
@@ -75,7 +73,7 @@ public final class ArmsFrameModule implements SparkPackModule {
         side.candidates.clear();
     }
 
-    /** 获取本端已校验定义；装载中或定义无效时返回空。 */
+    /** 获取本端最近一次发布的已校验定义；重载读取期间仍可查询上一批。 */
     public @Nullable ArmsFrame get(boolean clientSide, ResourceLocation id) {
         return side(clientSide).published.get(id);
     }

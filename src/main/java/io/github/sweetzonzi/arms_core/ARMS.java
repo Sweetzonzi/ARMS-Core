@@ -32,7 +32,6 @@ public class ARMS {
     public ARMS(IEventBus modEventBus, ModContainer modContainer) {
         modEventBus.addListener(this::commonSetup);
         modEventBus.addListener((SparkPackageReaderRegisterEvent event) -> event.register(ArmsFrameModule.INSTANCE));
-        NeoForge.EVENT_BUS.addListener(ArmsFrameModule.INSTANCE::publish);
 
         // 注册事件总线（服务端事件如 ServerStarting）
         NeoForge.EVENT_BUS.register(this);

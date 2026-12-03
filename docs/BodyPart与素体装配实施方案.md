@@ -12,7 +12,7 @@
 
 例如「肉腿素体」和「义肢素体」可以共用躯干部件定义，各自选择不同的腿部型号与变体。躯干只声明髋部挂点；载入存档时按当时实际装上的腿恢复。
 
-本文 ARMS 源码坐标相对于 `src/main/java/io/github/sweetzonzi/arms_core/`，以 `../` 开头的坐标相对于仓库根。`common/part/BodyPartType.java#CODEC` 解码部件变体，`common/part/ArmsFrame.java#CODEC` 解码素体结构，`common/part/ArmsFrameModule.java#publish` 发布通过引用校验的素体。`common/ArmsCore.java#fromFrame` 根据素体新建机体，`common/ArmsCore.java#enterPhysicsSpace` 统一管理物理入世。现有实例契约见 `docs/BodyPart最小接入.md` §1、§3、§4。
+本文 ARMS 源码坐标相对于 `src/main/java/io/github/sweetzonzi/arms_core/`，以 `../` 开头的坐标相对于仓库根。`common/part/BodyPartType.java#CODEC` 解码部件变体，`common/part/ArmsFrame.java#CODEC` 解码素体结构，`common/part/ArmsFrameModule.java#onFinish` 发布通过引用校验的素体。`common/ArmsCore.java#fromFrame` 根据素体新建机体，`common/ArmsCore.java#enterPhysicsSpace` 统一管理物理入世。现有实例契约见 `docs/BodyPart最小接入.md` §1、§3、§4。
 
 首版验证被动关节、混装与连通性判定。暂不接管正常行走和宿主位置，也不引入换装 UI、游戏内实时换装、残件玩法、伤害转发、能量网络、IK、马达参数 JSON 或资源热重载。BodyPart 禁止撬棍拆卸；ArmsCore 的身体与附件由自己的同步、绘制路径管理，首版均不创建 MMPartEntity。
 
@@ -192,7 +192,7 @@
 ### 3.2 加载与失败隔离
 
 1. BodyPart 沿用 MM 的 `parts` 装载和发布机制。共享 Codec 解码结构，定义校验检查模型、骨骼、命中框和 Locator 等引用。ARMS 的有限正质量等规则须接入发布链路：`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/part/PartDefinitions.java#validateAndPublish` 调用类型的 `validate`，不能只在工厂调用时检查。
-2. `arms_frames` 模块先解码并暂存同端候选。在部件发布后解析具体型号、变体与端点；可在 Spark 的整批完成事件执行这一步。事件由 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/pack/SparkPackLoader.kt#injectPackageContent` 在所有模块 `onFinish` 执行完毕后发送。不要以模块的注册先后作为依赖屏障。
+2. ARMS 声明在 Machine-Max 之后装载，使 `arms_frames` 排在 `parts` 之后。Spark-Core 1.0.1044 按注册顺序逐个完成模块；`arms_frames` 在自己的 `onFinish` 中用同端已发布的部件表校验型号、变体与端点，再一次性替换素体表。读取候选期间仍可查询上一批已发布的素体。
 3. 部件与素体分别按逻辑端发布。只发布通过校验的素体；诊断包含资源 ID 和成员、变体或挂点路径。无效部件和引用它的素体均不可从权威查询入口取到，也不可通过工厂创建。一个候选失败不阻止同批合法定义发布。
 4. 双端走服务器内容包链路。客户端按快照中的实际部件和位姿建身体，保留素体 ID，等待本端需要的部件定义发布。服务端新建或恢复时解析素体 ID，内容包热重载与已在世实例迁移另行设计。
 
