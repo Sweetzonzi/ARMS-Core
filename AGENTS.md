@@ -10,6 +10,19 @@
 - **Minecraft / NeoForge**：`minecraft_version=1.21.1`，`neo_version=21.1.219`（见 `gradle.properties`）。
 - **模组 ID**：`arms_core`；入口类 `io.github.sweetzonzi.arms_core.ARMS`。
 
+## 项目技能
+
+`skills/<name>/SKILL.md` 是各技能的仓库入口，目录名与 frontmatter 的 `name` 一致。脚本和参考资料跟随技能目录。处理标准或近似 YSM 人物的 ARMS-Core 骨骼适配、连接点、碰撞箱和动画复用时，读 [arms-ysm-adaptation](skills/arms-ysm-adaptation/SKILL.md)。
+
+项目本地通过 `.agents/skills` 发现技能，Git 只跟踪 `skills/` 中的源文件。Windows 下在仓库根运行以下命令可建立目录联接。若已有入口，先用 `Get-Item -Force .agents/skills` 核对目标，保留已有配置。
+
+```powershell
+New-Item -ItemType Directory -Path .agents -Force | Out-Null
+if (-not (Test-Path -LiteralPath .agents/skills)) {
+    New-Item -ItemType Junction -Path .agents/skills -Target (Resolve-Path -LiteralPath skills).Path
+}
+```
+
 ## 常用开发命令
 
 ```powershell

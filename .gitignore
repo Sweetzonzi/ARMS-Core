@@ -31,3 +31,6 @@ Thumbs.db
 /mods/*.jar
 /mods-client/*.jar
 /mods-disabled/*.jar
+
+# Local discovery link to the tracked skills directory
+/.agents/skills
