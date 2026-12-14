@@ -420,8 +420,8 @@ public final class BodyPartGameTest {
             first.setSharedDurability(7f);
             for (int tick = 0; tick < 10; tick++) source.tickBody();
             helper.assertTrue(!first.isDestroyed() && !second.isDestroyed(), "Bodies survive membership ticks");
-            helper.assertTrue(!first.rootSubPart.body.isInWorld() && !second.rootSubPart.body.isInWorld()
-                    && first.rootSubPart.entity == null, "No world bodies or MM proxies");
+            helper.assertTrue(!first.rootSubPart.body.isInWorld() && !second.rootSubPart.body.isInWorld(),
+                    "No world bodies");
             helper.assertTrue(!first.crowbarRemovable && !second.crowbarRemovable, "Bodies deny crowbar removal");
 
             ArmsBodyData saved = ArmsBodyData.codec(false).parse(NbtOps.INSTANCE, source.saveBodyTag()).getOrThrow();

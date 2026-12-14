@@ -14,7 +14,7 @@
 
 本文 ARMS 源码坐标相对于 `src/main/java/io/github/sweetzonzi/arms_core/`，以 `../` 开头的坐标相对于仓库根。`common/part/BodyPartType.java#CODEC` 解码部件变体，`common/part/ArmsFrame.java#CODEC` 解码素体结构，`common/part/ArmsFrameModule.java#onFinish` 发布通过引用校验的素体。`common/ArmsCore.java#fromFrame` 根据素体新建机体，`common/ArmsCore.java#enterPhysicsSpace` 统一管理物理入世。现有实例契约见 `docs/BodyPart最小接入.md` §1、§3、§4。
 
-首版验证被动关节、混装与连通性判定。暂不接管正常行走和宿主位置，也不引入换装 UI、游戏内实时换装、残件玩法、伤害转发、能量网络、IK、马达参数 JSON 或资源热重载。BodyPart 禁止撬棍拆卸；ArmsCore 的身体与附件由自己的同步、绘制路径管理，首版均不创建 MMPartEntity。
+首版验证被动关节、混装与连通性判定。暂不接管正常行走和宿主位置，也不引入换装 UI、游戏内实时换装、残件玩法、伤害转发、能量网络、IK、马达参数 JSON 或资源热重载。BodyPart 禁止撬棍拆卸；ArmsCore 的身体与附件由自己的同步、绘制路径管理，首版均不创建独立的零件代理实体。
 
 ## 2. BodyPart 作者格式
 

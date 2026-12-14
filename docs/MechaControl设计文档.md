@@ -344,7 +344,7 @@ MechControllerSubsystem.onPhysicsStep(dt):
 
 - 输入路径：`SeatSubsystem` → 信号总线 → `MechControllerSubsystem.updateMoveInputs()` → `MechaControl.processInput()`
 - `handShake()` 自动发现下属轮子/机翼/推进器
-- 渲染走 `MMPartEntity`
+- 渲染走载具代理实体（`MMVehicleEntity`）
 
 ### 7.3 对比
 

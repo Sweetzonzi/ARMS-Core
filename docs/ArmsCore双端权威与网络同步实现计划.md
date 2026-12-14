@@ -181,7 +181,7 @@ variables.set(KCC_JUMP_BOOSTING, kcc.isBoosting());
 | D15 | 位姿、速度与 `currentYaw` 由主线程直接读 KCC，只有逻辑状态经不可变 `LogicStateSnapshot` 跨线程 | `SynchedEntityData` 的 accessor 各自独立，不需要统一载体；`DestroyableRigidObject.postTick()` 已确立主线程直读物理体的先例（§3.5） |
 | D16 | `DATA_YAW` 承载**控制器侧**的朝向，躯干朝向仍由 SubPart 通道承载 | 两者解耦且躯干存在受约束的滞后（§1.1）：控制器侧朝向是上游权威量，躯干是下游结果 |
 | D17 | `DATA_YAW` 发送 `MechaCharacter.currentYaw` 本身，即 KCC 的绝对 Y 朝向 | 该字段的语义是"控制器当前 Y 轴朝向"（`MechaCharacter.java#viewYaw`、`#setViewYaw`、`#writeFacing`）。它由视野偏航绝对驱动，但**不等于**线上载荷里的 `viewYaw`：写入经过 [−180, 180) 规约，且死亡（含 ragdoll）时被冻结（`MechaControl.java#applyFacing`） |
-| D18 | 客户端不为 `ArmsCore` 重建任何物理体，只按 `DATA_POS` / `DATA_YAW` 摆放一个非实体可视锚点 | 与 `MMPartEntity` 同形（§3.13）；避免"客户端不跑物理"与"客户端要渲染"的冲突，也避免与宿主实体的位置形成双份权威 |
+| D18 | 客户端不为 `ArmsCore` 重建任何物理体，只按 `DATA_POS` / `DATA_YAW` 摆放一个非实体可视锚点 | 与 `MMVehicleEntity` 同形（§3.13）；避免"客户端不跑物理"与"客户端要渲染"的冲突，也避免与宿主实体的位置形成双份权威 |
 | D19 | `ArmsCore` 持有 `Level`，并由 `MechaCoreRegistry` 按维度注册；生命周期跟随宿主 / 装配体，不注册为世界实体 | `docs/总体设计文档.md` §2.1 明确 `ArmsCore` 不注册到 `ObjectManager` |
 | D20 | 阶段 1–3 允许 `rootSubPart == null`、`Part` 装配缺席、胶囊尺寸取阶段 0 的临时参数 | §1.1 的耦合不构成运行前置；表现层缺失在 §3.12 显式登记 |
 
@@ -617,18 +617,17 @@ F_max，远在抓地力上限之下。`MechaCharacter.java#equilibriumSpeed` 解
 
 这一项属于素体定义（阶段 4.6）的范围，且需要先定下「姿态切换时速度如何保留」的策略。
 
-### 3.13 位姿回写的参考实现：`SubPart` → `MMPartEntity`
+### 3.13 位姿回写的参考实现：`SubPart` → 载具代理实体 `MMVehicleEntity`
 
-Machine-Max 对同类问题（SubPart 的位姿如何到达客户端）给出的方案是**两段式**的，本计划的取舍据此确定：
+Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）给出的方案是**两段式**的，本计划的取舍据此确定：
 
 | 环节 | 位置 | 事实 |
 |------|------|------|
-| 服务端读物理体并写入实体 | `SubPart.postTick()` → `SubPart.java#postTick` | 在主线程读 `PhysicsBodyExtensionKt.stateOf(body).getCachedBoundingBox()` 与 `getTransform().getTranslation()`，直接写 `entity.boundingBox.set(box)`、`entity.bodyCenter.set(center)`，**不经 `syncedData`** |
-| 客户端跟随 | `MMPartEntity.baseTick()` → `MMPartEntity.java#baseTick` | 每 tick `this.setPos(SparkMathKt.toVec3(subPart.getPosition()))`，并从四元数提取 yaw/pitch 调 `setRot`，速度乘 `0.05f` 后写 `setDeltaMovement` |
-| 让原版别插手 | `MMPartEntity.java#move`、`#setPos`、`#shouldCreateDefaultPhysicsBody` | `move()` 空实现（"交由物理引擎处理"）、`setPos` 只透传、`shouldCreateDefaultPhysicsBody()` 返回 `false`（否则 Spark-Core 会给实体再挂一个运动学盒体） |
-| 服务端直接写实体位置 | `SubPart.setPosition()` → `SubPart.java#setPosition` | `entity.setPos(...)` 受 `updateLock` 门控（§3.7） |
+| 服务端读物理体并写入同步表 | `SubPart.postTick()` → `SubPart.java#postTick` | 主线程把已完成的物理步结果写进同步表（服务端只写轮子支撑标志），位姿由 `SubPart.java#getPhysicsBoundingBox` 一族访问器从物理状态缓存读取，客户端渲染用的包围盒在同文件 `#buildRenderBoundingBox` 里重建；子零件没有实体位置通道 |
+| 载具代理跟随物理体 | `MMVehicleEntity.syncVehicleState()` → `MMVehicleEntity.java#syncVehicleState` | 一个载具一个真实体：由载具核心把位姿写进代理（`setPos`），速度按 `1/20` 缩写成原版单位后写 `setDeltaMovement` |
+| 让原版别插手 | `MMVehicleEntity.java#move`、`#shouldCreateDefaultPhysicsBody` | `move()` 空实现（位置权威是载具核心的物理模拟）、`shouldCreateDefaultPhysicsBody()` 返回 `false`（否则 Spark-Core 会给实体再挂一个运动学盒体）、`noPhysics` 只跳过碰撞 |
 
-**关键差异**：`MMPartEntity` 是**真实体**，所以位姿传输完全由原版实体追踪（位移/传送包）承担，`DestroyableObject` 的 `DATA_POS_ID` 那条 `SynchedEntityData` 通道并不是它的位置传输路径。也就是说 SubPart 的方案是"物理体 → 代理实体 → 原版追踪"，而本计划是"物理体 → `synchedData` → 自建包"。
+**关键差异**：`MMVehicleEntity` 是**真实体**，所以位姿传输完全由原版实体追踪（位移/传送包）承担，`DestroyableObject` 的 `DATA_POS_ID` 那条 `SynchedEntityData` 通道并不是它的位置传输路径。也就是说 Machine-Max 的方案是"物理体 → 代理实体 → 原版追踪"，而本计划是"物理体 → `synchedData` → 自建包"。
 
 **本计划的取舍（D18）**：阶段 1–3 采用后者，即客户端只按 `DATA_POS` / `DATA_YAW` 摆放一个**非实体可视锚点**（并在相邻采样间线性插值），不为 `ArmsCore` 重建任何物理体。这样做的原因：
 
@@ -787,7 +786,7 @@ Machine-Max 对同类问题（SubPart 的位姿如何到达客户端）给出的
 
 - **位姿外推**。客户端在相邻采样之间线性插值（D12）。`DestroyableObject` 的 `DestroyableObject.java#lastSync` 字段记录了同步时刻，而其 `DestroyableObject.java#getWorldPositionMatrix` 只做 `lerp`；本计划不补齐外推。
 - **客户端预测与回滚**。在 KCC 力学模型与权威归属稳定后另行评估。
-- **显示实体本身**。宿主实体、渲染器、骑乘挂点、乘客装配属于另一条工作线；本计划只要求通道对宿主形态不敏感。该线的已知约束：Spark-Core 的 `CollisionFuncApplier` 为每个加入世界的实体自动创建一个名为 `body` 的运动学盒体，实体侧可用 `PhysicsHost.shouldCreateDefaultPhysicsBody()` 返回 `false` 关闭（`MMPartEntity.java#shouldCreateDefaultPhysicsBody` 即此用法）；由 KCC 驱动位姿的显示实体需要关闭它，否则物理空间中会多出一个不参与模拟的盒子。
+- **显示实体本身**。宿主实体、渲染器、骑乘挂点、乘客装配属于另一条工作线；本计划只要求通道对宿主形态不敏感。该线的已知约束：Spark-Core 的 `CollisionFuncApplier` 为每个加入世界的实体自动创建一个名为 `body` 的运动学盒体，实体侧可用 `PhysicsHost.shouldCreateDefaultPhysicsBody()` 返回 `false` 关闭（`MMVehicleEntity.java#shouldCreateDefaultPhysicsBody` 即此用法）；由 KCC 驱动位姿的显示实体需要关闭它，否则物理空间中会多出一个不参与模拟的盒子。
 - **客户端为 `ArmsCore` 重建物理体**。D18 明确排除。
 - **SubPart 的物理与渲染**。SubPart 的姿态由 Machine-Max 现有的 `DestroyableObject` / `SubPartSyncPayload` 通道承载，本计划不触碰；阶段 4 的 `rootSubPart` 只接入 KCC 耦合与动画根位移，不含 SubPart 自身的同步。
 - **`MechControllerSubsystem`**。它是"可驾驶机甲"产品线的宿主实现，与本计划的通道设计正交。
@@ -878,7 +877,7 @@ Machine-Max 对同类问题（SubPart 的位姿如何到达客户端）给出的
 | tick 与物理步扇出 | `common/mech/ObjectManager.java#onPreTick`、`#onPostTick`、`#onPrePhysicsTick`、`#onPostPhysicsTick` |
 | 整数 id 的创建包交接 | `common/mech/part/AbstractPart.java#AbstractPart`（成员身份随装配数据构造；id 由创建包在客户端落地时写入） |
 | 装配体自驱动 `Part` 动画 | `common/mech/vehicle/VehicleCore.java#prePhysicsTick` |
-| 位姿回写的两段式实现（物理体 → 实体 → 原版追踪） | `common/mech/vehicle/SubPart.java#preTick`、`#postTick`、`#setPosition`；`common/entity/MMPartEntity.java#MMPartEntity`（构造器）、`#baseTick`、`#shouldCreateDefaultPhysicsBody`、`#move`、`#setPos` |
+| 位姿回写的两段式实现（物理体 → 实体 → 原版追踪） | `common/mech/vehicle/SubPart.java#preTick`、`#postTick`；`common/entity/MMVehicleEntity.java#MMVehicleEntity`（构造器）、`#syncVehicleState`、`#shouldCreateDefaultPhysicsBody`、`#move` |
 
 ### Minecraft 1.21.1
 

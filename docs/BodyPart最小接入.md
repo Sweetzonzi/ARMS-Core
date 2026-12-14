@@ -34,7 +34,7 @@
 
 `common/ArmsCore.java#getTotalMass` 返回部件总质量，不修改角色控制器的质量。`#getRootSubPart` 返回核心的根 SubPart。`#connect` 与 `#disconnect` 明确报告不支持。
 
-`common/ArmsCore.java#enterPhysicsSpace` 统一提交控制器和身体，`common/part/ArmsBodyPhysics.java#enter` 先加刚体再加约束。角色控制器与自身身体的碰撞被过滤，部件仍可按各自配置接触地形。部件的 `common/part/BodyPart.java#addToLevel` 拒绝单独入世。`common/part/BodyPart.java#CONTEXT` 固定禁止撬棍拆卸。宿主装配体不创建 MMPartEntity，身体部件不进入 MM 普通零部件与制造蓝图列表。
+`common/ArmsCore.java#enterPhysicsSpace` 统一提交控制器和身体，`common/part/ArmsBodyPhysics.java#enter` 先加刚体再加约束。角色控制器与自身身体的碰撞被过滤，部件仍可按各自配置接触地形。部件的 `common/part/BodyPart.java#addToLevel` 拒绝单独入世。`common/part/BodyPart.java#CONTEXT` 固定禁止撬棍拆卸。宿主装配体不创建独立的零件代理实体，身体部件不进入 MM 普通零部件与制造蓝图列表。
 
 主线程在 `common/ArmsCore.java#tickBody` 推进部件 tick。注册表移除与维度清理通过 `#disposeBody` 清理部件。`/arms spawn` 的 `common/command/ArmsCoreDebugCommand.java#spawn` 创建默认核心部件。
 

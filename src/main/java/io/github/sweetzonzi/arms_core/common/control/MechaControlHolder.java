@@ -4,7 +4,7 @@ import cn.solarmoon.spark_core.physics.PhysicsHost;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechAttr;
-import io.github.sweetzonzi.machine_max.common.entity.MMPartEntity;
+import io.github.sweetzonzi.machine_max.common.entity.MMVehicleEntity;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
@@ -104,10 +104,11 @@ public interface MechaControlHolder extends PhysicsHost {
     /**
      * 宿主当前乘坐的载具装配体（乘客态的唯一判定入口）。
      *
-     * <p>解析链：{@link #getHost()} → 宿主实体 → {@code Entity#getVehicle()} → {@link MMPartEntity}
-     * → 它的 {@code SubPart} 所属装配体。客户端 {@code MMPartEntity.subPart} 要等零件表恢复之后
-     * 才非空，这一段空窗期用实体携带的 {@code vehicleUUID} 反查载具；{@code getVehicle()} 不是
-     * MM 代理时再看一次根载具，覆盖「乘客坐在某个中间载具实体上」的情形。</p>
+     * <p>解析链：{@link #getHost()} → 宿主实体 → {@code Entity#getVehicle()} → {@link MMVehicleEntity}
+     * → 它绑定的 {@code VehicleCore}。客户端的代理要等载具核心同步到达之后才绑得上，
+     * 这一段空窗期用代理携带的载具 UUID 在 {@code ObjectManager} 里反查；{@code getVehicle()} 不是
+     * MM 载具代理时再看一次根载具，覆盖「乘客坐在某个中间载具实体上」的情形。
+     * 反查得到的核心同样要过「仍在物理步进」这道门，未登记的载具不算乘坐目标。</p>
      *
      * <p>没有外部宿主（安装在载具上的子系统）时恒为 {@code null}：它不是乘客，也就无所谓
      * 「所乘客的载具」。</p>
@@ -126,18 +127,16 @@ public interface MechaControlHolder extends PhysicsHost {
         if (entity == null) return null;
 
         Entity vehicle = entity.getVehicle();
-        if (!(vehicle instanceof MMPartEntity) && entity.getRootVehicle() instanceof MMPartEntity root) {
+        if (!(vehicle instanceof MMVehicleEntity) && entity.getRootVehicle() instanceof MMVehicleEntity root) {
             vehicle = root;
         }
-        if (!(vehicle instanceof MMPartEntity partEntity)) return null;
-        IPartAssembly assembly = null;
-        if (partEntity.subPart != null) {
-            assembly = partEntity.subPart.part.assembly;
-        } else if (partEntity.vehicleUUID != null) {
-            assembly = ObjectManager.getVehicle(partEntity.level(), partEntity.vehicleUUID);
+        if (!(vehicle instanceof MMVehicleEntity actor)) return null;
+        VehicleCore core = actor.getVehicleCore();
+        if (core == null && actor.getVehicleUuid() != null) {
+            core = ObjectManager.getVehicle(actor.level(), actor.getVehicleUuid());
         }
         // 载具总表也能查到已登记但未参与物理步进的载具。
-        return assembly instanceof VehicleCore core && !ObjectManager.isVehicleActive(core) ? null : assembly;
+        return core != null && ObjectManager.isVehicleActive(core) ? core : null;
     }
 
     // ==========================================
