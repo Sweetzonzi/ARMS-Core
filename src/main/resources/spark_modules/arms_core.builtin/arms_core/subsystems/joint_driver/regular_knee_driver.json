@@ -1,0 +1,14 @@
+{
+  "type": "machine_max:joint_driver",
+  "rotation_order": "XYZ",
+  "axes": {
+    "XR": {
+      "max_force": 450,
+      "max_speed": 1080
+    },
+    "YR": {
+      "max_force": 450,
+      "max_speed": 1080
+    }
+  }
+}

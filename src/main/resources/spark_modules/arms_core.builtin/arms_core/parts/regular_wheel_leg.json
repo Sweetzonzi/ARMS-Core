@@ -1,0 +1,201 @@
+{
+  "type": "arms_core:body",
+  "variants": {
+    "left": {
+      "model": "arms_core:regular",
+      "animations": "arms_core:regular",
+      "scale": 0.7,
+      "textures": "arms_core:textures/part/regular.png",
+      "tags": [
+        "arms_core:regular/leg",
+        "arms_core:regular/left",
+        "arms_core:regular/wheel_leg"
+      ],
+      "locomotion_modes": [
+        "walk",
+        "drive"
+      ],
+      "sub_parts": {
+        "thigh": {
+          "start_bone": "ARMS_LeftThigh",
+          "end_bones": [
+            "LeftLowerLeg"
+          ],
+          "block_collision": "false",
+          "mass": 7,
+          "hit_boxes": {
+            "LeftThighHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_hip_plug": {
+              "locator": "left_hip_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:regular/torso"
+                ]
+              }
+            },
+            "left_wheel_knee_socket": {
+              "locator": "left_wheel_knee_socket",
+              "definition": "arms_core:ragdoll_left_knee",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.left_wheel_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:regular_knee_driver",
+              "connector": "left_wheel_knee_socket"
+            }
+          }
+        },
+        "wheel_leg": {
+          "start_bone": "ARMS_LeftWheelLeg",
+          "block_collision": "false",
+          "mass": 6,
+          "hit_boxes": {
+            "LeftWheelLegHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_wheel_knee_plug": {
+              "locator": "left_wheel_knee_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            },
+            "left_wheel_socket": {
+              "locator": "left_wheel_socket",
+              "definition": "arms_core:regular_wheel",
+              "internal": true,
+              "overwrite": {
+                "direction": "xp"
+              }
+            }
+          }
+        },
+        "wheel": {
+          "start_bone": "ARMS_LeftWheel",
+          "block_collision": "false",
+          "mass": 1,
+          "hit_boxes": {
+            "LeftWheelHitBox": {
+              "type": "wheel"
+            }
+          },
+          "connectors": {
+            "left_wheel_plug": {
+              "locator": "left_wheel_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true,
+              "overwrite": {
+                "direction": "xn"
+              }
+            }
+          }
+        }
+      }
+    },
+    "right": {
+      "model": "arms_core:regular",
+      "animations": "arms_core:regular",
+      "scale": 0.7,
+      "textures": "arms_core:textures/part/regular.png",
+      "tags": [
+        "arms_core:regular/leg",
+        "arms_core:regular/right",
+        "arms_core:regular/wheel_leg"
+      ],
+      "locomotion_modes": [
+        "walk",
+        "drive"
+      ],
+      "sub_parts": {
+        "thigh": {
+          "start_bone": "ARMS_RightThigh",
+          "end_bones": [
+            "RightLowerLeg"
+          ],
+          "block_collision": "false",
+          "mass": 7,
+          "hit_boxes": {
+            "RightThighHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_hip_plug": {
+              "locator": "right_hip_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:regular/torso"
+                ]
+              }
+            },
+            "right_wheel_knee_socket": {
+              "locator": "right_wheel_knee_socket",
+              "definition": "arms_core:ragdoll_right_knee",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.right_wheel_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:regular_knee_driver",
+              "connector": "right_wheel_knee_socket"
+            }
+          }
+        },
+        "wheel_leg": {
+          "start_bone": "ARMS_RightWheelLeg",
+          "block_collision": "false",
+          "mass": 6,
+          "hit_boxes": {
+            "RightWheelLegHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_wheel_knee_plug": {
+              "locator": "right_wheel_knee_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            },
+            "right_wheel_socket": {
+              "locator": "right_wheel_socket",
+              "definition": "arms_core:regular_wheel",
+              "internal": true,
+              "overwrite": {
+                "direction": "xn"
+              }
+            }
+          }
+        },
+        "wheel": {
+          "start_bone": "ARMS_RightWheel",
+          "block_collision": "false",
+          "mass": 1,
+          "hit_boxes": {
+            "RightWheelHitBox": {
+              "type": "wheel"
+            }
+          },
+          "connectors": {
+            "right_wheel_plug": {
+              "locator": "right_wheel_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true,
+              "overwrite": {
+                "direction": "xp"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,129 @@
+{
+  "type": "arms_core:body",
+  "variants": {
+    "left": {
+      "model": "arms_core:regular",
+      "animations": "arms_core:regular",
+      "scale": 0.7,
+      "textures": "arms_core:textures/part/regular.png",
+      "tags": [
+        "arms_core:regular/arm",
+        "arms_core:regular/left"
+      ],
+      "sub_parts": {
+        "upper_arm": {
+          "start_bone": "ARMS_LeftUpperArm",
+          "block_collision": "false",
+          "mass": 3.5,
+          "hit_boxes": {
+            "LeftUpperArmHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_shoulder_plug": {
+              "locator": "left_shoulder_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:regular/torso"
+                ]
+              }
+            },
+            "left_elbow_socket": {
+              "locator": "left_elbow_socket",
+              "definition": "arms_core:ragdoll_left_elbow",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.left_elbow_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:regular_elbow_driver",
+              "connector": "left_elbow_socket"
+            }
+          }
+        },
+        "forearm": {
+          "start_bone": "ARMS_LeftForearm",
+          "block_collision": "false",
+          "mass": 2.5,
+          "hit_boxes": {
+            "LeftForearmHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_elbow_plug": {
+              "locator": "left_elbow_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            }
+          }
+        }
+      }
+    },
+    "right": {
+      "model": "arms_core:regular",
+      "animations": "arms_core:regular",
+      "scale": 0.7,
+      "textures": "arms_core:textures/part/regular.png",
+      "tags": [
+        "arms_core:regular/arm",
+        "arms_core:regular/right"
+      ],
+      "sub_parts": {
+        "upper_arm": {
+          "start_bone": "ARMS_RightUpperArm",
+          "block_collision": "false",
+          "mass": 3.5,
+          "hit_boxes": {
+            "RightUpperArmHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_shoulder_plug": {
+              "locator": "right_shoulder_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:regular/torso"
+                ]
+              }
+            },
+            "right_elbow_socket": {
+              "locator": "right_elbow_socket",
+              "definition": "arms_core:ragdoll_right_elbow",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.right_elbow_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:regular_elbow_driver",
+              "connector": "right_elbow_socket"
+            }
+          }
+        },
+        "forearm": {
+          "start_bone": "ARMS_RightForearm",
+          "block_collision": "false",
+          "mass": 2.5,
+          "hit_boxes": {
+            "RightForearmHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_elbow_plug": {
+              "locator": "right_elbow_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

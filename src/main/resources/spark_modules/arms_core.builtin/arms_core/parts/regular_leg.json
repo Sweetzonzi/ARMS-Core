@@ -1,0 +1,143 @@
+{
+  "type": "arms_core:body",
+  "variants": {
+    "left": {
+      "model": "arms_core:regular",
+      "animations": "arms_core:regular",
+      "scale": 0.7,
+      "textures": "arms_core:textures/part/regular.png",
+      "tags": [
+        "arms_core:regular/leg",
+        "arms_core:regular/left"
+      ],
+      "locomotion_modes": [
+        "walk"
+      ],
+      "sub_parts": {
+        "thigh": {
+          "start_bone": "ARMS_LeftThigh",
+          "end_bones": [
+            "LeftLegArmor",
+            "LeftLowerLegArmor"
+          ],
+          "block_collision": "false",
+          "mass": 7,
+          "hit_boxes": {
+            "LeftThighHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_hip_plug": {
+              "locator": "left_hip_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:regular/torso"
+                ]
+              }
+            },
+            "left_knee_socket": {
+              "locator": "left_knee_socket",
+              "definition": "arms_core:ragdoll_left_knee",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.left_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:regular_knee_driver",
+              "connector": "left_knee_socket"
+            }
+          }
+        },
+        "shin": {
+          "start_bone": "ARMS_LeftShin",
+          "block_collision": "false",
+          "mass": 4,
+          "hit_boxes": {
+            "LeftShinHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_knee_plug": {
+              "locator": "left_knee_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            }
+          }
+        }
+      }
+    },
+    "right": {
+      "model": "arms_core:regular",
+      "animations": "arms_core:regular",
+      "scale": 0.7,
+      "textures": "arms_core:textures/part/regular.png",
+      "tags": [
+        "arms_core:regular/leg",
+        "arms_core:regular/right"
+      ],
+      "locomotion_modes": [
+        "walk"
+      ],
+      "sub_parts": {
+        "thigh": {
+          "start_bone": "ARMS_RightThigh",
+          "end_bones": [
+            "RightLegArmor",
+            "RightLowerLegArmor"
+          ],
+          "block_collision": "false",
+          "mass": 7,
+          "hit_boxes": {
+            "RightThighHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_hip_plug": {
+              "locator": "right_hip_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:regular/torso"
+                ]
+              }
+            },
+            "right_knee_socket": {
+              "locator": "right_knee_socket",
+              "definition": "arms_core:ragdoll_right_knee",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.right_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:regular_knee_driver",
+              "connector": "right_knee_socket"
+            }
+          }
+        },
+        "shin": {
+          "start_bone": "ARMS_RightShin",
+          "block_collision": "false",
+          "mass": 4,
+          "hit_boxes": {
+            "RightShinHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_knee_plug": {
+              "locator": "right_knee_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

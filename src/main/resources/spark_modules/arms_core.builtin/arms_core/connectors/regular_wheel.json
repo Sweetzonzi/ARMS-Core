@@ -1,0 +1,10 @@
+{
+  "type": "advanced",
+  "direction": "xp",
+  "joint_attrs": {
+    "xr": {
+      "lower_limit": 1,
+      "upper_limit": -1
+    }
+  }
+}

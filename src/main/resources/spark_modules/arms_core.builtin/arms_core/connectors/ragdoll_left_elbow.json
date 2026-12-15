@@ -3,6 +3,13 @@
   "direction": "yn",
   "joint_attrs": {
     "xr": {
+      "lower_limit": -3,
+      "upper_limit": 145,
+      "equilibrium": 65,
+      "stiffness": 0.19,
+      "damping": 0.022
+    },
+    "yr": {
       "lower_limit": -80,
       "upper_limit": 85,
       "equilibrium": 0,
@@ -10,11 +17,11 @@
       "damping": 0.005
     },
     "zr": {
-      "lower_limit": -3,
-      "upper_limit": 145,
-      "equilibrium": 65,
-      "stiffness": 0.19,
-      "damping": 0.022
+      "lower_limit": -12,
+      "upper_limit": 12,
+      "equilibrium": 0,
+      "stiffness": 0.14,
+      "damping": 0.015
     }
   }
 }

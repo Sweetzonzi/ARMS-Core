@@ -1,0 +1,152 @@
+{
+  "type": "arms_core:body",
+  "variants": {
+    "model": "arms_core:regular",
+    "animations": "arms_core:regular",
+    "scale": 0.7,
+    "textures": "arms_core:textures/part/regular.png",
+    "tags": [
+      "arms_core:regular/torso"
+    ],
+    "sub_parts": {
+      "abdomen": {
+        "start_bone": "ARMS_Abdomen",
+        "end_bones": ["ARMS_LeftThigh", "ARMS_RightThigh"],
+        "block_collision": "false",
+        "mass": 16,
+        "hit_boxes": {
+          "AbdomenHitBox": {
+            "type": "box"
+          }
+        },
+        "connectors": {
+          "waist_socket": {
+            "locator": "waist_socket",
+            "definition": "arms_core:ragdoll_waist",
+            "internal": true
+          },
+          "left_hip_socket": {
+            "locator": "left_hip_socket",
+            "definition": "arms_core:ragdoll_left_hip",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:regular/leg",
+                "arms_core:regular/left"
+              ]
+            }
+          },
+          "right_hip_socket": {
+            "locator": "right_hip_socket",
+            "definition": "arms_core:ragdoll_right_hip",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:regular/leg",
+                "arms_core:regular/right"
+              ]
+            }
+          }
+        },
+        "subsystems": {
+          "subsystem.arms_core.waist_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_waist_driver",
+            "connector": "waist_socket"
+          },
+          "subsystem.arms_core.left_hip_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_hip_driver",
+            "connector": "left_hip_socket"
+          },
+          "subsystem.arms_core.right_hip_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_hip_driver",
+            "connector": "right_hip_socket"
+          }
+        }
+      },
+      "chest": {
+        "start_bone": "ARMS_Chest",
+        "end_bones": ["ARMS_LeftUpperArm", "ARMS_RightUpperArm"],
+        "block_collision": "false",
+        "mass": 12,
+        "hit_boxes": {
+          "ChestHitBox": {
+            "type": "box"
+          }
+        },
+        "connectors": {
+          "waist_plug": {
+            "locator": "waist_plug",
+            "definition": "arms_core:regular_plug",
+            "internal": true,
+            "overwrite": {
+              "direction": "yn"
+            }
+          },
+          "neck_socket": {
+            "locator": "neck_socket",
+            "definition": "arms_core:ragdoll_neck",
+            "internal": true
+          },
+          "left_shoulder_socket": {
+            "locator": "left_shoulder_socket",
+            "definition": "arms_core:ragdoll_left_shoulder",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:regular/arm",
+                "arms_core:regular/left"
+              ]
+            }
+          },
+          "right_shoulder_socket": {
+            "locator": "right_shoulder_socket",
+            "definition": "arms_core:ragdoll_right_shoulder",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:regular/arm",
+                "arms_core:regular/right"
+              ]
+            }
+          }
+        },
+        "subsystems": {
+          "subsystem.arms_core.neck_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_neck_driver",
+            "connector": "neck_socket"
+          },
+          "subsystem.arms_core.left_shoulder_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_shoulder_driver",
+            "connector": "left_shoulder_socket"
+          },
+          "subsystem.arms_core.right_shoulder_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_shoulder_driver",
+            "connector": "right_shoulder_socket"
+          }
+        }
+      },
+      "head": {
+        "start_bone": "ARMS_Head",
+        "block_collision": "false",
+        "mass": 5,
+        "hit_boxes": {
+          "HeadHitBox": {
+            "type": "box"
+          }
+        },
+        "connectors": {
+          "neck_plug": {
+            "locator": "neck_plug",
+            "definition": "arms_core:regular_plug",
+            "internal": true,
+            "overwrite": {
+              "direction": "yn"
+            }
+          }
+        }
+      }
+    }
+  }
+}
