@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * 覆盖两条契约：
  * <ol>
- *   <li>{@link MechaCharacter#setViewYaw} 是朝向的绝对权威 —— 写入即等于该角（并归一化到
+ *   <li>{@link MechaCharacter#setBodyYaw} 是朝向的绝对权威 —— 写入即等于该角（并归一化到
  *       [−π, π)），不累积；</li>
  *   <li>{@link MechaCharacter#setMoveIntent} 是唯一一处「意图 → 世界」变换 —— 前进沿当前朝向，
  *       左移是朝向的左侧，且朝向只被计入一次。</li>
@@ -51,28 +51,28 @@ class MechaCharacterFacingTest {
     /** 写入的视野偏航即朝向：按度制写入、以弧度存储，不做任何累积。 */
     @Test
     void viewYawBecomesFacing() {
-        kcc.setViewYaw(90f);
+        kcc.setBodyYaw(90f);
         assertEquals((float) Math.toRadians(90f), kcc.getCurrentYaw(), 1.0e-5f);
 
         // 再写一次是覆盖而不是叠加：值回到 0 而不是留在 90 或变成 180
-        kcc.setViewYaw(0f);
+        kcc.setBodyYaw(0f);
         assertEquals(0f, kcc.getCurrentYaw(), 1.0e-6f);
     }
 
     /** 朝向归一化到 [−π, π)：跨圈与半圈边界都落在范围内。 */
     @Test
     void facingIsWrappedToPmPi() {
-        kcc.setViewYaw(370f);
+        kcc.setBodyYaw(370f);
         assertEquals((float) Math.toRadians(10f), kcc.getCurrentYaw(), 1.0e-5f);
 
-        kcc.setViewYaw(-370f);
+        kcc.setBodyYaw(-370f);
         assertEquals((float) Math.toRadians(-10f), kcc.getCurrentYaw(), 1.0e-5f);
 
         // 180° 归一到 −180°，保证同一方向只有一个表示
-        kcc.setViewYaw(180f);
+        kcc.setBodyYaw(180f);
         assertEquals((float) -Math.PI, kcc.getCurrentYaw(), 1.0e-5f);
 
-        kcc.setViewYaw(540f);
+        kcc.setBodyYaw(540f);
         assertEquals((float) -Math.PI, kcc.getCurrentYaw(), 1.0e-5f);
     }
 
@@ -96,7 +96,7 @@ class MechaCharacterFacingTest {
     /** yaw=90（面向西 −X）：前进 → 西，左移 → 南。 */
     @Test
     void intentMapsToWorldWhenFacingWest() {
-        kcc.setViewYaw(90f);
+        kcc.setBodyYaw(90f);
 
         kcc.setMoveIntent(1f, 0f);
         assertEquals(-1f, kcc.getInputDirX(), 1.0e-5f);
@@ -115,7 +115,7 @@ class MechaCharacterFacingTest {
      */
     @Test
     void facingIsCountedExactlyOnce() {
-        kcc.setViewYaw(90f);
+        kcc.setBodyYaw(90f);
         kcc.setMoveIntent(1f, 0f);
 
         assertEquals(-1f, kcc.getInputDirX(), 1.0e-5f, "前进应落在 −X（西），而不是 −Z（北）");
@@ -153,7 +153,7 @@ class MechaCharacterFacingTest {
         kcc.setMoveIntent(1f, 0f);
         assertEquals(1f, kcc.getInputDirZ(), 1.0e-6f);
 
-        kcc.setViewYaw(90f);
+        kcc.setBodyYaw(90f);
         kcc.setMoveIntent(1f, 0f);
         assertEquals(-1f, kcc.getInputDirX(), 1.0e-5f);
         assertEquals(0f, kcc.getInputDirZ(), 1.0e-5f);
@@ -169,7 +169,7 @@ class MechaCharacterFacingTest {
     @Test
     void worldDirectionIsResolvedWhenIntentIsSet() {
         kcc.setMoveIntent(1f, 0f);
-        kcc.setViewYaw(90f);
+        kcc.setBodyYaw(90f);
 
         assertEquals(0f, kcc.getInputDirX(), 1.0e-6f);
         assertEquals(1f, kcc.getInputDirZ(), 1.0e-6f);

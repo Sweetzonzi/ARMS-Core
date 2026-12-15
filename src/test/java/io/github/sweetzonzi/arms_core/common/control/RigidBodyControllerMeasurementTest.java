@@ -271,12 +271,12 @@ class RigidBodyControllerMeasurementTest {
 
         // 先跑一步把初始朝向对到目标上：否则第 0 步的「写入前」读到的是出生朝向 0°，会把
         // 一次性的初始对齐误记成摆动
-        body.setViewYaw(targetYaw);
+        body.setBodyYaw(targetYaw);
         body.prePhysicsTick(DT);
         space.update(DT, 0, 0x0);
 
         for (int i = 0; i < steps; i++) {
-            body.setViewYaw(targetYaw);
+            body.setBodyYaw(targetYaw);
             body.setMoveIntent(1f, 0f);
 
             // ① 本步写入之前：上一步求解器转走之后相对目标的偏离

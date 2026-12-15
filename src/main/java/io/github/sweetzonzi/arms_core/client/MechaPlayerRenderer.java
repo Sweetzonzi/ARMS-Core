@@ -8,7 +8,6 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
-import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMolangContext;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -44,21 +43,8 @@ public final class MechaPlayerRenderer {
         if (MechaCoreRegistry.get(level, core.getAssemblyId()) != core) return;
 
         float partialTick = event.getPartialTick();
-        var animation = core.getBodyAnimation();
-        if (animation != null) {
-            applyHeadRotation(animation.getMolangContext(), player, partialTick);
-        }
-
         event.setCanceled(true);
         renderBodyParts(event.getPoseStack(), event.getMultiBufferSource(), level, core, player, partialTick);
-    }
-
-    /** 发布插值后的头部俯仰与相对身体的偏航，供内容包 MoLang 查询。 */
-    private static void applyHeadRotation(MechaMolangContext context, Player player, float partialTick) {
-        float pitch = Mth.lerp(partialTick, player.xRotO, player.getXRot());
-        float headYaw = Mth.rotLerp(partialTick, player.yHeadRotO, player.yHeadRot);
-        float bodyYaw = Mth.rotLerp(partialTick, player.yBodyRotO, player.yBodyRot);
-        context.setHeadRotation(pitch, Mth.wrapDegrees(headYaw - bodyYaw));
     }
 
     private static void renderBodyParts(PoseStack poseStack, MultiBufferSource buffers, ClientLevel level,

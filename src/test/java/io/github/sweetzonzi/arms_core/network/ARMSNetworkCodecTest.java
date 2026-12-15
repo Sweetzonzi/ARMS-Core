@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.network;
 
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
@@ -55,21 +56,20 @@ class ARMSNetworkCodecTest {
     }
 
     @Test
-    void inputPayloadRoundTripsAllEightFields() {
+    void inputPayloadRoundTripsWorldDirections() {
         MechaInputPayload original = new MechaInputPayload(
-                UUID.randomUUID(), 0.75f, -0.25f, 123.5f, -42.5f,
+                UUID.randomUUID(), new WorldDirection(3, 4), new WorldDirection(-1, 0),
                 MechaInputPayload.BIT_JUMP | MechaInputPayload.BIT_TRY_SPRINT,
-                7, 1 << MechaEvent.DODGE.ordinal());
+                7, 1 << MechaEvent.DODGE.ordinal(), new WorldDirection(0, -1));
 
         RegistryFriendlyByteBuf buffer = newBuffer();
         MechaInputPayload.STREAM_CODEC.encode(buffer, original);
         MechaInputPayload decoded = MechaInputPayload.STREAM_CODEC.decode(buffer);
 
         assertEquals(original.coreId(), decoded.coreId());
-        assertEquals(original.forward(), decoded.forward());
-        assertEquals(original.strafe(), decoded.strafe());
-        assertEquals(original.viewYaw(), decoded.viewYaw());
-        assertEquals(original.viewPitch(), decoded.viewPitch());
+        assertEquals(original.moveWorld(), decoded.moveWorld());
+        assertEquals(original.facingWorld(), decoded.facingWorld());
+        assertEquals(original.dodgeWorld(), decoded.dodgeWorld());
         assertEquals(original.keyFlags(), decoded.keyFlags());
         assertEquals(original.eventSeq(), decoded.eventSeq());
         assertEquals(original.eventBits(), decoded.eventBits());
@@ -78,8 +78,8 @@ class ARMSNetworkCodecTest {
     @Test
     void inputPayloadEventBitsMapToTheRightEnum() {
         MechaInputPayload payload = new MechaInputPayload(
-                UUID.randomUUID(), 0f, 0f, 0f, 0f, 0, 1,
-                (1 << MechaEvent.DODGE.ordinal()) | (1 << MechaEvent.JUMP_RELEASE.ordinal()));
+                UUID.randomUUID(), WorldDirection.NONE, WorldDirection.NONE, 0, 1,
+                (1 << MechaEvent.DODGE.ordinal()) | (1 << MechaEvent.JUMP_RELEASE.ordinal()), new WorldDirection(1, 0));
 
         assertTrue(payload.hasEvent(MechaEvent.DODGE));
         assertTrue(payload.hasEvent(MechaEvent.JUMP_RELEASE));
@@ -232,5 +232,17 @@ class ARMSNetworkCodecTest {
     void protocolVersionIsNamespaced() {
         assertTrue(ARMSNetwork.PROTOCOL_VERSION.startsWith(ARMS.MOD_ID),
                 "协议版本串应带模组命名空间，避免与其他模组的版本串混淆");
+    }
+
+    /** 空方向不能吞掉下一包的起始字节。 */
+    @Test
+    void continuousInputOmitsDodgeDirection() {
+        var buffer = newBuffer();
+        var input = new MechaInputPayload(UUID.randomUUID(), WorldDirection.NONE, WorldDirection.NONE,
+                0, 0, 0, WorldDirection.NONE);
+        MechaInputPayload.STREAM_CODEC.encode(buffer, input);
+        buffer.writeInt(42);
+        assertEquals(input, MechaInputPayload.STREAM_CODEC.decode(buffer));
+        assertEquals(42, buffer.readInt());
     }
 }

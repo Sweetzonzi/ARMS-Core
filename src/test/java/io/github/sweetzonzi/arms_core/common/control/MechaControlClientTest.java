@@ -98,9 +98,8 @@ class MechaControlClientTest {
     void clientPhysicsStepSurvivesInputAndEventsWithoutABody() {
         MechaControl control = new MechaControl(holder, null);
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .inputForward(1f)
-                .inputStrafe(-1f)
-                .viewYaw(37f)
+                .moveWorld(WorldDirection.relative(37f, 1f, -1f))
+                .facingWorld(WorldDirection.relative(37f, 1, 0))
                 .jumpPressed(true)
                 .isDead(false)
                 .build());

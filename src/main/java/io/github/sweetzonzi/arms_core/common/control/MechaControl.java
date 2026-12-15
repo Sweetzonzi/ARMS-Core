@@ -197,8 +197,10 @@ public class MechaControl {
      * {@code getAndSet(NO_EVENTS)} 交换配合：任意交错下事件既不丢失也不重复，
      * 只会归属到本帧或下一帧。
      */
-    private final AtomicReference<Set<MechaEvent>> pendingEventBuffer =
-            new AtomicReference<>(NO_EVENTS);
+    private record EventBatch(Set<MechaEvent> events, WorldDirection dodgeWorld) {}
+    private static final EventBatch EMPTY_BATCH = new EventBatch(NO_EVENTS, WorldDirection.NONE);
+    private final AtomicReference<EventBatch> pendingEventBuffer = new AtomicReference<>(EMPTY_BATCH);
+    private WorldDirection pendingDodge = WorldDirection.NONE;
 
     /**
      * 本帧事件批（物理线程帧内快照，仅物理线程访问）。
@@ -356,11 +358,37 @@ public class MechaControl {
      * @param event 事件类型
      */
     public void postEvent(MechaEvent event) {
+        if (event == MechaEvent.DODGE) {
+            // 非玩家事件没有观察参考系，在投递时冻结移动方向或当前机头方向。
+            var snap = conditionSnapshot;
+            var fallback = snap.facingWorld().present() ? snap.facingWorld()
+                    : WorldDirection.relative((float) Math.toDegrees(body.getCurrentYaw()), 1, 0);
+            postDodge(snap.moveWorld().present() ? snap.moveWorld() : fallback);
+        } else {
+            enqueue(event, WorldDirection.NONE);
+        }
+    }
+
+    /**
+     * 将方向和闪避边沿作为一次原子写入交给物理线程。
+     * @param direction 按下瞬间的世界水平单位方向，空方向不产生事件
+     */
+    public void postDodge(WorldDirection direction) {
+        if (direction.present()) enqueue(MechaEvent.DODGE, direction);
+    }
+
+    /**
+     * 同一步的同类事件只消费一次，保留首个边沿携带的方向。
+     * @param event 事件类型
+     * @param direction 闪避的世界方向，其余事件传空方向
+     */
+    private void enqueue(MechaEvent event, WorldDirection direction) {
         pendingEventBuffer.getAndUpdate(current -> {
+            if (current.events().contains(event)) return current;
             Set<MechaEvent> next = EnumSet.noneOf(MechaEvent.class);
-            next.addAll(current);
+            next.addAll(current.events());
             next.add(event);
-            return next;
+            return new EventBatch(next, event == MechaEvent.DODGE ? direction : current.dodgeWorld());
         });
     }
 
@@ -426,21 +454,21 @@ public class MechaControl {
      */
     void frameLogic(float dt) {
         // —— 帧首：原子取走主线程投递的事件批 ——
-        pendingEvents = pendingEventBuffer.getAndSet(NO_EVENTS);
+        var batch = pendingEventBuffer.getAndSet(EMPTY_BATCH);
+        pendingEvents = batch.events();
+        pendingDodge = batch.dodgeWorld();
+        var snap = conditionSnapshot;
 
         // —— 1. 汇入快照与步进前的控制器状态 ——
         float safeDt = Math.max(dt, 1.0e-6f);
         int available = holder.getAvailableLocomotionModes();
         variables.set(LOCOMOTION_MODES, available);
-        writeStateInputs(available != 0);
-
-        // —— 1b. 朝向：把视野偏航绝对赋值到控制器 ——
-        // 必须早于 applyLogicOutput（闪避方向）与 forwardInput（行走方向）：
-        // 这两处都按本步朝向解算，晚一步就会用上一物理步的角
-        applyFacing();
+        // 同一步只读一次连续快照，先确定朝向再投影机体局部量。
+        applyFacing(snap);
+        writeStateInputs(available != 0, snap);
 
         // —— 2. 事件广播到当前活跃状态树 ——
-        broadcastPendingEvents(available != 0);
+        if (!snap.isDead()) broadcastPendingEvents(available != 0);
 
         // —— 3. 推进整棵状态树，并由逻辑机合并最终输入许可 ——
         logicStateMachine.progress(safeDt);
@@ -450,7 +478,7 @@ public class MechaControl {
         applyLogicOutput();
 
         // —— 4. 按旁路/反向模式转发输入到控制器 ——
-        forwardInput();
+        forwardInput(snap);
 
         // —— 状态变化日志 ——
         logStateChanges();
@@ -468,51 +496,31 @@ public class MechaControl {
         Gait gait = variables.get(GAIT);
         boolean dodgingNow = gait == Gait.DODGE;
         if (dodgingNow && !dodgingLastFrame && variables.get(LOCOMOTION_MODES) != 0) {
-            float[] dir = resolveDodgeDirection();
-            body.requestDodgeImpulse(dir[0], dir[1], DODGE_IMPULSE,
-                    DODGE_INVULNERABLE_SECONDS);
+            var dir = resolveDodgeDirection();
+            if (dir.present()) {
+                body.requestDodgeImpulse(dir.x(), dir.z(), DODGE_IMPULSE, DODGE_INVULNERABLE_SECONDS);
+            }
         }
         dodgingLastFrame = dodgingNow;
     }
 
-    /**
-     * 解析闪避轴（世界坐标水平单位向量）—— 闪避赋值的目标方向。
-     * <p>
-     * 有移动输入时沿输入方向，无输入时沿控制器当前朝向（{@link MechaCharacter#getCurrentYaw()}）。
-     * 两种情形的朝向都取控制器本步的朝向（{@link #applyFacing} 先于本方法执行），
-     * 与 {@link MechaCharacter#setMoveIntent} 解行走方向用的是同一个角。
-     * 后者保证按住闪避键不放方向键时也能倒地翻滚，而不是原地不动。
-     * <p>
-     * 本方法不读速度：闪避是把速度矢量赋值到这个轴上，赋值结果的方向因此只由玩家输入决定。
-     *
-     * @return {@code [dirX, dirZ]}，已归一化
-     */
-    private float[] resolveDodgeDirection() {
-        MechaConditionSnapshot snap = conditionSnapshot;
-        float fwd = snap.inputForward();
-        float str = snap.inputStrafe();
-        float yaw = body.getCurrentYaw();
-        float sinYaw = (float) Math.sin(yaw);
-        float cosYaw = (float) Math.cos(yaw);
-        if (fwd * fwd + str * str > 0.001f) {
-            float dirX = str * cosYaw - fwd * sinYaw;
-            float dirZ = fwd * cosYaw + str * sinYaw;
-            float len = (float) Math.sqrt(dirX * dirX + dirZ * dirZ);
-            if (len > 0.001f) {
-                return new float[]{dirX / len, dirZ / len};
-            }
-        }
-        return new float[]{-sinYaw, cosYaw};
+    /** @return 当前事件批冻结的世界闪避方向，未获准的请求随批次失效 */
+    private WorldDirection resolveDodgeDirection() {
+        return pendingDodge;
     }
 
-    /** 将连续输入、环境状态、事件 latch 和控制器状态写入共享变量容器。 */
-    private void writeStateInputs(boolean mobile) {
-        MechaConditionSnapshot snap = conditionSnapshot;
-        boolean hasInput = snap.inputForward() * snap.inputForward()
-                + snap.inputStrafe() * snap.inputStrafe() > 0.001f;
-
-        variables.set(StateVariableKeys.INPUT_FORWARD, snap.inputForward());
-        variables.set(StateVariableKeys.INPUT_STRAFE, snap.inputStrafe());
+    /**
+     * 发布机体局部输入供状态树使用，物理移动直接使用世界方向。
+     * @param mobile 是否具有可用运动模式
+     * @param snap 本物理步的连续输入
+     */
+    private void writeStateInputs(boolean mobile, MechaConditionSnapshot snap) {
+        var move = snap.moveWorld();
+        boolean hasInput = move.present();
+        double yaw = body.getCurrentYaw();
+        double sin = Math.sin(yaw), cos = Math.cos(yaw);
+        variables.set(StateVariableKeys.INPUT_FORWARD, (float) (move.z() * cos - move.x() * sin));
+        variables.set(StateVariableKeys.INPUT_STRAFE, (float) (move.x() * cos + move.z() * sin));
         variables.set(TRY_SPRINT, mobile && snap.trySprint());
         variables.set(StateVariableKeys.IS_DEAD, snap.isDead());
         variables.set(HAS_INPUT, mobile && hasInput);
@@ -542,7 +550,6 @@ public class MechaControl {
      * 广播逻辑层事件。死亡时忽略普通输入事件，让 ragdoll 自动转移拥有绝对优先级。
      */
     private void broadcastPendingEvents(boolean mobile) {
-        if (conditionSnapshot.isDead()) return;
 
         for (MechaEvent event : pendingEvents) {
             String eventType = switch (event) {
@@ -565,54 +572,35 @@ public class MechaControl {
     // ==========================================
 
     /**
-     * 把本帧视野偏航写进控制器（{@link MechaCharacter#setViewYaw} 记录权威值，并由
-     * {@code MechaCharacter#prePhysicsTick} 的朝向写入落到刚体姿态上）。
-     * <p>
-     * 调用点在 {@link #frameLogic(float)} 的第 1b 步：早于闪避方向与行走方向的解算，因此
-     * 本步内所有按朝向解算的量取的是同一个角。
-     * <p>
-     * 死亡时不写入。{@code RAGDOLL} 在当前状态机里的唯一入边条件就是 {@code IS_DEAD}
-     * （{@code common/control/state/preset/PostureLogicGraphs.java#buildGraph} 里转入 ragdoll 的
-     * 六条转移全部以 {@code COND_IS_DEAD} 为条件，且该节点无出口），因此「死亡 / ragdoll 冻结」
-     * 由这一个判据覆盖，控制器停在最后一帧朝向。
-     * <p>
-     * 移动许可（{@code CAN_MOVE}）不影响朝向：被晕住、助推中、卧倒时仍可转身看向别处。
+     * 显式朝向优先，自由移动时整机对准移动方向，静止或死亡时保留末次朝向。
+     * @param snap 本步的世界方向输入
      */
-    private void applyFacing() {
-        MechaConditionSnapshot snap = conditionSnapshot;
+    private void applyFacing(MechaConditionSnapshot snap) {
         if (snap.isDead()) return;
-        body.setViewYaw(snap.viewYaw());
+        var facing = snap.facingWorld().present() ? snap.facingWorld() : snap.moveWorld();
+        if (facing.present()) body.setBodyYaw(facing.yawDegrees());
     }
 
     /**
-     * 将快照中的移动/跳跃输入转发到控制器。
-     * <p>
-     * 移动意图（前后 / 左右）原样交给 {@link MechaCharacter#setMoveIntent}，由控制器按本步朝向
-     * 转成世界方向，本层不做三角变换。跳跃的"按住"取自快照（连续量），"松开"取自本帧事件批
-     * （{@link MechaEvent#JUMP_RELEASE} 的单帧边沿），因此同一次松键只被 latch 一次，
-     * 不随快照被反复读取。
-     * 旁路观测模式（默认）：原样透传，等价于逻辑层完全不存在时的控制器行为；
-     * 反向控制模式：按逻辑层合并许可（CAN_MOVE / CAN_JUMP）门控。
+     * 按运动许可传递世界移动意图，跳跃松键从单帧事件批取出。
+     * @param snap 本步的连续输入
      */
-    private void forwardInput() {
-        MechaConditionSnapshot snap = this.conditionSnapshot;
-        float fwd = snap.inputForward();
-        float str = snap.inputStrafe();
-        boolean hasInput = (fwd * fwd + str * str) > 0.001f;
+    private void forwardInput(MechaConditionSnapshot snap) {
+        var move = snap.moveWorld();
         boolean jumpRelease = pendingEvents.contains(MechaEvent.JUMP_RELEASE);
 
         if (variables.get(LOCOMOTION_MODES) == 0) {
-            body.setMoveIntent(0f, 0f);
+            body.setMoveIntent(WorldDirection.NONE);
             body.setJumpInput(false, body.isBoosting());
             return;
         }
         if (bypassObservation) {
             // 旁路仍保留松键制动，腿力预算由控制器统一计算。
-            applyMoveIntent(fwd, str, hasInput);
+            body.setMoveIntent(move);
             body.setJumpInput(snap.jumpPressed(), jumpRelease);
         } else {
             // 反向控制：CAN_MOVE / CAN_JUMP 门控
-            applyMoveIntent(fwd, str, hasInput && variables.get(CAN_MOVE));
+            body.setMoveIntent(variables.get(CAN_MOVE) ? move : WorldDirection.NONE);
 
             // CAN_JUMP 只限制开始跳跃；已经开始助推后仍须透传 held/released 才能正常终止窗口。
             // 离地后 posture 切 air、CAN_JUMP 即为假，靠「正在助推」这条旁路让窗口内的 held 继续透传
@@ -654,26 +642,6 @@ public class MechaControl {
         }
         body.setDriveInput(attrs, driveWeights);
     }
-
-    /**
-     * 把移动意图写入控制器。
-     * <p>
-     * 参数是玩家视角相对的原始量（正 = 前进 / 左移），本方法不做坐标系变换：行走方向的
-     * 「意图 → 世界」变换发生在 {@link MechaCharacter#setMoveIntent} 内，用的是本步
-     * {@link #applyFacing} 写下的视野偏航。禁止移动时置零。
-     *
-     * @param fwd     前后意图，[-1, 1]，正 = 前进
-     * @param str     左右意图，[-1, 1]，正 = 左移
-     * @param allowed 本步是否允许移动
-     */
-    private void applyMoveIntent(float fwd, float str, boolean allowed) {
-        if (!allowed) {
-            body.setMoveIntent(0f, 0f);
-            return;
-        }
-        body.setMoveIntent(fwd, str);
-    }
-
 
     // ==========================================
     // 事件分发到本地状态机（私有）
@@ -726,7 +694,7 @@ public class MechaControl {
         ARMS.LOGGER.info("[MechaCtrl] posture={} gait={} vertical={} | input=({}, {}) sprint={} jump={} "
                         + "| ground={} hSpeed={} vSpeed={}",
                 posture.molangName(), gait.molangName(), vertical.molangName(),
-                snap.inputForward(), snap.inputStrafe(), snap.trySprint(), snap.jumpPressed(),
+                snap.moveWorld().x(), snap.moveWorld().z(), snap.trySprint(), snap.jumpPressed(),
                 body.isOnGround(), variables.get(StateVariableKeys.SPEED),
                 variables.get(StateVariableKeys.VERTICAL_SPEED));
     }

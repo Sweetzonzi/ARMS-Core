@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.network.payload;
 
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
@@ -15,39 +16,24 @@ import org.jetbrains.annotations.NotNull;
 import java.util.UUID;
 
 /**
- * 客户端 → 服务端的上行输入包。
- * <p>
- * 客户端只表达意图，服务端合并环境状态与权限校验后写入 {@link ArmsCore} 的控制器。
- * <p>
- * <b>连续量可以丢，离散边沿不能丢。</b> {@code forward} / {@code strafe} / {@code viewYaw} /
- * {@code viewPitch} / {@code keyFlags} 是「最新值覆盖」语义，丢包只造成短暂迟滞；
- * 而 {@link MechaEvent}（含 {@link MechaEvent#JUMP_RELEASE} 跳跃松开）是单帧标记，
- * 被控制器在下一个物理步帧首一次性取走，只发一帧则丢包即永久丢失。因此事件载荷带单调递增的
- * {@link #eventSeq()}，由客户端在接下来若干个包里重复携带同一对 {@code (eventSeq, eventBits)}，
- * 服务端只在该序号大于自己记录的序号时投递一次。
- * <p>
- * 载荷方向不同于下行三个包：本包是唯一的 {@code playToServer} 载荷。
+ * 机体控制意图。连续状态允许覆盖，离散事件按序号去重。
  *
- * @param coreId       目标装配体 UUID
- * @param forward      前后输入，[-1, 1]，正 = 前进
- * @param strafe       左右输入，[-1, 1]，正 = 左移
- * @param viewYaw      玩家水平朝向（度）。服务端用它绝对赋值控制器朝向（`MechaControl.applyFacing` →
- *                     `MechaCharacter.setViewYaw`），行走方向再由该朝向解出
- * @param viewPitch    玩家俯仰角（度）
- * @param keyFlags     {@link #BIT_JUMP} / {@link #BIT_TRY_SPRINT} / {@link #BIT_TRY_WALK} / {@link #BIT_TRY_CROUCH} 组成的位集
- * @param eventSeq     单调递增的事件序号；每次「产生一个事件」自增一次，而非每 tick 自增
- * @param eventBits    本包携带的事件类型集合，位序 = {@link MechaEvent#ordinal()}
- * @author Sweetzonzi
+ * @param coreId 受控装配体
+ * @param moveWorld 当前世界水平移动方向，零向量表示无移动
+ * @param facingWorld 指定的世界水平朝向，零向量表示自由转身
+ * @param keyFlags 持续按键意图位集
+ * @param eventSeq 同一批事件的序号，重发期间保持不变
+ * @param eventBits 事件位集，位序取 {@link MechaEvent#ordinal()}
+ * @param dodgeWorld 闪避触发瞬间的世界水平单位方向，与连续移动独立
  */
 public record MechaInputPayload(
         UUID coreId,
-        float forward,
-        float strafe,
-        float viewYaw,
-        float viewPitch,
+        WorldDirection moveWorld,
+        WorldDirection facingWorld,
         int keyFlags,
         int eventSeq,
-        int eventBits
+        int eventBits,
+        WorldDirection dodgeWorld
 ) implements CustomPacketPayload {
 
     /** 载荷 id */
@@ -63,38 +49,36 @@ public record MechaInputPayload(
     /** 蹲伏请求（连续量）：驱动 posture stand ↔ crouch */
     public static final int BIT_TRY_CROUCH = 1 << 3;
 
-    /**
-     * 手写编解码器。
-     * <p>
-     * 不用 {@code StreamCodec.composite}：它的重载只到 6 个字段，而本载荷有 8 个。
-     * 字段顺序即线上顺序，改动它必须同时提升 {@code ARMSNetwork.PROTOCOL_VERSION}。
-     */
+    /** 没有闪避的包省略闪避向量。接收方按事件位读取，不依赖本地按键。 */
     public static final StreamCodec<RegistryFriendlyByteBuf, MechaInputPayload> STREAM_CODEC =
             new StreamCodec<>() {
                 @Override
                 public @NotNull MechaInputPayload decode(@NotNull RegistryFriendlyByteBuf buffer) {
                     UUID coreId = buffer.readUUID();
-                    float forward = buffer.readFloat();
-                    float strafe = buffer.readFloat();
-                    float viewYaw = buffer.readFloat();
-                    float viewPitch = buffer.readFloat();
+                    WorldDirection move = new WorldDirection(buffer.readFloat(), buffer.readFloat());
+                    WorldDirection facing = new WorldDirection(buffer.readFloat(), buffer.readFloat());
                     int keyFlags = buffer.readVarInt();
                     int eventSeq = buffer.readVarInt();
                     int eventBits = buffer.readVarInt();
-                    return new MechaInputPayload(coreId, forward, strafe, viewYaw, viewPitch,
-                            keyFlags, eventSeq, eventBits);
+                    WorldDirection dodge = (eventBits & (1 << MechaEvent.DODGE.ordinal())) == 0
+                            ? WorldDirection.NONE : new WorldDirection(buffer.readFloat(), buffer.readFloat());
+                    return new MechaInputPayload(coreId, move, facing, keyFlags, eventSeq, eventBits, dodge);
                 }
 
                 @Override
                 public void encode(@NotNull RegistryFriendlyByteBuf buffer, @NotNull MechaInputPayload value) {
                     buffer.writeUUID(value.coreId());
-                    buffer.writeFloat(value.forward());
-                    buffer.writeFloat(value.strafe());
-                    buffer.writeFloat(value.viewYaw());
-                    buffer.writeFloat(value.viewPitch());
+                    buffer.writeFloat(value.moveWorld.x());
+                    buffer.writeFloat(value.moveWorld.z());
+                    buffer.writeFloat(value.facingWorld.x());
+                    buffer.writeFloat(value.facingWorld.z());
                     buffer.writeVarInt(value.keyFlags());
                     buffer.writeVarInt(value.eventSeq());
                     buffer.writeVarInt(value.eventBits());
+                    if (value.hasEvent(MechaEvent.DODGE)) {
+                        buffer.writeFloat(value.dodgeWorld.x());
+                        buffer.writeFloat(value.dodgeWorld.z());
+                    }
                 }
             };
 

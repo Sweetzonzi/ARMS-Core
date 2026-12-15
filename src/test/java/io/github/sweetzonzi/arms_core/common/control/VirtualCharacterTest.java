@@ -46,7 +46,7 @@ class VirtualCharacterTest {
     void hostKeepsThePublishedRootAndHeightWhilePhysicsAdvances() {
         start(2f);
         rig.offset = 0.25f;
-        rig.setViewYaw(30f);
+        rig.setBodyYaw(30f);
         rig.root.setLinearVelocity(new Vector3f(3f, 0f, 5f));
         step();
         rig.captureSyncState();
@@ -55,7 +55,7 @@ class VirtualCharacterTest {
         Vector3f velocity = rig.getLinearVelocity(null);
 
         rig.offset = -0.2f;
-        rig.setViewYaw(90f);
+        rig.setBodyYaw(90f);
         for (int i = 0; i < 5; i++) step();
         assertTrue(rig.root.getPhysicsLocation(null).distance(publishedRoot) > 0.1f);
         var state = rig.syncState();

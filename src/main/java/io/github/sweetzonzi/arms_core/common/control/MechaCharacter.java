@@ -75,8 +75,8 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 跳跃键本帧松开（单帧标记，物理线程消费后清零） */
     private volatile boolean jumpReleased;
 
-    /** 视野偏航（弧度，Minecraft 约定：0 = 南 +Z，取值增大 = 向左转） */
-    private volatile float viewYaw;
+    /** 整机世界偏航（弧度，0 朝南 +Z，正方向转向西 -X） */
+    private volatile float bodyYaw;
     /** 玩家能动性缩放，只作用于行走净力（WASD 连续量）。1.0 = 正常，0.0 = 全锁。由 MoLang ctrl.set_input_scale 改写 */
     @Setter
     private volatile float inputScale = 1.0f;
@@ -171,7 +171,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /** 只在构造期或 Spark 暂停物理步、向主线程交接刚体状态时读取这些量。 */
     public final void captureSyncState() {
-        syncState = new SyncState(offsetY, velocity.x, velocity.y, velocity.z, viewYaw);
+        syncState = new SyncState(offsetY, velocity.x, velocity.y, velocity.z, bodyYaw);
     }
 
     /** 主线程读取上次交接的量。跳过物理步时与根部件一起保持上一帧。 */
@@ -213,9 +213,21 @@ public class MechaCharacter extends PhysicsRigidBody {
         setCollideWithGroups(CollisionGroups.TERRAIN);
     }
 
-    /** 设置视野偏航角（度）。输入方向与姿态锚点使用同一份归一化角度。 */
+    /**
+     * 设置整机姿态锚点，下一次同步直接发布新角度。
+     * @param degrees 世界偏航（度），南为零，向西为正
+     */
+    public void setBodyYaw(float degrees) {
+        this.bodyYaw = (float) Math.toRadians(normalizeBodyYaw(degrees));
+    }
+
+    /**
+     * @param degrees 整机世界偏航（度）
+     * @deprecated 直接使用 {@link #setBodyYaw(float)} 指定整机朝向
+     */
+    @Deprecated
     public void setViewYaw(float degrees) {
-        this.viewYaw = (float) Math.toRadians(normalizeViewYaw(degrees));
+        setBodyYaw(degrees);
     }
 
     /**
@@ -225,30 +237,30 @@ public class MechaCharacter extends PhysicsRigidBody {
      * 这类边界值不会因为弧度换算的舍入被判到区间的另一侧（{@code 540°} 与 {@code 180°}
      * 都归到 {@code −180°}）。
      */
-    private static float normalizeViewYaw(float degrees) {
+    private static float normalizeBodyYaw(float degrees) {
         float wrapped = degrees % 360f;
         if (wrapped >= 180f) wrapped -= 360f;
         if (wrapped < -180f) wrapped += 360f;
         return wrapped;
     }
 
-    /** 将前进和左移意图投影到世界水平面，摇杆斜向不增加合力。 */
+    /**
+     * 接受世界水平意图，整机转身不改变已选路线。
+     * @param move 世界水平单位方向，零表示松键
+     */
+    public void setMoveIntent(WorldDirection move) {
+        inputDirX = move.x();
+        inputDirZ = move.z();
+        inputHasMove = move.present();
+    }
+
+    /**
+     * 供局部控制和物理台架输入。
+     * @param forward 相对机体的前进量
+     * @param strafe 相对机体的左移量
+     */
     public void setMoveIntent(float forward, float strafe) {
-        float len = (float) Math.sqrt(forward * forward + strafe * strafe);
-        if (len < 0.001f) {
-            this.inputHasMove = false;
-            this.inputDirX = 0;
-            this.inputDirZ = 0;
-            return;
-        }
-        float nForward = forward / len;
-        float nStrafe = strafe / len;
-        float yaw = this.viewYaw;
-        float cos = (float) Math.cos(yaw);
-        float sin = (float) Math.sin(yaw);
-        this.inputDirX = nStrafe * cos - nForward * sin;
-        this.inputDirZ = nForward * cos + nStrafe * sin;
-        this.inputHasMove = true;
+        setMoveIntent(WorldDirection.relative((float) Math.toDegrees(bodyYaw), forward, strafe));
     }
 
     /** 松开边沿保持到物理步消费，避免同一步内的新输入覆盖它。 */
@@ -309,7 +321,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /** 跟随 Minecraft 的正偏航方向，把探针局部 +Z 对齐到水平移动前向。 */
     private void writeFacing() {
-        float half = -0.5f * viewYaw;
+        float half = -0.5f * bodyYaw;
         setPhysicsRotation(facing.set(0f, (float) Math.sin(half), 0f, (float) Math.cos(half)));
     }
 
@@ -761,7 +773,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /** 世界偏航角（弧度）。 */
     public float getCurrentYaw() {
-        return viewYaw;
+        return bodyYaw;
     }
 
     /** 返回相对脚下支撑点的速度，甲板匀速运动不触发行走。 */

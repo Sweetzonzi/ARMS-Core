@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.command;
 
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import com.jme3.math.Transform;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
@@ -218,8 +219,7 @@ public final class ArmsCoreDebugCommand {
             MechaConditionSnapshot current = core.getMechaControl() == null
                     ? MechaConditionSnapshot.EMPTY
                     : core.getMechaControl().getConditionSnapshot();
-            writeSnapshot(core, current.inputForward(), current.inputStrafe(),
-                    current.viewYaw(), held);
+            core.writeConditionSnapshot(current.toBuilder().jumpPressed(held).build());
             // 松开边沿与按键按住分开表达：按住写快照，松开投递一次性事件
             if (released) {
                 core.postEvent(MechaEvent.JUMP_RELEASE);
@@ -331,23 +331,11 @@ public final class ArmsCoreDebugCommand {
         MechaConditionSnapshot current = core.getMechaControl() == null
                 ? MechaConditionSnapshot.EMPTY
                 : core.getMechaControl().getConditionSnapshot();
-        core.writeConditionSnapshot(MechaConditionSnapshot.builder()
-                .inputForward(forward)
-                .inputStrafe(strafe)
-                .jumpPressed(jumpHeld)
-                .trySprint(current.trySprint())
-                .tryWalk(current.tryWalk())
-                .tryCrouch(current.tryCrouch())
-                .viewYaw(viewYaw)
-                .viewPitch(current.viewPitch())
-                .inWater(current.inWater())
-                .inLava(current.inLava())
-                .isDead(current.isDead())
-                .isSleeping(current.isSleeping())
-                .isFallFlying(current.isFallFlying())
-                .isInWall(current.isInWall())
-                .isOnFire(current.isOnFire())
-                .build());
+        // 命令约定的前后、左右以显式传入的偏航为基准。
+        core.writeConditionSnapshot(current.toBuilder()
+                .moveWorld(WorldDirection.relative(viewYaw, forward, strafe))
+                .facingWorld(WorldDirection.relative(viewYaw, 1, 0))
+                .jumpPressed(jumpHeld).build());
     }
 
     private static ArmsCore resolve(CommandSourceStack source, String uuidText) throws CommandSyntaxException {

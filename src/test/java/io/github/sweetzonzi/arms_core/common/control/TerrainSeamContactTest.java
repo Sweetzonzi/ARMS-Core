@@ -1103,7 +1103,7 @@ class TerrainSeamContactTest {
         List<String> traceLines = new ArrayList<>();
 
         for (int i = 0; i < 600; i++) {
-            body.setViewYaw(VIEW_YAW);
+            body.setBodyYaw(VIEW_YAW);
             body.setMoveIntent(1f, 0f);
             if (i < dodges) {
                 body.requestDodgeImpulse(1f, 0f, MechaControl.DODGE_IMPULSE,

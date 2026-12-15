@@ -77,10 +77,7 @@ public final class ClientHostPoseEvents {
      * {@code common/HostPositionIntake.java} 的分类里同属「本模组运行时回写」：不摄入，但按目标推进锚点。
      * 不压栈的话，客户端会在每个 tick 把这次镜像写入判成一次外部位移。
      * <p>
-     * <b>不写朝向。</b> 视野偏航是本机输入，服务端只是接收方：{@code ARMSClient} 把玩家实体的
-     * {@code yRot} 上行，服务端 {@code MechaControl#applyFacing} 把它绝对赋值给 KCC 的
-     * {@code currentYaw}，{@code DATA_YAW} 只是这个值的回显。若把回显写回 {@code yRot}，就形成
-     * 「本机视角 → 上行 → 服务端 → 下行 → 本机视角」的滞后反馈环，表现为视角持续抖动。
+     * <b>不写朝向。</b> 观察角由玩家本地控制，整机世界偏航可独立变化，写回会造成视角反馈。
      * {@code DATA_YAW} 的消费者是渲染路径（{@code common/ArmsCore.java#lerpPresentationYaw}，以及
      * {@code client/MechaPlayerRenderer.java} 的调试参考物），不是玩家实体的朝向字段。
      */

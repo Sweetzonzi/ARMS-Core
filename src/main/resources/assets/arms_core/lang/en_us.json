@@ -1,4 +1,5 @@
 {
+  "key.arms_core.swap_shoulder": "Swap Mecha Camera Shoulder",
   "itemGroup.arms_core": "Example Mod Tab",
   "block.arms_core.example_block": "Example Block",
   "item.arms_core.example_item": "Example Item",

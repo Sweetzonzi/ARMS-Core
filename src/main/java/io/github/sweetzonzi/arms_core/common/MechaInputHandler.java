@@ -124,13 +124,11 @@ public final class MechaInputHandler {
         // 用 var 而不写出 Builder 类型：Lombok 生成的 Builder 不保证是 public，
         // 显式写出类型名会让编译期去找一个不可见的类
         var builder = MechaConditionSnapshot.builder()
-                .inputForward(payload.forward())
-                .inputStrafe(payload.strafe())
+                .moveWorld(payload.moveWorld())
+                .facingWorld(payload.facingWorld())
                 .jumpPressed((payload.keyFlags() & MechaInputPayload.BIT_JUMP) != 0)
                 .trySprint((payload.keyFlags() & MechaInputPayload.BIT_TRY_SPRINT) != 0)
                 .tryWalk((payload.keyFlags() & MechaInputPayload.BIT_TRY_WALK) != 0)
-                .viewYaw(payload.viewYaw())
-                .viewPitch(payload.viewPitch())
                 .tryCrouch((payload.keyFlags() & MechaInputPayload.BIT_TRY_CROUCH) != 0);
         if (controller == null) {
             // 控制者已离开（例如换维度途中），环境按最保守的静止形态给出
@@ -166,7 +164,12 @@ public final class MechaInputHandler {
         LAST_EVENT_SEQ.put(coreId, seq);
         for (MechaEvent event : MechaEvent.values()) {
             if (payload.hasEvent(event)) {
-                core.postEvent(event);
+                // 闪避方向随事件跨线程传递，无效方向不能借用后续移动快照。
+                if (event == MechaEvent.DODGE) {
+                    if (payload.dodgeWorld().present()) core.getMechaControl().postDodge(payload.dodgeWorld());
+                } else {
+                    core.postEvent(event);
+                }
             }
         }
     }

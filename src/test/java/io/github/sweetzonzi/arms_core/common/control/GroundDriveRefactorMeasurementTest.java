@@ -181,7 +181,7 @@ class GroundDriveRefactorMeasurementTest {
             body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
             body.setDriveInput(List.of(new LegDriveAttr(600f, 600f, 6f, 6f, 6f)),
                     new double[]{1.0, 0.0, 0.0});
-            body.setViewYaw(yawDegrees);
+            body.setBodyYaw(yawDegrees);
             body.enter();
             int flags = StepFlag.contactConceived | StepFlag.contactProcessed;
             for (int i = 0; i < SETTLE_STEPS; i++) {

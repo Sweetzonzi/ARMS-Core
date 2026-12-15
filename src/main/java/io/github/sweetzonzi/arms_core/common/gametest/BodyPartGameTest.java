@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.gametest;
 
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
 import cn.solarmoon.spark_core.util.PPhase;
@@ -252,7 +253,7 @@ public final class BodyPartGameTest {
         }
         var host = helper.makeMockPlayer(GameType.CREATIVE);
         ArmsCore.bindHostOf(host, core);
-        core.writeConditionSnapshot(MechaConditionSnapshot.builder().inputForward(1f).build());
+        core.writeConditionSnapshot(MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).build());
         MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
         // GameTest 场地随机落在远原点，测试身体用近原点的空中位置读取浮点关节量。
         var spawn = new Vector3f(12f, 180f, 12f);
@@ -392,7 +393,7 @@ public final class BodyPartGameTest {
     /** 写入玩家视野朝向，并在同一物理线程观察接下来的六步。 */
     private static void sampleTurn(ArmsCore core, float yaw, CompletableFuture<TurnStep> result) {
         var physics = SparkLevel.getPhysicsLevel(core.getLevel());
-        core.writeConditionSnapshot(MechaConditionSnapshot.builder().viewYaw(yaw).build());
+        core.writeConditionSnapshot(MechaConditionSnapshot.builder().facingWorld(WorldDirection.relative(yaw, 1, 0)).build());
         physics.submitImmediateTask(PPhase.POST, () -> {
             physics.submitDelayedTask(PPhase.POST, 6, () -> {
                 // 身体以前轴 -Z 读数，控制器以前轴 +Z 读数。

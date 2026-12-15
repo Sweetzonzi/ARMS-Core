@@ -127,10 +127,8 @@ class MechaControlTest {
     /** 写一份带视野偏航的快照；环境字段全部取默认值。 */
     private void applyInputWithView(float forward, float strafe, float viewYaw) {
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .inputForward(forward)
-                .inputStrafe(strafe)
-                .viewYaw(viewYaw)
-                .viewPitch(0f)
+                .moveWorld(WorldDirection.relative(viewYaw, forward, strafe))
+                .facingWorld(WorldDirection.relative(viewYaw, 1, 0))
                 .build());
     }
 
@@ -166,10 +164,8 @@ class MechaControlTest {
     void strafeLeftMapsToEastWhenFacingSouth() {
         // yaw=0（面向南 +Z），str 正=左移：按左（str=+1）→ 东（+X）
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .inputForward(0f)
-                .inputStrafe(1f)
-                .viewYaw(0f)
-                .viewPitch(0f)
+                .moveWorld(WorldDirection.relative(0f, 0f, 1f))
+                .facingWorld(WorldDirection.relative(0f, 1, 0))
                 .build());
         control.frameLogic(DT);
 
@@ -181,10 +177,8 @@ class MechaControlTest {
     void forwardMapsToWestWhenFacingWest() {
         // yaw=90（面向西 -X）：前进 → 西（-X）
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .inputForward(1f)
-                .inputStrafe(0f)
-                .viewYaw(90f)
-                .viewPitch(0f)
+                .moveWorld(WorldDirection.relative(90f, 1f, 0f))
+                .facingWorld(WorldDirection.relative(90f, 1, 0))
                 .build());
         control.frameLogic(DT);
 
@@ -196,10 +190,8 @@ class MechaControlTest {
     void strafeLeftMapsToSouthWhenFacingWest() {
         // yaw=90（面向西 -X）：按左（str=+1）→ 南（+Z）
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .inputForward(0f)
-                .inputStrafe(1f)
-                .viewYaw(90f)
-                .viewPitch(0f)
+                .moveWorld(WorldDirection.relative(90f, 0f, 1f))
+                .facingWorld(WorldDirection.relative(90f, 1, 0))
                 .build());
         control.frameLogic(DT);
 
@@ -251,7 +243,7 @@ class MechaControlTest {
         assertEquals((float) Math.toRadians(90f), kcc.getCurrentYaw(), 1.0e-5f);
 
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .viewYaw(180f)
+                .facingWorld(WorldDirection.relative(180f, 1, 0))
                 .isDead(true)
                 .build());
         control.frameLogic(DT);
@@ -372,10 +364,8 @@ class MechaControlTest {
 
         // 死亡 → ragdoll（终态）→ CAN_MOVE=false → 移动输入清零
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .inputForward(1f)
-                .inputStrafe(0f)
-                .viewYaw(0f)
-                .viewPitch(0f)
+                .moveWorld(WorldDirection.relative(0f, 1f, 0f))
+                .facingWorld(WorldDirection.relative(0f, 1, 0))
                 .isDead(true)
                 .build());
         control.frameLogic(DT);
@@ -559,5 +549,23 @@ class MechaControlTest {
             // 测试桩不拥有刚体。
             return new HashMap<>();
         }
+    }
+
+    /** 自由后移和指定朝向共用一条世界路线，停止后不追随视角。 */
+    @Test
+    void freeAndAimedMovementShareOneWorldRoute() {
+        var move = WorldDirection.relative(90, -1, 0);
+        var free = MechaConditionSnapshot.builder().moveWorld(move).build();
+        control.applyConditionSnapshot(free);
+        control.frameLogic(DT);
+        assertEquals(-Math.PI / 2, kcc.getCurrentYaw(), 1e-5);
+        assertEquals(1, kcc.getInputDirX(), 1e-5);
+        control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
+        control.frameLogic(DT);
+        assertEquals(-Math.PI / 2, kcc.getCurrentYaw(), 1e-5);
+        control.applyConditionSnapshot(free.toBuilder().facingWorld(WorldDirection.relative(90, 1, 0)).build());
+        control.frameLogic(DT);
+        assertEquals(Math.PI / 2, kcc.getCurrentYaw(), 1e-5);
+        assertEquals(1, kcc.getInputDirX(), 1e-5);
     }
 }

@@ -68,12 +68,11 @@ public final class MechaBodyAnimation implements IAnimatable<ArmsCore> {
         body.getHorizontalVelocity(velocity);
         var location = body.getPhysicsLocation(null);
         position = new Vec3(location.x, location.y, location.z);
-        var input = control.getConditionSnapshot();
-        float yaw = input.viewYaw();
+        float yaw = (float) Math.toDegrees(body.getCurrentYaw());
         float yawRate = Float.isNaN(previousYaw) ? 0 : Mth.wrapDegrees(yaw - previousYaw) / dt;
         previousYaw = yaw;
         molangContext.setFacing(yaw, yawRate);
-        molangContext.setHeadRotation(input.viewPitch(), 0);
+        molangContext.setHeadRotation(0, 0);
         publishMotion(velocity.x, velocity.y, velocity.z, dt);
     }
 

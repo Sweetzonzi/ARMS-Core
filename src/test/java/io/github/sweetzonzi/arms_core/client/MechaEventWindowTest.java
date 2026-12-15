@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.client;
 
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import org.junit.jupiter.api.Test;
 
@@ -29,5 +30,19 @@ class MechaEventWindowTest {
         assertEquals(sequence + 2, window.sequence());
         window.clear();
         assertEquals(0, window.bits());
+    }
+
+    /** 同批重发保留首次按下的方向，下一批事件不能继承。 */
+    @Test
+    void dodgeDirectionBelongsToTheEventBatch() {
+        var window = new ARMSClient.EventWindow();
+        var left = WorldDirection.relative(90, 0, 1);
+        window.queueDodge(left);
+        window.queueDodge(WorldDirection.relative(90, 0, -1));
+        window.queue(MechaEvent.JUMP_RELEASE);
+        window.sent();
+        assertEquals(left, window.dodgeWorld());
+        window.queue(MechaEvent.TOGGLE_PRONE);
+        assertEquals(WorldDirection.NONE, window.dodgeWorld());
     }
 }

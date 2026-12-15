@@ -9,6 +9,8 @@
     "ServerGamePacketListenerMixin"
   ],
   "client": [
+    "MechaMouseMixin",
+    "MechaPickMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -1,5 +1,7 @@
 package io.github.sweetzonzi.arms_core.client;
 
+import io.github.sweetzonzi.arms_core.client.camera.MechaCameraController;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
@@ -16,6 +18,9 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 
+import net.neoforged.neoforge.client.event.InputEvent;
+import org.lwjgl.glfw.GLFW;
+
 import java.util.UUID;
 
 /**
@@ -24,7 +29,7 @@ import java.util.UUID;
  * 客户端不构造 {@code MechaCharacter}、不运行 {@link io.github.sweetzonzi.arms_core.common.control.MechaControl}、
  * 不推进状态机，只做两件事：
  * <ol>
- *   <li>每客户端 tick 采集 WASD / 跳跃 / 冲刺 / 慢走 / 蹲伏 / 视角，打包上行；</li>
+ *   <li>将方向键和观察角换算为世界意图，与跳跃、冲刺和蹲伏请求一起上行；</li>
  *   <li>维护事件序号与重发窗口，保证单帧边沿跨网络不丢。</li>
  * </ol>
  * <p>
@@ -81,10 +86,9 @@ public final class ARMSClient {
 
     // ── 连续量：用于「仅在值变化时发包」 ──
 
-    private static float lastForward;
-    private static float lastStrafe;
-    private static float lastViewYaw;
-    private static float lastViewPitch;
+    private static WorldDirection lastMove;
+    private static WorldDirection lastFacing;
+    private static ArmsCore aimOwner;
     private static int lastKeyFlags;
     private static boolean hasSentOnce;
 
@@ -97,10 +101,26 @@ public final class ARMSClient {
         private int sequence;
         private int bits;
         private int remaining;
+        private WorldDirection dodge = WorldDirection.NONE;
 
+        /**
+         * @param direction 按下瞬间的世界水平闪避方向，重发时保持不变
+         */
+        void queueDodge(WorldDirection direction) {
+            if (remaining == RESEND_WINDOW && (bits & (1 << MechaEvent.DODGE.ordinal())) != 0) return;
+            queue(MechaEvent.DODGE);
+            dodge = direction;
+        }
+
+
+        /** @return 当前批次冻结的世界闪避方向 */
+        WorldDirection dodgeWorld() { return dodge; }
+
+        /** @param event 同一发送周期内按类型合并的动作边沿 */
         void queue(MechaEvent event) {
             if (remaining != RESEND_WINDOW) {
                 bits = 0;
+                dodge = WorldDirection.NONE;
                 sequence++;
                 remaining = RESEND_WINDOW;
             }
@@ -111,10 +131,11 @@ public final class ARMSClient {
         int bits() { return bits; }
 
         void sent() {
-            if (remaining > 0 && --remaining == 0) bits = 0;
+            if (remaining > 0 && --remaining == 0) clear();
         }
 
         void clear() {
+            dodge = WorldDirection.NONE;
             remaining = 0;
             bits = 0;
         }
@@ -130,30 +151,98 @@ public final class ARMSClient {
     public static void onClientTick(ClientTickEvent.Pre event) {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
-        if (player == null) return;
-        Level level = player.level();
-        if (level == null) return;
-
-        // 换维度 / 重连后本地注册表随旧 ClientLevel 一并失效，这里补一次清理并重新认领
+        Level level = mc.level;
         if (level != trackedLevel) {
             trackedLevel = level;
             targetCoreId = null;
-            hasSentOnce = false;
-            events.clear();
-            sprintWindowTicks = 0;
-            wasForwardDown = false;
-            trySprint = false;
+            resetInput();
         }
 
         UUID previous = targetCoreId;
-        UUID coreId = resolveTargetCore(level, player);
-        if (coreId == null || previous != null && !previous.equals(coreId)) {
-            events.clear();
-            hasSentOnce = false;
-        }
-        if (coreId == null) return;
+        UUID coreId = player == null || level == null ? null : resolveTargetCore(level, player);
+        if (coreId == null || !coreId.equals(previous)) resetInput();
+        var active = MechaCameraController.activeCore(mc);
+        if (active != aimOwner) aimOwner = null;
 
-        collectAndSend(player, coreId);
+        if (coreId != null) collectAndSend(player, coreId, active);
+    }
+
+    /** 清除跨世界    /** 清除跨世界和跨机体不可复用的状态，事件序号继续递增。 */
+    private static void resetInput() {
+        events.clear();
+        aimOwner = null;
+        hasSentOnce = wasJumpDown = wasForwardDown = trySprint = false;
+        sprintWindowTicks = 0;
+    }
+
+    /**
+     * @param event 键盘映射更新后的事件，只接受物理按下，忽略系统自动重复
+     */
+    @SubscribeEvent
+    public static void onKey(InputEvent.Key event) {
+        readActions(event.getAction());
+    }
+
+    /** @param event 允许玩家将离散动作重绑到鼠标按键 */
+    @SubscribeEvent
+    public static void onMouseMapped(InputEvent.MouseButton.Post event) {
+        readActions(event.getAction());
+    }
+
+    /**
+     * 在实际按键回调中消费映射，避免按下到下一次客户端刻之间的松键或转向影响闪避。
+     * @param action GLFW 按下、重复或松开动作，重复点击也必须排空
+     */
+    private static void readActions(int action) {
+        Minecraft mc = Minecraft.getInstance();
+        boolean accept = action == GLFW.GLFW_PRESS && mc.screen == null && mc.getOverlay() == null;
+        while (ARMSKeyMappings.SWAP_SHOULDER.consumeClick()) {
+            if (accept && MechaCameraController.activeCore(mc) != null) MechaCameraController.swapShoulder();
+        }
+        while (ARMSKeyMappings.DODGE.consumeClick()) {
+            if (accept && mc.player != null && targetCoreId != null) queueEvent(MechaEvent.DODGE);
+        }
+        while (ARMSKeyMappings.TOGGLE_PRONE.consumeClick()) {
+            if (accept && targetCoreId != null) queueEvent(MechaEvent.TOGGLE_PRONE);
+        }
+        while (ARMSKeyMappings.CYCLE_LOCOMOTION.consumeClick()) {
+            if (accept && targetCoreId != null) queueEvent(MechaEvent.TOGGLE_DRIVE);
+        }
+    }
+
+    /**
+     * @param mc 读取当前方向键状态的客户端
+     * @param yaw 玩家观察方向的世界偏航（度），不含镜头抖动
+     * @return 相对镜头的方向键合成为世界水平单位方向，互相抵消时返回空方向
+     */
+    private static WorldDirection movement(Minecraft mc, float yaw) {
+        var keys = mc.options;
+        int forward = (keys.keyUp.isDown() ? 1 : 0) - (keys.keyDown.isDown() ? 1 : 0);
+        int left = (keys.keyLeft.isDown() ? 1 : 0) - (keys.keyRight.isDown() ? 1 : 0);
+        return WorldDirection.relative(yaw, forward, left);
+    }
+
+    /**
+     * 右键按下时切换精瞄，潜行右键留给原版交互。放行松开事件以免使用键卡住。
+     * @param event 原版处理按键映射之前的鼠标事件
+     */
+    @SubscribeEvent
+    public static void onMouse(InputEvent.MouseButton.Pre event) {
+        if (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_RIGHT || event.getAction() != GLFW.GLFW_PRESS) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen != null || mc.getOverlay() != null || mc.options.keyShift.isDown()) return;
+        ArmsCore core = MechaCameraController.activeCore(mc);
+        if (core == null) return;
+        event.setCanceled(true);
+        aimOwner = aimOwner == core || trySprint || core.isSprintGait() ? null : core;
+    }
+
+    /**
+     * @param core 当前镜头跟随的本地机体
+     * @return 逻辑精瞄是否生效，独立于镜头过渡进度
+     */
+    public static boolean isAiming(ArmsCore core) {
+        return core != null && aimOwner == core;
     }
 
     /**
@@ -193,17 +282,16 @@ public final class ARMSClient {
         return only;
     }
 
-    private static void collectAndSend(LocalPlayer player, UUID coreId) {
+    /**
+     * 在输入边界一次性转换坐标，换肩与镜头位置不影响方向。
+     * @param player 本地玩家，偏航采用世界角度
+     * @param coreId 输入接收者
+     * @param active 正在接管后置镜头的机体，其余视角传空
+     */
+    private static void collectAndSend(LocalPlayer player, UUID coreId, ArmsCore active) {
         Minecraft mc = Minecraft.getInstance();
 
         // ── 连续输入 ──
-        float forward = 0f;
-        float strafe = 0f;
-        if (mc.options.keyUp.isDown()) forward += 1f;
-        if (mc.options.keyDown.isDown()) forward -= 1f;
-        if (mc.options.keyLeft.isDown()) strafe += 1f;
-        if (mc.options.keyRight.isDown()) strafe -= 1f;
-
         boolean jumpDown = mc.options.keyJump.isDown();
         boolean jumpReleased = wasJumpDown && !jumpDown;
         wasJumpDown = jumpDown;
@@ -215,7 +303,13 @@ public final class ARMSClient {
         boolean forwardPressed = forwardDown && !wasForwardDown;
         wasForwardDown = forwardDown;
         boolean sneakDown = mc.options.keyShift.isDown();
-        trySprint = advanceSprintRequest(mc, forwardDown, forwardPressed, sneakDown);
+        float yaw = MechaCameraController.inputYaw(mc);
+        var move = movement(mc, yaw);
+        var front = WorldDirection.relative(yaw, 1, 0);
+        trySprint = advanceSprintRequest(mc, move.present(), forwardPressed, sneakDown);
+        if (trySprint || active != null && active.isSprintGait()) aimOwner = null;
+        // 非接管视角沿用观察朝向。自由移动时由控制器按移动方向转身。
+        var facing = active == null || isAiming(active) ? front : WorldDirection.NONE;
 
         int keyFlags = 0;
         if (jumpDown) keyFlags |= MechaInputPayload.BIT_JUMP;
@@ -223,23 +317,11 @@ public final class ARMSClient {
         if (sneakDown) keyFlags |= MechaInputPayload.BIT_TRY_CROUCH;
         if (sneakDown) keyFlags |= MechaInputPayload.BIT_TRY_WALK;
 
-        float viewYaw = player.getYRot();
-        float viewPitch = player.getXRot();
-
-        boolean changed = !hasSentOnce
-                || forward != lastForward
-                || strafe != lastStrafe
-                || viewYaw != lastViewYaw
-                || viewPitch != lastViewPitch
+        boolean changed = !hasSentOnce || !move.equals(lastMove) || !facing.equals(lastFacing)
                 || keyFlags != lastKeyFlags;
-
-        if (changed) {
-            lastForward = forward;
-            lastStrafe = strafe;
-            lastViewYaw = viewYaw;
-            lastViewPitch = viewPitch;
-            lastKeyFlags = keyFlags;
-        }
+        lastMove = move;
+        lastFacing = facing;
+        lastKeyFlags = keyFlags;
 
         if (jumpReleased) {
             queueEvent(MechaEvent.JUMP_RELEASE);
@@ -252,8 +334,8 @@ public final class ARMSClient {
         if (!changed && !forced && !heartbeat) return;
 
         PacketDistributor.sendToServer(new MechaInputPayload(
-                coreId, forward, strafe, viewYaw, viewPitch,
-                keyFlags, events.sequence(), eventBits));
+                coreId, move, facing,
+                keyFlags, events.sequence(), eventBits, events.dodgeWorld()));
 
         hasSentOnce = true;
         lastSendMs = System.currentTimeMillis();
@@ -261,24 +343,14 @@ public final class ARMSClient {
     }
 
     /**
-     * 推进本 tick 的冲刺请求。
-     * <p>
-     * 判据只有三条，都是键位层面的手势，不读实体的碰撞与状态：
-     * <ol>
-     *   <li>按住冲刺键且有前进输入 → 请求冲刺；</li>
-     *   <li>前进键的按下沿落在双击窗口内 → 请求冲刺（窗口随即关闭，避免连按三次仍然触发）；</li>
-     *   <li>否则保持上一 tick 的请求；松开前进键或按住蹲伏即撤回。</li>
-     * </ol>
-     * <p>
-     * 蹲伏那一支既清窗口也清请求：慢走与冲刺在步态图上互斥。
-     *
-     * @param mc             客户端实例，按键状态从这里读
-     * @param forwardDown    本 tick 前进键是否按住
+     * 冲刺键支持任意移动方向，双击前进也可启动。无输入或潜行时结束。
+     * @param mc 读取冲刺键的客户端
+     * @param moving 抵消相反方向后是否仍有移动输入
      * @param forwardPressed 本 tick 是否为前进键的按下沿
      * @param sneakDown      本 tick 潜行键是否按住
      * @return 本 tick 的冲刺请求
      */
-    private static boolean advanceSprintRequest(Minecraft mc, boolean forwardDown,
+    private static boolean advanceSprintRequest(Minecraft mc, boolean moving,
                                                 boolean forwardPressed, boolean sneakDown) {
         if (sprintWindowTicks > 0) {
             sprintWindowTicks--;
@@ -288,8 +360,8 @@ public final class ARMSClient {
             sprintWindowTicks = 0;
             return false;
         }
-        if (!forwardDown) {
-            // 松开前进只结束请求，不动窗口：双击的两次按下之间隔着的那次松开不该取消双击
+        if (!moving) {
+            // 移动方向归零只结束请求，不动窗口：双击的两次按下之间隔着的那次松开不该取消双击
             return false;
         }
         if (mc.options.keySprint.isDown()) {
@@ -310,9 +382,19 @@ public final class ARMSClient {
     // 事件产生入口
     // ==========================================
 
-    /** 在下一次上行包中携带本次输入边沿。 */
+    /**
+     * @param event 本地按下边沿，闪避在此绑定世界方向，无移动时沿镜头水平前方
+     */
     public static void queueEvent(MechaEvent event) {
-        events.queue(event);
+        if (event == MechaEvent.DODGE) {
+            var mc = Minecraft.getInstance();
+            if (mc.player == null) return;
+            float yaw = MechaCameraController.inputYaw(mc);
+            var move = movement(mc, yaw);
+            events.queueDodge(move.present() ? move : WorldDirection.relative(yaw, 1, 0));
+        } else {
+            events.queue(event);
+        }
     }
 
     /** 待上行事件位集的大小，用于调试显示。 */

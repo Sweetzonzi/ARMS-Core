@@ -133,7 +133,7 @@ class MechaCharacterStepTest {
         rig.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
         rig.enter();
 
-        rig.setViewYaw(90f);
+        rig.setBodyYaw(90f);
         rig.setMoveIntent(1f, 0f);
         for (int i = 0; i < STEPS; i++) {
             rig.prePhysicsTick(DT);
