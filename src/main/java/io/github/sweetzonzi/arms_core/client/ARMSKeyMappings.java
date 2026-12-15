@@ -26,6 +26,7 @@ import org.lwjgl.glfw.GLFW;
  * <ul>
  *   <li>闪避：左 Alt</li>
  *   <li>卧倒切换：B</li>
+ *   <li>切换运动模式：G</li>
  * </ul>
  *
  * @author Sweetzonzi
@@ -55,14 +56,20 @@ public final class ARMSKeyMappings {
             GLFW.GLFW_KEY_B,
             CATEGORY);
 
+    public static final KeyMapping CYCLE_LOCOMOTION = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".cycle_locomotion", KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G, CATEGORY);
+
     /** 按下时是否曾经按过，用于只认「边沿」而不是「按住」 */
     private static boolean dodgeWasDown;
+    private static boolean locomotionWasDown;
     private static boolean proneWasDown;
 
     @SubscribeEvent
     public static void register(RegisterKeyMappingsEvent event) {
         event.register(DODGE);
         event.register(TOGGLE_PRONE);
+        event.register(CYCLE_LOCOMOTION);
     }
 
     /** 每客户端 tick 读一次边沿，转成待上行事件。 */
@@ -79,5 +86,9 @@ public final class ARMSKeyMappings {
             ARMSClient.queueEvent(MechaEvent.TOGGLE_PRONE);
         }
         proneWasDown = proneDown;
+
+        boolean locomotionDown = CYCLE_LOCOMOTION.isDown();
+        if (locomotionDown && !locomotionWasDown) ARMSClient.queueEvent(MechaEvent.TOGGLE_DRIVE);
+        locomotionWasDown = locomotionDown;
     }
 }

@@ -37,10 +37,10 @@
 ## 2. MechaControlHolder — 持有者接口
 
 ```java
-public interface MechaControlHolder {
+public interface MechaControlHolder extends PhysicsHost {
     MechaControl getMechaControl();    // 委托 default 方法
     SubPart getRootSubPart();          // 根 SubPart → 追溯装配体整体
-    MechChassisDefinition getChassis(); // 素体定义元数据
+    MechaControlAttr getControlAttr();  // 控制器物理参数
 
     // 默认方法 — 输入写入
     default void writeConditionSnapshot(MechaConditionSnapshot snapshot) { ... }
@@ -55,10 +55,16 @@ public interface MechaControlHolder {
 |---|---|---|
 | 实现类 | `ArmsCore` | `MechControllerSubsystem` |
 | MechaControl 归属 | ArmsCore 私有字段 | 子系统持有 |
-| `getRootSubPart()` | chassis.root → 躯干 SubPart | 子系统安装所在的 SubPart |
+| `getRootSubPart()` | 核心部件的根 SubPart | 子系统安装所在的 SubPart |
 | 输入来源 | IArmsHost Capability | SeatSubsystem → 信号总线 |
 
-**信息追溯链**：`rootSubPart → subPart.part → partNet → 全体 Part → 全体 SubPart`
+### 控制器参数与根部约束
+
+`common/control/MechaControlHolder.java#getControlAttr` 只提供控制器物理参数，允许持有者保留自己的装配定义和子系统属性。`common/control/attr/MechaControlAttr.java#MechaControlAttr` 定义圆柱半径、全高、质量、步高和根刚体相对控制器中心的世界 Y 偏移，单位为米和千克。`common/ArmsCore.java#controlAttr` 采用人物预设尺寸、质量和步高，从素体读取 `core_height_offset`，无素体时偏移为零。
+
+`common/control/MechaRootConstraint.java#enter` 要求根刚体已在目标物理空间，只添加运动学锚点与根关节。`leave` 移除这两个对象，`release` 在离世或物理空间关闭后调用一次，解除刚体与关节的本地引用。人物身体的出生对齐、成员刚体、内部关节与碰撞忽略关系由 `common/part/ArmsBodyPhysics.java#ArmsBodyPhysics` 管理。载具接入时可直接引用已有的根刚体。
+
+`common/control/MechaRootConstraint.java#setPolicy` 默认采用 `LOCKED`，锁定六轴。`HORIZONTAL_FREE` 释放锚点局部 X、Z 平移，保留 Y 和三轴旋转约束，适用于锚点保持直立的情况。水平误差不占用竖直补偿的速度预算。持有者负责协调水平跟随与驱动力，重新锁定前需对齐双方的水平位置和速度。`common/ArmsCore.java#prePhysicsTick` 每步更新锚点，当前所有运动模式均使用 `LOCKED`。
 
 ---
 
@@ -309,8 +315,8 @@ class ArmsCore implements IPartAssembly, MechaControlHolder {
     MechaControl control;     // 私有字段，非子系统
 
     // MechaControlHolder 实现
-    SubPart getRootSubPart() { /* chassis.root → 躯干 SubPart */ }
-    MechChassisDefinition getChassis() { /* mech_chassis.json */ }
+    SubPart getRootSubPart() { /* 核心部件的根 SubPart */ }
+    MechaControlAttr getControlAttr() { return controlAttr; }
 }
 
 // 物理步回调
@@ -324,7 +330,7 @@ ArmsCore.onPhysicsStep(dt):
 - 伤害路径：Part → `ArmsCore.applyDamage()` → `IArmsHost.applyMechDamage()`
 - 渲染：宿主实体 Renderer 遍历 Part → SubPart 模型
 
-### 7.2 可驾驶机甲（MechControllerSubsystem）
+### 7.2 可驾驶机甲（MechControllerSubsystem，接入设想）
 
 ```java
 class MechControllerSubsystem extends BasicSubsystem implements MechaControlHolder {
@@ -332,7 +338,7 @@ class MechControllerSubsystem extends BasicSubsystem implements MechaControlHold
 
     // MechaControlHolder 实现
     SubPart getRootSubPart() { /* 本子系统安装所在的 SubPart */ }
-    MechChassisDefinition getChassis() { /* 由 Part JSON 或机车定义指定 */ }
+    MechaControlAttr getControlAttr() { /* 由子系统配置提供 */ }
 }
 
 // 物理步回调

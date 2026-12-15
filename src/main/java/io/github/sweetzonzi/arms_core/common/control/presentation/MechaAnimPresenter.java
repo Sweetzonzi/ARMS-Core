@@ -24,16 +24,15 @@ import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 机娘表现层编排器 —— 常驻并行动画层与四台姿态状态机的持有者与推进者。
  * <p>
- * 它由 {@code common/control/MechaControl.java} 持有并随每个物理步推进（见该文件
- * {@code #onPhysicsStep}），因此表现层与逻辑层同处一个物理线程，条件读取的是逻辑层刚写下的变量。
+ * {@link io.github.sweetzonzi.arms_core.common.control.MechaControl#finishPhysicsStep(float)} 在物理线程
+ * 推进表现图，条件读取本步已提交的逻辑状态。
  * 装配体构造时通过 {@link #attach(List)} 注入 {@link IAnimatable} 动画目标。
  *
  * <h3>职责</h3>
@@ -42,7 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       {@code pre_parallel*} 里出现的骨骼（表情、挂架、装甲），姿态机的层覆盖不到它们。</li>
  *   <li><b>四台姿态状态机</b>：每台一台 {@link MultiAnimStateMachine}，共用
  *       {@link MechaAnimGroups#LOCOMOTION} 层，靠各自 {@code inactive} 实现互斥。</li>
- *   <li><b>时间推进</b>：按目标逐个调 {@code AnimController#physTick()}。这一步不能省：
+ *   <li><b>时间推进</b>：部件由 MM 生命周期调用 {@code AnimController#physTick()}，本类推进其余目标。
  *       状态机只负责在各目标上起实例，不负责推进它们的时间与权重
  *       （{@code ../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/animation/state/MultiAnimStateMachine.kt#MultiAnimStateMachine}）。</li>
  *   <li><b>就绪守卫与重建</b>：三个就绪条件到达顺序不保证，且内容包重载会让已入层的实例持有的资源
@@ -70,8 +69,8 @@ public final class MechaAnimPresenter {
     @Getter
     private volatile List<IAnimatable<?>> targets = List.of();
 
-    /** 是否已注入过。目标在装配体构造完成后一次性发布 */
-    private final AtomicBoolean attached = new AtomicBoolean(false);
+    /** 物理线程持有的目标快照。组成同步可以发布同 UUID 的新部件实例。 */
+    private List<IAnimatable<?>> activeTargets = List.of();
 
     /** 四台姿态状态机，按 {@link MechaPresentationGraphs#all()} 的顺序 */
     private final List<MultiAnimStateMachine> postureMachines = new ArrayList<>(4);
@@ -79,8 +78,8 @@ public final class MechaAnimPresenter {
     /** 常驻层实例；与姿态机同寿命，资源失效时一并清空 */
     private final List<AnimInstance> persistentInstances = new ArrayList<>();
 
-    /** 建立时观察到的资源对象：模型索引 → 当时的动画集与模型 */
-    private final Map<ModelIndex, ResourceStamp> resourceStamps = new LinkedHashMap<>();
+    /** 建立时观察到的资源对象：每个目标绑定的动画集与模型 */
+    private final Map<IAnimatable<?>, ResourceStamp> resourceStamps = new IdentityHashMap<>();
 
     /** 四台机器共用的 MoLang 上下文；首版的条件与动作都不求值 MoLang，建好备用 */
     private SparkMolangContext<?> molangContext;
@@ -114,8 +113,19 @@ public final class MechaAnimPresenter {
      */
     public void attach(List<IAnimatable<?>> newTargets) {
         if (newTargets == null || newTargets.isEmpty()) return;
-        if (!attached.compareAndSet(false, true)) return;
-        this.targets = List.copyOf(newTargets);
+        var next = List.copyOf(newTargets);
+        var previous = targets;
+        if (next.size() == previous.size()) {
+            int i = 0;
+            while (i < next.size() && next.get(i) == previous.get(i)) i++;
+            if (i == next.size()) return;
+        }
+        for (IAnimatable<?> target : next) {
+            if (target.getMolangContext() instanceof MechaMolangContext context) {
+                context.attachVariables(variables);
+            }
+        }
+        targets = next;
     }
 
     // ==========================================
@@ -135,22 +145,20 @@ public final class MechaAnimPresenter {
         List<IAnimatable<?>> current = targets;
         if (current.isEmpty()) return;
 
-        List<IAnimatable<?>> ready = new ArrayList<>(current.size());
+        if (activeTargets != current) {
+            if (started) stopLayers();
+            activeTargets = current;
+        }
         for (IAnimatable<?> target : current) {
             if (!isTargetReady(target)) return;
-            ready.add(target);
         }
-
-        // 资源对象失效：清空并重建，本步不再推进（重建在下一步的 start 里完成）
-        if (resourcesReplaced(ready)) {
-            teardown(current);
+        if (resourcesReplaced(current)) {
+            stopLayers();
+            current.forEach(MechaAnimPresenter::rebuildModel);
+            ARMS.LOGGER.info("[ARMS-Core] 动画或模型资源已更新，等待重建表现层");
             return;
         }
-
-        if (!started) {
-            start(ready);
-            if (!started) return;
-        }
+        if (!started) start(current);
 
         syncPartContexts(current);
         for (MultiAnimStateMachine machine : postureMachines) {
@@ -188,18 +196,9 @@ public final class MechaAnimPresenter {
     // 建立
     // ==========================================
 
-    private void start(List<IAnimatable<?>> ready) {
-        List<IAnimatable<?>> readyTargets = List.copyOf(ready);
+    private void start(List<IAnimatable<?>> readyTargets) {
         molangContext = readyTargets.get(0).getMolangContext();
         OAnimationSet fallbackAnimations = findCentralFallback(readyTargets);
-
-        // 把逻辑层与表现层共用的变量容器交给 MoLang 上下文：内容包里的 q.is_in_water / q.is_sneaking
-        // 问的是逻辑层的姿态，只有拿到同一个容器才读得到。注入必须早于四台机器——它们在被构造时
-        // 就带着 contextProvider 与变量容器，之后再注入不会重建已经建好的机器。
-        if (molangContext instanceof MechaMolangContext mechaMolang) {
-            mechaMolang.attachVariables(variables);
-        }
-        syncPartContexts(readyTargets);
 
         startPersistentLayers(readyTargets, fallbackAnimations);
         startPostureMachines(readyTargets, fallbackAnimations);
@@ -265,8 +264,7 @@ public final class MechaAnimPresenter {
         resourceStamps.clear();
         for (IAnimatable<?> target : readyTargets) {
             ModelIndex index = target.getDefaultModelIndex();
-            if (resourceStamps.containsKey(index)) continue;
-            resourceStamps.put(index, new ResourceStamp(
+            resourceStamps.put(target, new ResourceStamp(
                     target.getAnimController().getOriginAnimations(),
                     OModel.getORIGINS().get(index)));
         }
@@ -276,18 +274,12 @@ public final class MechaAnimPresenter {
     // 资源失效与重建
     // ==========================================
 
-    /**
-     * 已入层的实例持有的资源对象是否仍然属于当前资源集。
-     * <p>
-     * 判据取「两个 ORIGINS 里该模型索引对应的对象引用与建立时记录的不同」：内容包重载会先把两个表
-     * 清空再重填，重载后取到的是新对象。两个表都要判——只判动画集的话，模型文件被替换而动画文件
-     * 没变时，骨骼姿态里留着的仍是旧骨骼。
-     */
+    /** 逐目标检查动画集和模型的对象身份。共用模型的部件可以各自绑定不同的动画集。 */
     private boolean resourcesReplaced(List<IAnimatable<?>> ready) {
         if (resourceStamps.isEmpty()) return false;
         for (IAnimatable<?> target : ready) {
             ModelIndex index = target.getDefaultModelIndex();
-            ResourceStamp stamp = resourceStamps.get(index);
+            ResourceStamp stamp = resourceStamps.get(target);
             if (stamp == null) continue;
             if (target.getAnimController().getOriginAnimations() != stamp.animations) return true;
             if (OModel.getORIGINS().get(index) != stamp.model) return true;
@@ -295,19 +287,8 @@ public final class MechaAnimPresenter {
         return false;
     }
 
-    /**
-     * 清空表现层并等待重建。
-     * <p>
-     * <b>必须先清空所有层再丢弃引用</b>：动画实例在层里持有动画对象，直接丢引用会让它成为孤儿，
-     * 而重载已经清空了动画集。清空用 {@code AnimController#stopAllAnimation()}，它会逐个请求退出
-     * （出场过渡照常走完）。
-     * <p>
-     * 顺序是「清层 → 停状态机 → 清实例表与资源基线 → 重建模型实例」。重建模型实例是因为内容包重载
-     * 之后旧姿态里留着的仍是旧骨骼对象，而既有的补建判据（姿态没有骨骼而模型表里有本模型）
-     * 在那时不会成立，重建触发点因此收敛到这一处。贴图位置从旧实例上继承，避免重建后回落到
-     * 按模型索引推导的、可能不存在的默认路径。
-     */
-    private void teardown(List<IAnimatable<?>> current) {
+    /** 物理线程撤销整机持有的实例，保留部件本地控制器。 */
+    private void stopLayers() {
         for (MultiAnimStateMachine machine : postureMachines) {
             if (machine.isStarted()) machine.stop();
         }
@@ -319,11 +300,6 @@ public final class MechaAnimPresenter {
         resourceStamps.clear();
         molangContext = null;
         started = false;
-
-        for (IAnimatable<?> target : current) {
-            rebuildModel(target);
-        }
-        ARMS.LOGGER.info("[ARMS-Core] 内容包资源对象已更换，表现层动画层与状态机已清空，等待重建");
     }
 
     private static void rebuildModel(IAnimatable<?> target) {
@@ -342,12 +318,7 @@ public final class MechaAnimPresenter {
     // 诊断
     // ==========================================
 
-    /**
-     * 四台姿态机当前追踪的活跃动画实例总数。
-     * <p>
-     * 阶段验收要看的「{@link MechaAnimGroups#LOCOMOTION} 层实例数恒为 1」就是它的期望值：
-     * 四台机器共用一层且互斥，同一时刻只有一台机器持有一个实例。它是只读诊断量，不参与决策。
-     */
+    /** 各姿态机的活跃实例总数。整机广播时，每个能找到片段的目标各有一份实例。 */
     public int activePostureInstanceCount() {
         int count = 0;
         for (MultiAnimStateMachine machine : postureMachines) {
@@ -390,10 +361,8 @@ public final class MechaAnimPresenter {
 
     private void syncPartContexts(List<IAnimatable<?>> current) {
         if (!(molangContext instanceof MechaMolangContext source)) return;
-        source.attachVariables(variables);
         for (IAnimatable<?> target : current) {
             if (target.getMolangContext() instanceof MechaMolangContext context) {
-                context.attachVariables(variables);
                 context.copyCoreValuesFrom(source);
             }
         }

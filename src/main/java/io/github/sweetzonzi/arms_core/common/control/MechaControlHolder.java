@@ -3,7 +3,8 @@ package io.github.sweetzonzi.arms_core.common.control;
 import cn.solarmoon.spark_core.physics.PhysicsHost;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
-import io.github.sweetzonzi.arms_core.common.control.attr.MechAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.machine_max.common.entity.MMVehicleEntity;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
@@ -23,17 +24,16 @@ import java.util.List;
  * <ul>
  *   <li><b>机娘/外骨骼</b>：{@code ArmsCore} 实现此接口。MechaControl 为其私有字段，
  *       非子系统，UGC 不可见。</li>
- *   <li><b>可驾驶机甲</b>：{@code MechControllerSubsystem}（继承 Machine-Max BasicSubsystem）
- *       实现此接口。MechaControl 由子系统持有，兼容 SeatSubsystem → 信号总线输入路径。</li>
+ *   <li><b>可驾驶机甲</b>：载具子系统可实现此接口，通过信号总线接收座位输入。</li>
  * </ul>
  * <p>
  * 接口提供两个方向的契约：
  * <ol>
- *   <li><b>信息获取</b> — 让 MechaControl 和外部系统查询关键结构信息（根 SubPart、素体定义）</li>
+ *   <li><b>信息获取</b> — 让 MechaControl 和外部系统查询关键结构信息（根 SubPart、控制器参数）</li>
  *   <li><b>输入写入</b> — 提供统一的输入入口，default 方法委托给内部 MechaControl</li>
  * </ol>
  * <p>
- * 构造时建立双向绑定：{@code new MechaControl(this)} → controller 持有 holder 引用，
+ * 构造时建立双向绑定：{@code new MechaControl(this, body)} → controller 持有 holder 引用，
  * holder 持有 controller 引用。
  * <p>
  * 本接口同时是控制器刚体的 {@link PhysicsHost}：{@code allPhysicsBodies} 只登记本 holder
@@ -52,6 +52,11 @@ public interface MechaControlHolder extends PhysicsHost {
      */
     MechaControl getMechaControl();
 
+    /** 物理线程读取本步可用模式。无部件声明的控制器默认提供步行。 */
+    default int getAvailableLocomotionModes() {
+        return LocomotionMode.WALK.bit();
+    }
+
     /**
      * 本装配体在当前物理步贡献的地面驱动能力。
      *
@@ -66,28 +71,11 @@ public interface MechaControlHolder extends PhysicsHost {
         return List.of();
     }
 
-    /**
-     * 根 SubPart（躯干锚点）。
-     * <p>
-     * 调用方可从根 SubPart 追溯到装配体整体：
-     * {@code subPart.part → partNet → 全体 Part → 全体 SubPart}。
-     * <p>
-     * 实现方式：
-     * <ul>
-     *   <li>机娘/外骨骼（ArmsCore）：从 {@code mech_chassis.json → chassis.root} 指定的
-     *       Part + SubPart 查找，即躯干 SubPart</li>
-     *   <li>可驾驶机甲（MechControllerSubsystem）：本子系统安装所在的 SubPart</li>
-     * </ul>
-     */
+    /** 人物取核心部件的根刚体所属 SubPart，载具取控制子系统安装所在的 SubPart。 */
     SubPart getRootSubPart();
 
-    /**
-     * 素体定义元数据。
-     * <p>
-     * 包含：控制器胶囊尺寸、质量、关节马达力曲线、默认装配方案、肢体映射等。
-     * 由 {@code mech_chassis.json} 加载。
-     */
-    MechAttr getAttr();
+    /** 创建控制器及根约束所需的物理参数。装配方案和子系统属性由持有者管理。 */
+    MechaControlAttr getControlAttr();
 
     /**
      * 承载本装配体的宿主实体。

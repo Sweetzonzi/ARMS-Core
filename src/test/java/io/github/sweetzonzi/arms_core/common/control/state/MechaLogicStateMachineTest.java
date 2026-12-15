@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.gas.GameplayTagContainer;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,22 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
+
+    @Test
+    void returningToStandConsumesOneToggleAfterPostureTransition() {
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit());
+        enterPosture(Posture.CROUCH);
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        variables.set(TRY_CROUCH, false);
+        machine.progress(TEST_DT);
+        assertEquals(Posture.STAND, variables.get(POSTURE));
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+        variables.set(EVENT_TOGGLE_DRIVE, false);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+    }
 
     @Test
     void parallelChildrenKeepIndependentPermissionSources() {

@@ -10,6 +10,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaLogicStateMachine;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
@@ -58,8 +59,8 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  *   <li><b>客户端实例没有身体、没有权威。</b> 客户端的 {@link #body} 恒为 {@code null}，
  *       {@link #logicStateMachine} 也不构造；客户端不推进逻辑状态机、不施力、不写刚体、
  *       不产生任何会被回传服务端的量。</li>
- *   <li><b>客户端的逻辑四项只能来自下行通道。</b> {@link #variables} 里的 POSTURE / GAIT /
- *       VERTICAL / ENERGY 及其 one-hot 派生由 {@link #applySyncedLogicState(LogicStateSnapshot)}
+ *   <li><b>客户端的逻辑六项只能来自下行通道。</b> {@link #variables} 里的 POSTURE / GAIT /
+ *       VERTICAL / ENERGY / LOCOMOTION_MODE / LOCOMOTION_MODES 及其 one-hot 派生由 {@link #applySyncedLogicState(LogicStateSnapshot)}
  *       发布、{@link #applySyncedLogicState()} 在物理步帧首写入，不得由客户端本地的任何状态机推导。
  *       客户端因此也不调用 {@link #logicStateMachine} 的 reset——构造期那次写入会把样式表默认值
  *       变成一次本地产出。</li>
@@ -141,7 +142,7 @@ public class MechaControl {
     /**
      * posture + gait/vertical 子机组成的逻辑状态机树。
      * <p>
-     * 客户端实例为 {@code null}：客户端不推进逻辑树（四项来自下行通道），而构造它就要在构造期
+     * 客户端实例为 {@code null}：客户端不推进逻辑树（六项来自下行通道），而构造它就要在构造期
      * {@code reset()} 一次，那会把 POSTURE 一类产出写成主线程的本地写入。见类注释的不变量 2。
      */
     @Getter
@@ -152,7 +153,7 @@ public class MechaControl {
      * <p>
      * 与 {@link #conditionSnapshot} 同构（volatile 引用 + 不可变 record），方向相反：那个是主线程
      * 采集的输入，本字段是下行通道送来的逻辑层产出。权威侧从不发布到它，因此它在服务端恒为
-     * {@code null}、消费端是 no-op；客户端没有逻辑树，容器里的四项只可能来自这里。
+     * {@code null}、消费端是 no-op；客户端没有逻辑树，容器里的六项只可能来自这里。
      * <p>
      * 同一 record 在这条通道上两个方向的语义相反：服务端方向是<b>产出</b>
      * （{@link #snapshotLogicState()} 从容器读出，供主线程写同步数据），客户端方向是<b>输入</b>
@@ -247,30 +248,6 @@ public class MechaControl {
     private Vertical lastLoggedVertical;
 
     // ==========================================
-    // 状态机与动画（待 Spark-Core 基础设施）
-    // ==========================================
-
-    // TODO: MultiAnimStateMachine — 中央状态机（locomotion / hold / swing 等），尚未接入
-    // TODO: AnimStateMachine — 本地状态机（武器开火等），挂在各 SubPart 的 AnimController 上
-    // TODO: ctrl.* 命名空间的查询面（q.* 已由 MechaMolangContext 提供）
-
-    /** 中央状态机映射：控制器名 → MultiAnimStateMachine */
-    // TODO: Map<String, MultiAnimStateMachine> centralMachines;
-
-    /** 全体可动画 SubPart 列表（从根 SubPart 追溯 partNet 获取），按渲染优先级排列 */
-    // TODO: List<IAnimatable<SubPart>> allAnimatables;
-
-    /** 包含 body_root 骨骼的躯干 SubPart（根骨骼提供者，用于提取 animRootDelta） */
-    // TODO: IAnimatable<SubPart> chassisAnimatable;
-
-    // ==========================================
-    // MoLang（待实现）
-    // ==========================================
-
-    /** MoLang 上下文，通过接口组合获得 ctrl.* 绑定 */
-    // TODO: MechaMolangContext molangContext;
-
-    // ==========================================
     // 构造
     // ==========================================
 
@@ -292,7 +269,7 @@ public class MechaControl {
             // 能量初始化为满值，sprint 等能量门控立即可用（消耗/恢复后续实现）
             this.variables.set(ENERGY, INITIAL_ENERGY);
         } else {
-            // 客户端：不构造、不启动逻辑树。四项与 one-hot 由下行通道写入（不变量 2）
+            // 客户端：不构造、不启动逻辑树。六项与 one-hot 由下行通道写入（不变量 2）
             this.logicStateMachine = null;
         }
     }
@@ -329,10 +306,10 @@ public class MechaControl {
      * 发布一份下行逻辑状态（主线程 → 物理线程帧首）。
      * <p>
      * 调用点是客户端主线程每 tick 的投影（{@code common/ArmsCoreServerEvents.java#onPostTick}）：
-     * 它从同步数据读出 POSTURE / GAIT / VERTICAL / ENERGY 三个字符串与一个浮点、翻成枚举，
+     * 它从同步数据读出 POSTURE / GAIT / VERTICAL / ENERGY / LOCOMOTION_MODE / LOCOMOTION_MODES、翻成枚举，
      * 组装成本 record 后交给本方法。权威侧不调用它。
      * <p>
-     * record 的 final 字段 + volatile 引用保证安全发布，不会撕裂。四项与已发布的完全相同时本方法
+     * record 的 final 字段 + volatile 引用保证安全发布，不会撕裂。六项与已发布的完全相同时本方法
      * 不替换引用（record 的 equals 按值比较），因此调用方每 tick 无脑调用即可，不会持续产生新对象。
      *
      * @param snapshot 本帧下行通道的逻辑状态
@@ -366,7 +343,7 @@ public class MechaControl {
      * gait 用「保留倍率」那一支：客户端不消费 MOVE_SPEED_MODIFIER，写它只会让客户端出现一个
      * 没有消费者的数值。
      * <p>
-     * 本方法在权威侧是 no-op：那边从不发布到 {@link #syncedLogicState}，它们的四项由逻辑树
+     * 本方法在权威侧是 no-op：那边从不发布到 {@link #syncedLogicState}，它们的六项由逻辑树
      * 自己写入，若在这里再覆盖一次就会用上一 tick 的陈旧值盖掉本步产出。
      */
     private void applySyncedLogicState() {
@@ -376,6 +353,8 @@ public class MechaControl {
         MechaStateActions.writeGaitPreservingFlags(variables, state.gait());
         MechaStateActions.writeVerticalFlags(variables, state.vertical());
         variables.set(ENERGY, state.energy());
+        variables.set(LOCOMOTION_MODE, state.locomotionMode());
+        variables.set(LOCOMOTION_MODES, state.availableModes());
     }
 
     /**
@@ -426,8 +405,8 @@ public class MechaControl {
      * 执行顺序：
      * <ol>
      *   <li><b>下行状态写入</b>（{@link #applySyncedLogicState()}）——把客户端主线程投影过来的
-     *       四项与 one-hot 写进变量容器。<b>必须在 {@link #hasBody()} 之外</b>：客户端容器里的
-     *       四项只由这里写入，漏掉它，四台姿态机会停在键的默认值上（IS_STANDING 与 IS_IDLE 的
+     *       六项与 one-hot 写进变量容器。<b>必须在 {@link #hasBody()} 之外</b>：客户端容器里的
+     *       六项只由这里写入，漏掉它，四台姿态机会停在键的默认值上（IS_STANDING 与 IS_IDLE 的
      *       默认都是 true），全部停在待机而不报任何错。</li>
      *   <li><b>帧逻辑</b>（仅权威侧，{@link #frameLogic(float)}）——帧首取走事件批、汇入快照与
      *       控制器状态、写朝向、广播事件、推进逻辑树、产出回写、转发输入。</li>
@@ -441,22 +420,18 @@ public class MechaControl {
      * @param dt 物理步长 (s)
      */
     public void onPhysicsStep(float dt) {
-        // —— 1. 下行状态写入（两端） ——
+        beginPhysicsStep(dt);
+        finishPhysicsStep(dt);
+    }
+
+    /** 在子系统读取输入前，双端先确定本步的逻辑状态。 */
+    public void beginPhysicsStep(float dt) {
         applySyncedLogicState();
+        if (hasBody()) frameLogic(dt);
+    }
 
-        // —— 2. 帧逻辑（仅权威侧） ——
-        if (hasBody()) {
-            frameLogic(dt);
-
-            // —— 2b. MoLang 注入 ——
-            // 这里没有逐步要做的事：变量容器由表现层编排器在建立四台姿态机之前交给 MoLang 上下文
-            // （common/control/presentation/MechaAnimPresenter.java#start → MechaMolangContext#attachVariables），
-            // 内容包的 q.* 因此读得到逻辑层刚写下的值。
-
-            // —— 2c. 分发事件到本地动画状态机 ——
-            // TODO: dispatchEventsToLocalMachines();
-        }
-
+    /** 子系统预步完成后推进表现层和角色控制器。 */
+    public void finishPhysicsStep(float dt) {
         // —— 3. 推进整机动画 ——
         presentation.progress(dt);
 
@@ -482,7 +457,9 @@ public class MechaControl {
 
         // —— 1. 汇入快照与步进前的控制器状态 ——
         float safeDt = Math.max(dt, 1.0e-6f);
-        writeStateInputs(safeDt);
+        int available = holder.getAvailableLocomotionModes();
+        variables.set(LOCOMOTION_MODES, available);
+        writeStateInputs(available != 0);
 
         // —— 1b. 朝向：把视野偏航绝对赋值到控制器 ——
         // 必须早于 applyLogicOutputToKcc（闪避方向）与 forwardInputToKCC（行走方向）：
@@ -490,7 +467,7 @@ public class MechaControl {
         applyFacing();
 
         // —— 2. 事件广播到当前活跃状态树 ——
-        broadcastPendingEvents();
+        broadcastPendingEvents(available != 0);
 
         // —— 3. 推进整棵状态树，并由逻辑机合并最终输入许可 ——
         logicStateMachine.progress(safeDt);
@@ -542,7 +519,7 @@ public class MechaControl {
         // 因此同一次闪避不会逐步重复投递，而 dodge 退出后再次进入又会投递一次。
         Gait gait = variables.get(GAIT);
         boolean dodgingNow = gait == Gait.DODGE;
-        if (dodgingNow && !dodgingLastFrame) {
+        if (dodgingNow && !dodgingLastFrame && variables.get(LOCOMOTION_MODES) != 0) {
             float[] dir = resolveDodgeDirection();
             body.requestDodgeImpulse(dir[0], dir[1], DODGE_IMPULSE,
                     DODGE_INVULNERABLE_SECONDS);
@@ -581,16 +558,16 @@ public class MechaControl {
     }
 
     /** 将连续输入、环境状态、事件 latch 和控制器状态写入共享变量容器。 */
-    private void writeStateInputs(float dt) {
+    private void writeStateInputs(boolean mobile) {
         MechaConditionSnapshot snap = conditionSnapshot;
         boolean hasInput = snap.inputForward() * snap.inputForward()
                 + snap.inputStrafe() * snap.inputStrafe() > 0.001f;
 
         variables.set(StateVariableKeys.INPUT_FORWARD, snap.inputForward());
         variables.set(StateVariableKeys.INPUT_STRAFE, snap.inputStrafe());
-        variables.set(TRY_SPRINT, snap.trySprint());
+        variables.set(TRY_SPRINT, mobile && snap.trySprint());
         variables.set(StateVariableKeys.IS_DEAD, snap.isDead());
-        variables.set(HAS_INPUT, hasInput);
+        variables.set(HAS_INPUT, mobile && hasInput);
         variables.set(TRY_WALK, snap.tryWalk());
         variables.set(IN_WATER, snap.inWater());
         variables.set(TRY_CROUCH, snap.tryCrouch());
@@ -606,7 +583,7 @@ public class MechaControl {
         variables.set(StateVariableKeys.VERTICAL_SPEED, stateVelocity.y);
         variables.set(KCC_JUMP_BOOSTING, body.isBoosting());
 
-        variables.set(EVENT_DODGE, pendingEvents.contains(MechaEvent.DODGE));
+        variables.set(EVENT_DODGE, mobile && pendingEvents.contains(MechaEvent.DODGE));
         variables.set(EVENT_TOGGLE_PRONE, pendingEvents.contains(MechaEvent.TOGGLE_PRONE));
         variables.set(EVENT_TOGGLE_DRIVE, pendingEvents.contains(MechaEvent.TOGGLE_DRIVE));
         variables.set(EVENT_TOGGLE_FLY, pendingEvents.contains(MechaEvent.TOGGLE_FLY));
@@ -615,14 +592,14 @@ public class MechaControl {
     /**
      * 广播逻辑层事件。死亡时忽略普通输入事件，让 ragdoll 自动转移拥有绝对优先级。
      */
-    private void broadcastPendingEvents() {
+    private void broadcastPendingEvents(boolean mobile) {
         if (conditionSnapshot.isDead()) return;
 
         for (MechaEvent event : pendingEvents) {
             String eventType = switch (event) {
                 case TOGGLE_PRONE -> "prone";
                 case TOGGLE_FLY -> "fly";
-                case DODGE -> "dodge";
+                case DODGE -> mobile ? "dodge" : null;
                 case STUN -> "stun";
                 case MOUNT -> "mount";
                 case DISMOUNT -> "dismount";
@@ -675,6 +652,11 @@ public class MechaControl {
         boolean hasInput = (fwd * fwd + str * str) > 0.001f;
         boolean jumpRelease = pendingEvents.contains(MechaEvent.JUMP_RELEASE);
 
+        if (variables.get(LOCOMOTION_MODES) == 0) {
+            body.setMoveIntent(0f, 0f);
+            body.setJumpInput(false, body.isBoosting());
+            return;
+        }
         if (bypassObservation) {
             // 旁路观测：原样透传（无输入则置零，地面的无输入制动由引擎接触摩擦给出）
             applyMoveIntent(fwd, str, hasInput);
@@ -693,17 +675,6 @@ public class MechaControl {
     }
 
     /**
-     * 把移动意图写入控制器。
-     * <p>
-     * 参数是玩家视角相对的原始量（正 = 前进 / 左移），本方法不做坐标系变换：行走方向的
-     * 「意图 → 世界」变换发生在 {@link MechaCharacter#setMoveIntent} 内，用的是本步
-     * {@link #applyFacing} 写下的视野偏航。禁止移动时置零。
-     *
-     * @param fwd     前后意图，[-1, 1]，正 = 前进
-     * @param str     左右意图，[-1, 1]，正 = 左移
-     * @param allowed 本步是否允许移动
-     */
-    /**
      * 把本步的驱动输入交给控制器：有效驱动源 + 按当前档位递推的权重。
      *
      * <p>没有驱动源时清空控制器的输入，行走力律回到兜底的 {@code computeDriveForce} 分支；
@@ -713,7 +684,7 @@ public class MechaControl {
      * @param dt 物理步长（s）
      */
     private void pushDriveInput(float dt) {
-        List<LegDriveAttr> attrs = holder.getDrivingAttrs();
+        List<LegDriveAttr> attrs = variables.get(LOCOMOTION_MODES) == 0 ? List.of() : holder.getDrivingAttrs();
         if (attrs.isEmpty()) {
             driveWeights = null;
             body.clearDriveInput();
@@ -730,6 +701,17 @@ public class MechaControl {
         body.setDriveInput(attrs, driveWeights);
     }
 
+    /**
+     * 把移动意图写入控制器。
+     * <p>
+     * 参数是玩家视角相对的原始量（正 = 前进 / 左移），本方法不做坐标系变换：行走方向的
+     * 「意图 → 世界」变换发生在 {@link MechaCharacter#setMoveIntent} 内，用的是本步
+     * {@link #applyFacing} 写下的视野偏航。禁止移动时置零。
+     *
+     * @param fwd     前后意图，[-1, 1]，正 = 前进
+     * @param str     左右意图，[-1, 1]，正 = 左移
+     * @param allowed 本步是否允许移动
+     */
     private void applyMoveIntent(float fwd, float str, boolean allowed) {
         if (!allowed) {
             body.setMoveIntent(0f, 0f);
@@ -894,15 +876,20 @@ public class MechaControl {
         return variables.get(GAIT);
     }
 
+    /** 物理线程读取本步生效的运动模式。 */
+    public LocomotionMode getCurrentLocomotionMode() {
+        return variables.get(LOCOMOTION_MODE);
+    }
+
     /**
      * 逻辑层状态的不可变快照 —— 物理线程 → 主线程的跨线程出口。
      * <p>
-     * 这四项住在 {@link StateVariableContainer}（物理线程独占），主线程不得读写该容器。
+     * 这六项住在 {@link StateVariableContainer}（物理线程独占），主线程不得读写该容器。
      * 本 record 与 {@link MechaConditionSnapshot} 是同一模式
      * （不可变 record + volatile 引用），方向相反：本类是物理线程发布、主线程读取。
      * <p>
      * 唯一的消费者是同步写包路径——主线程据它填 `DATA_POSTURE` / `DATA_GAIT` /
-     * `DATA_VERTICAL` / `DATA_ENERGY`。
+     * `DATA_VERTICAL` / `DATA_ENERGY` 和运动模式字段。
      * <b>同一 record 在下行通道上方向相反。</b> 权威侧方向是产出：容器由逻辑树写、快照由
      * {@link #snapshotLogicState()} 读出，供主线程写同步数据。客户端方向是输入：主线程从同步数据
      * 读出字段、组装成同一个 record 后经 {@link #applySyncedLogicState(LogicStateSnapshot)}
@@ -915,12 +902,16 @@ public class MechaControl {
      * @param gait     当前水平移动模式
      * @param vertical 当前垂直模式
      * @param energy   当前能量值
+     * @param locomotionMode 当前运动模式
+     * @param availableModes 整机可用模式位，零表示失去主动移动能力
      */
     public record LogicStateSnapshot(
             Posture posture,
             Gait gait,
             Vertical vertical,
-            float energy
+            float energy,
+            LocomotionMode locomotionMode,
+            int availableModes
     ) {
     }
 
@@ -937,33 +928,38 @@ public class MechaControl {
                 variables.get(POSTURE),
                 variables.get(GAIT),
                 variables.get(VERTICAL),
-                variables.get(ENERGY));
+                variables.get(ENERGY),
+                variables.get(LOCOMOTION_MODE),
+                variables.get(LOCOMOTION_MODES));
     }
 
     /**
-     * 与 {@link #snapshotLogicState()} 相同，但四项与 {@code previous} 全同时**原样返回
+     * 与 {@link #snapshotLogicState()} 相同，但六项与 {@code previous} 全同时**原样返回
      * {@code previous}**、不新建对象。
      * <p>
      * 给物理线程用来发布逻辑状态：逻辑层每个物理子步推进一次，而主线程每 tick 才取一次读，
-     * 多数子步的四项与上一步相同。读取端（{@code common/ArmsCoreServerEvents.java#syncToClients}）
+     * 多数子步的六项与上一步相同。读取端（{@code common/ArmsCoreServerEvents.java#syncToClients}）
      * 只取组件值、不比较引用，因此"值相同就沿用旧对象"对它不可见。
      * <p>
-     * 四个变量各读一次，因此未变的那些步既不分配、也不比 {@link #snapshotLogicState()} 多读。
+     * 六个变量各读一次，因此未变的那些步既不分配、也不比 {@link #snapshotLogicState()} 多读。
      *
      * @param previous 上一次发布的快照
-     * @return 四项有任意一项变化时是新建的快照，否则就是 {@code previous} 本身
+     * @return 六项有任意一项变化时是新建的快照，否则就是 {@code previous} 本身
      */
     public LogicStateSnapshot snapshotLogicStateIfChanged(LogicStateSnapshot previous) {
         Posture posture = variables.get(POSTURE);
         Gait gait = variables.get(GAIT);
         Vertical vertical = variables.get(VERTICAL);
         float energy = variables.get(ENERGY);
-        if (posture == previous.posture()
+        LocomotionMode mode = variables.get(LOCOMOTION_MODE);
+        int available = variables.get(LOCOMOTION_MODES);
+        if (mode == previous.locomotionMode() && available == previous.availableModes()
+                && posture == previous.posture()
                 && gait == previous.gait()
                 && vertical == previous.vertical()
                 && Float.compare(energy, previous.energy()) == 0) {
             return previous;
         }
-        return new LogicStateSnapshot(posture, gait, vertical, energy);
+        return new LogicStateSnapshot(posture, gait, vertical, energy, mode, available);
     }
 }

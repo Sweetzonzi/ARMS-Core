@@ -9,7 +9,7 @@ import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
-import io.github.sweetzonzi.arms_core.common.part.ArmsBodyPhysics;
+import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import io.github.sweetzonzi.machine_max.util.QueuedCsvWriter;
 import net.minecraft.core.Rotations;
@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *   logs/arms_core/client-main-&lt;时间戳&gt;.csv      主线程：同步值、subPart 的 transform / oldTransform
  * </pre>
  *
- * <p><b>锚点只在物理线程。</b>{@code ArmsBodyPhysics#anchor} 是约束 A 端的运动学刚体，没有客户端副本，
+ * <p><b>锚点只在物理线程。</b>{@code MechaRootConstraint#anchor} 是约束 A 端的运动学刚体，没有客户端副本，
  * 也不参与任何插值；它只出现在 {@code server-physics} 里。客户端那条呈现时间轴在录制的
  * {@code pres_ctrl} 行（控制器呈现缓冲的右端，见 {@link #appendPresentation}），与它无关。</p>
  *
@@ -57,7 +57,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code sync_ctrl}（同步值）、{@code host}（宿主实体位置）、{@code sub_old}（零件渲染插值的起点）、
  * {@code sub_raw}（核心 subPart 自己的同步值，即它的网络真值）、
  * {@code pres_ctrl}（控制器呈现缓冲的右端，供宿主摆位与动画 LOD 使用）。速度列：控制器与核心刚体读刚体本身；
- * 锚点写 {@code ArmsBodyPhysics} 保存的本步目标速度（运动学刚体的速度读不回来）；客户端 subPart 也是
+ * 锚点写 {@code MechaRootConstraint} 保存的本步目标速度（运动学刚体的速度读不回来）；客户端 subPart 也是
  * 运动学刚体，写 {@code NaN}。</p>
  *
  * <p><b>{@code sub} 与 {@code pres_ctrl} 的附加列是缓冲计数。</b>两者的 {@code extra2}{@code extra3}{@code extra4}
@@ -182,10 +182,10 @@ public final class MechaTelemetry {
                 appendRigid(session.physics, wall, nanos, tick, seq, session.side, "physics",
                         core.getAssemblyId(), "controller", "body", controller, dtText);
             }
-            ArmsBodyPhysics physics = core.getBodyPhysics();
+            var physics = core.getBodyPhysics();
             if (physics != null) {
                 appendAnchor(session.physics, wall, nanos, tick, seq, session.side,
-                        core.getAssemblyId(), physics, dtText);
+                        core.getAssemblyId(), physics.rootConstraint(), dtText);
             }
         }
         appendSubPartBodies(session, core, wall, nanos, tick, seq, dtText);
@@ -276,11 +276,11 @@ public final class MechaTelemetry {
     }
 
     /**
-     * 锚点行：位姿直接读刚体，速度用 {@link ArmsBodyPhysics} 保存的本步写入值。
+     * 锚点行：位姿直接读刚体，速度用 {@link MechaRootConstraint} 保存的本步写入值。
      * 运动学刚体的 {@code getLinearVelocity} 在 Minie 里带 {@code assert isDynamic()}，读不回来。
      */
     private static void appendAnchor(QueuedCsvWriter out, long wall, long nanos, long tick, long seq,
-                                     String side, UUID assembly, ArmsBodyPhysics physics, String extra1) {
+                                     String side, UUID assembly, MechaRootConstraint physics, String extra1) {
         PhysicsRigidBody anchor = physics.anchor();
         append(out, wall, nanos, tick, seq, side, "physics", assembly, "anchor", "anchor",
                 anchor.getPhysicsLocation(null), anchor.getPhysicsRotation(null),

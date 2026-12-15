@@ -15,13 +15,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
  * +Y 旋转不变：朝向写入每物理步都在改刚体姿态，扫掠与探针若依赖朝向就得跟着转，而长方体在
  * 斜向接近台阶角时会卡住。
  * <p>
- * 这组值是**目前仓库中唯一的碰撞体尺寸来源**：参数表只定义行走物理参数（功率、速度、
- * 摩擦等），不含碰撞体尺寸与质量；
- * `mech_chassis.json` 的 `controller` 段尚未落地。因此本类就是当前权威，
- * 服务端出生点与客户端锚点都必须读它，不得各自硬编码。
- * <p>
- * 等 {@code mech_chassis.json} 的 {@code controller} 段落定之后，这组值应改由它提供，
- * 本类随之退化为缺省。
+ * 人物的服务端出生点、客户端锚点与 {@link MechaControlAttr#forCharacter(float)} 共用这组尺寸。
  * <p>
  * 全部采用国际单位制，单位 m。
  *
@@ -79,7 +73,7 @@ public final class MechaBodyPreset {
      * @return 新的圆柱形状实例（Bullet 形状不可跨物理空间共享，每次构造新实例）
      */
     public static CylinderCollisionShape newBodyShape() {
-        return new CylinderCollisionShape(RADIUS, BODY_HEIGHT, 1);
+        return MechaControlAttr.DEFAULT.newBodyShape();
     }
 
     /**

@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control.presentation;
 
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import org.jetbrains.annotations.Nullable;
 
@@ -83,11 +84,18 @@ public final class MechaAnimPreset {
 
     private static final Map<StateKey, String> POSTURE_STATE_ANIMATIONS = createPostureStateAnimations();
 
+    static String groundPrefix(LocomotionMode mode) {
+        return mode == LocomotionMode.WALK ? "" : mode.molangName() + "_";
+    }
+
     private static Map<StateKey, String> createPostureStateAnimations() {
         Map<StateKey, String> map = new HashMap<>();
-        map.put(new StateKey(Posture.STAND, "idle"), IDLE);
-        map.put(new StateKey(Posture.STAND, "move"), WALK);
-        map.put(new StateKey(Posture.STAND, "sprint"), RUN);
+        for (var mode : LocomotionMode.values()) {
+            String prefix = groundPrefix(mode);
+            map.put(new StateKey(Posture.STAND, prefix + "idle"), prefix + IDLE);
+            map.put(new StateKey(Posture.STAND, prefix + "move"), prefix + WALK);
+            map.put(new StateKey(Posture.STAND, prefix + "sprint"), prefix + RUN);
+        }
         map.put(new StateKey(Posture.AIR, "fall"), JUMP);
         map.put(new StateKey(Posture.AIR, "glide"), ELYTRA_FLY);
         map.put(new StateKey(Posture.AIR, "fly"), FLY);

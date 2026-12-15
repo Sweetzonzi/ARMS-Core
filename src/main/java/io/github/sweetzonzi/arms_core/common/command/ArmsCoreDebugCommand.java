@@ -152,12 +152,14 @@ public final class ArmsCoreDebugCommand {
         for (ArmsCore core : cores) {
             var data = core.getSyncedData();
             source.sendSuccess(() -> Component.literal(String.format(Locale.ROOT,
-                            "  %s pos=%s posture=%s gait=%s vertical=%s energy=%.1f",
+                            "  %s pos=%s posture=%s gait=%s vertical=%s mode=%s modes=%d energy=%.1f",
                             core.getAssemblyId(),
                             data.get(ArmsCore.DATA_POS),
                             data.get(ArmsCore.DATA_POSTURE),
                             data.get(ArmsCore.DATA_GAIT),
                             data.get(ArmsCore.DATA_VERTICAL),
+                            data.get(ArmsCore.DATA_LOCOMOTION_MODE),
+                            data.get(ArmsCore.DATA_LOCOMOTION_MODES),
                             data.get(ArmsCore.DATA_ENERGY))), false);
         }
         return cores.size();

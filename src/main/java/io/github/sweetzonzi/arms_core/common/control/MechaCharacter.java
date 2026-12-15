@@ -17,6 +17,7 @@ import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaJumpAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
@@ -206,15 +207,7 @@ public class MechaCharacter extends PhysicsRigidBody {
      */
     private static final float STEP_CONTACT_MARGIN = 0.05f;
 
-    /**
-     * 素体裸足的越障高度 (m)，取值来自 {@link MechaWalkingAttr#STEP_HEIGHT_BASE}。
-     * <p>
-     * 公开是因为它是控制器与外部（腿部助力子系统、测试）之间的契约值：越障判决的落差上限就是它。
-     * 腿部子系统提供 {@code step_height_bonus} 时会按它加成。
-     * <p>
-     * 它只作为判决阈值用：{@link #tryStepUp} 与 {@link #probeLandingBySweep} 各自把它与落脚面的
-     * 抬高量比一次，引擎侧不参与越障——写位置的是本类，不是 {@code stepUp}。
-     */
+    /** 默认人物的越障高度 (m)。实际越障判据使用各控制器自己的步高。 */
     public static final float STEP_HEIGHT_BASE = MechaWalkingAttr.STEP_HEIGHT_BASE;
 
     /** 台阶落差的下限 (m)：低于它视为「几乎无落差」，不是台阶。 */
@@ -233,7 +226,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 越障前向探针起点相对脚底的高度 (m)，见 {@link #probeForward}。 */
     private static final float STEP_PROBE_LIFT = 0.01f;
 
-    /** 下扫探针相对步高的余量 (m)，见 {@link #STEP_LANDING_PROBE}。 */
+    /** 下扫探针相对步高的余量 (m)，见 {@link #stepLandingProbe}。 */
     private static final float STEP_LANDING_MARGIN = 0.4f;
 
     /**
@@ -250,7 +243,7 @@ public class MechaCharacter extends PhysicsRigidBody {
      * （`../Spark-Core/src/main/java/com/jme3/bullet/CollisionSpace.java#sweepTest` 的 Javadoc）。
      * 步高 0.6 m 加余量在这个下限之上。
      */
-    private static final float STEP_LANDING_PROBE = STEP_HEIGHT_BASE + STEP_LANDING_MARGIN;
+    private final float stepLandingProbe;
 
     /** 复位「上一步落点上下文」时要作废的闪避轴向与输入（{@link #displaceTo} 用）。 */
     private static final Quaternion IDENTITY_ROTATION = new Quaternion();
@@ -267,15 +260,9 @@ public class MechaCharacter extends PhysicsRigidBody {
      */
     private final PhysicsSpace fallbackSpace;
 
-    /**
-     * 碰撞体半高 (m)，用于把碰撞体中心换算到脚底。
-     * <p>
-     * 圆柱底面是平面，因此脚底恰好是「中心 − 本值」所落的那张平面，不依赖取哪一点最靠下。
-     * 随姿态改变（{@link #applyPostureShape}），因此不能是 {@code final}；
-     * 由物理线程写入、物理线程读取，另加 {@code volatile} 是因为换形也可能发生在
-     * 主线程提交的任务里。
-     */
-    private volatile float bodyHalfTotal;
+    private final MechaControlAttr controlAttr;
+    /** 以圆柱中心换算脚底世界高度。 */
+    private final float bodyHalfTotal;
 
     // ── 移动与跳跃输入（volatile，跨线程可见） ──
 
@@ -534,17 +521,22 @@ public class MechaCharacter extends PhysicsRigidBody {
     // 构造
     // ═══════════════════════════════════════════════
 
-    /**
-     * @param shape        碰撞形状（圆柱），尺寸应与 {@link MechaBodyPreset} 一致
-     * @param physicsSpace 物理空间（用于着地扫掠与越障探针）；入世后会被
-     *                     {@link PhysicsCollisionObject#getCollisionSpace()} 取代
-     */
+    /** 形状、越障探针和脚底位置共用同一份尺寸参数。 */
+    public MechaCharacter(MechaControlAttr attr, PhysicsSpace physicsSpace) {
+        this(attr.newBodyShape(), physicsSpace, attr);
+    }
+
+    /** 供指定碰撞边距的调用方使用，圆柱尺寸应与 {@link MechaBodyPreset} 一致。 */
     public MechaCharacter(CollisionShape shape, PhysicsSpace physicsSpace) {
-        super(shape, MechaWalkingAttr.MASS);
+        this(shape, physicsSpace, MechaControlAttr.DEFAULT);
+    }
+
+    private MechaCharacter(CollisionShape shape, PhysicsSpace physicsSpace, MechaControlAttr attr) {
+        super(shape, attr.mass());
         this.fallbackSpace = physicsSpace;
-        // 半高取共享常量而非从 shape 推导：碰撞体几何的唯一来源是 MechaBodyPreset，
-        // 服务端出生点与客户端锚点也用同一组值，避免两处各算一遍
-        this.bodyHalfTotal = MechaBodyPreset.HALF_TOTAL;
+        this.controlAttr = attr;
+        this.bodyHalfTotal = attr.height() / 2f;
+        this.stepLandingProbe = attr.stepHeight() + STEP_LANDING_MARGIN;
 
         // 重力不写死在这里：刚体的重力是「物理空间重力 × 本体的 gravityScale」，
         // 而物理空间要等入世之后才拿得到（入世前 getCollisionSpace() 为 null）。
@@ -1161,7 +1153,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                 if (deck.isDynamic()) {
                     // 扫掠只返回比例和法线。用脚底中心在命中高度处估算甲板点速度。
                     Vector3f arm = deck.getPhysicsLocation(tmp4).negateLocal().addLocal(
-                            center.x, center.y - MechaBodyPreset.HALF_TOTAL - gap, center.z);
+                            center.x, center.y - bodyHalfTotal - gap, center.z);
                     deck.getAngularVelocity(candidateDeckVelocity).crossLocal(arm.x, arm.y, arm.z)
                             .addLocal(deck.getLinearVelocity(tmp4));
                 }
@@ -1578,7 +1570,7 @@ public class MechaCharacter extends PhysicsRigidBody {
      * @return 本步是否完成了一次越障
      */
     private boolean tryStepUp(float dt) {
-        if (!grounded || deckSupport != null) return false;
+        if (!grounded || deckSupport != null || controlAttr.stepHeight() == 0f) return false;
 
         // 方向：优先用本步输入意图，无输入时用当前水平速度的方向
         Vector3f velocity = getLinearVelocity(tmp1);
@@ -1604,11 +1596,11 @@ public class MechaCharacter extends PhysicsRigidBody {
         // 贴住的判据在这里只是省掉后面的扫掠。碰撞体每步位移比探针射程小一个量级，不加这道门
         // 就会在离台阶还有一米多时先做一次下扫——下扫本身会以「落脚面与脚底齐平」拒绝那一步
         // （见 ③ 的落差下限），因此这道门丢掉的是计算而不是判决
-        if (faceDistance > MechaBodyPreset.RADIUS + STEP_CONTACT_MARGIN) return false;
+        if (faceDistance > controlAttr.radius() + STEP_CONTACT_MARGIN) return false;
 
         // ② 落位后的水平位置：迈上去的那一脚。前缘离立面还有间隙时把它一并补上，
         //    这样底面越过立面的深度恒 ≥ STEP_STAND_ON，下扫的读数才在精确区内
-        float gap = Math.max(faceDistance - MechaBodyPreset.RADIUS, 0f);
+        float gap = Math.max(faceDistance - controlAttr.radius(), 0f);
         float advance = Math.max(projected * dt, STEP_STAND_ON + gap);
 
         // ③ 探落脚面：用碰撞体自己的形状，在落位后的水平位置上向下扫
@@ -1619,7 +1611,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         // 不保证「高出不超过步高」；而碰撞体每越一级脚底就抬一截，若只查相对探针起点的落差，
         // 就允许从已经抬起的位置再抬一级，整格方块被分两步吃掉（原型实测：少了这道门时
         // 1.0 m 完整方块上去了，脚底到 1.0000）。步高是「单级能迈多高」的契约，必须在最外层比
-        if (stepTop - feet > STEP_HEIGHT_BASE + STEP_RISE_TOLERANCE) return false;
+        if (stepTop - feet > controlAttr.stepHeight() + STEP_RISE_TOLERANCE) return false;
 
         // ④ 落位：脚底对齐落脚面，水平推进 advance
         stepForwardTo(stepTop, dirX, dirZ, advance);
@@ -1700,12 +1692,12 @@ public class MechaCharacter extends PhysicsRigidBody {
 
         // 命中比例是「最近接近点」的参数：比例 × 探针长度就是「沿移动方向还差多远贴上立面」，
         // 加上半径即「中心沿移动方向到相切点」的距离。它只作「贴住了没有」这道门的输入
-        return alongDistance + MechaBodyPreset.RADIUS;
+        return alongDistance + controlAttr.radius();
     }
 
     /**
      * 探落脚面：在<b>落位后的水平位置</b>上，用<b>碰撞体自己的形状</b>从「脚底 +
-     * {@link #STEP_LANDING_PROBE}」向下扫同样长的一段，由命中比例反解落脚面的高度。
+     * {@link #stepLandingProbe}」向下扫同样长的一段，由命中比例反解落脚面的高度。
      * <p>
      * <b>读数就是「起点高度 − 落差」。</b>探针起点比脚底高 {@code 探针长度}，落差是
      * {@code 长度 × 命中比例}，两者之差就是落脚面相对脚底的真实抬高量。<b>别写成
@@ -1742,8 +1734,8 @@ public class MechaCharacter extends PhysicsRigidBody {
      */
     private float probeLandingBySweep(PhysicsSpace space, float feet, float probeX, float probeZ) {
         Vector3f from = new Vector3f(probeX,
-                feet + STEP_LANDING_PROBE + bodyHalfTotal, probeZ);
-        Vector3f to = new Vector3f(probeX, from.y - STEP_LANDING_PROBE, probeZ);
+                feet + stepLandingProbe + bodyHalfTotal, probeZ);
+        Vector3f to = new Vector3f(probeX, from.y - stepLandingProbe, probeZ);
 
         sweepResults.clear();
         space.sweepTest((ConvexShape) getCollisionShape(),
@@ -1766,8 +1758,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (nearest.getHitNormalLocal(tmp3).y < GROUND_NORMAL_THRESHOLD) return Float.NaN;
 
         // 抬高量 = 起点高度 − 落差。**不能**写成 (1 − 比例) × 长度，那会把余量当成免费行程
-        float rise = STEP_LANDING_PROBE - Math.max(bestFraction, 0f) * STEP_LANDING_PROBE;
-        if (rise <= STEP_RISE_MIN || rise > STEP_HEIGHT_BASE + STEP_RISE_TOLERANCE) return Float.NaN;
+        float rise = stepLandingProbe - Math.max(bestFraction, 0f) * stepLandingProbe;
+        if (rise <= STEP_RISE_MIN || rise > controlAttr.stepHeight() + STEP_RISE_TOLERANCE) return Float.NaN;
         return feet + rise;
     }
 

@@ -2,6 +2,9 @@ package io.github.sweetzonzi.arms_core.common.control.presentation;
 
 import cn.solarmoon.spark_core.molang.MolangContextRegistry;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
+import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -28,6 +31,25 @@ class MechaMolangContextTest {
     /** 内容包里 jump 动画左臂旋转分量的原文（{@code bmpt_main.animation.json}，vertical_speed → 本上下文） */
     private static final String JUMP_LIMB_EXPRESSION =
             "-30+(q.vertical_speed/math.abs(q.vertical_speed)*(1-math.exp(-0.1*math.abs(q.vertical_speed)))*30)";
+
+    @Test
+    void modeAndGaitQueriesReadCommittedStateAndAvailableModesSeparately() {
+        var context = new MechaMolangContext();
+        assertEquals(0, eval(context, "q.is_locomotion_mode('walk')"));
+        var vars = new StateVariableContainer();
+        context.attachVariables(vars);
+        vars.set(MechaStateVariableKeys.LOCOMOTION_MODES, 3);
+        assertEquals(1, eval(context, "q.has_locomotion_mode('drive')"));
+        assertEquals(0, eval(context, "q.is_locomotion_mode('drive')"));
+        vars.set(MechaStateVariableKeys.LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        vars.set(MechaStateVariableKeys.GAIT, Gait.SPRINT);
+        assertEquals(1, eval(context, "q.is_locomotion_mode('drive') && q.is_gait('sprint')"));
+        assertEquals(1, eval(context, "q.is_posture('stand') && q.is_vertical('ground')"));
+        assertEquals(0, eval(context, "q.is_gait('run')"));
+        assertEquals(0, eval(context, "q.has_locomotion_mode('unknown')"));
+        vars.set(MechaStateVariableKeys.LOCOMOTION_MODES, 0);
+        assertEquals(0, eval(context, "q.has_locomotion_mode('drive')"));
+    }
 
     /** 本上下文提供的全部无参查询 */
     private static final List<String> ALL_QUERIES = List.of(

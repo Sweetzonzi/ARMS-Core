@@ -17,7 +17,7 @@ public final class MechaWalkingAttr {
     // 素体级参数
     // ==========================================
 
-    /** 控制器质量 (kg)——等于机体总质量，仅用于手动积分 a=F/m */
+    /** 默认人物的控制器刚体质量 (kg)。 */
     public static final float MASS = 70.0f;
 
     /** 素体本体肌肉功率 (W)，{@code P_base} */
@@ -87,8 +87,7 @@ public final class MechaWalkingAttr {
       * 素体裸足越障高度 (m)，{@code step_height_base}。
       * <p>
       * 0.6 的语义是「能上 0.5 m 半砖 / 地毯，上不了 1.0 m 完整方块」。控制器侧的
-      * {@code MechaCharacter.STEP_HEIGHT_BASE} 直接取本值，越障判决的落差上限就是它；腿部子系统
-      * 提供 {@code step_height_bonus} 时还得在那一侧加成。要上 1 格完整方块需靠跳跃。
+      * {@link MechaControlAttr#forCharacter(float)} 取本值作为人物的步高。
       */
     public static final float STEP_HEIGHT_BASE = 0.6f;
 

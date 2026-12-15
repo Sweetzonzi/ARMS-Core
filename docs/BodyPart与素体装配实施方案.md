@@ -187,7 +187,7 @@
 - 每个成员必须能经结构连接到达核心。允许闭环，也允许同两件部件之间有多条边，只要使用不同端点。拒绝部件间自连、不可达成员、未知型号或变体、引用内部端点、重复占点以及不兼容的连接。模型摆放后的闭合检查见 §4.2。
 - 成员名仅作模板地址，实例化分配新的 UUID。素体可引用同一个部件定义多次，各次产生不同实例。
 
-换腿接入后，腿部零件负责提供站立、蹲伏等姿态的有效支撑高度，即脚底至髋挂点的竖直距离。固定项只记录髋挂点至核心质心的竖直高差，与默认腿长独立。运行时将两项相加，再减去当前控制器中心离脚底的高度。实现接入点见 `common/part/ArmsBodyPhysics.java#bodyTarget` 的 TODO。
+换腿接入后，腿部零件负责提供站立、蹲伏等姿态的有效支撑高度，即脚底至髋挂点的竖直距离。固定项只记录髋挂点至核心质心的竖直高差，与默认腿长独立。运行时将两项相加，再减去当前控制器中心离脚底的高度。实现接入点见 `common/control/MechaRootConstraint.java#bodyTarget` 的 TODO。
 
 ### 3.2 加载与失败隔离
 
@@ -207,6 +207,28 @@
 断开边后计算连通分量，包含 `corePart` 的分量保留 ArmsCore 和宿主绑定。其他分量失去原装配归属；首版在调试场景验证剥离与释放，普通残件的入世、保留与回收策略另定。不能把含 BodyPart 的残件直接交给仅接收 RegularPart 的 VehicleCore。连通性算法参考 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/VehicleCore.java#partNetSpiltCheck`；ARMS 按核心归属保留身份。首版按 Part 计算分量，内部 SubPart 关节随 Part 管理；允许内部结构单独分裂时，须另行确定 Part 如何拆分及其保存规则。
 
 例如腿直接接在躯干上，同时经普通支架与躯干相连。断髋关节会停掉该关节的驱动，但只要支架这条路径完整，腿就留在原装配体中。切断最后一条路径时才剥离。
+
+#### 4.1.1 战斗损伤、脱落与维修（设计约定，待接入）
+
+**可换装的 BodyPart 可以在战斗中始终保持连接。** 作者按连接点选择破坏特性，服务端按实际损伤和装配图结算。首版沿用 MM 的连接器字段，不增设 BodyPart 断开策略枚举。
+
+| 事件 | 服务端处理 |
+|---|---|
+| SubPart 或子系统失效 | 按受损机构撤销主动输出，重算整机可用能力。关节可保留限位和被动阻尼。轮子失效不连带判定大腿失效。 |
+| BodyPart 全部 SubPart 摧毁 | 默认保留部件身份、刚体、外观与尚存连接，允许整备维修。仅凭倒计时到期不清除身体部件。 |
+| 外部连接实际解扣 | 停止该边的驱动，按 §4.1 检查与核心的连通性。仅失去最后一条路径的分量脱落。战斗造成的空缺持续保留。 |
+| 新建、整备、读档 | 新建按 Frame 分配默认件。整备时可显式补装或换回默认件。读档按 §4.2 恢复实际成员、损伤和连接，空挂点不触发自动补件或耐久重置。 |
+
+**连接器配置。** 需要保护的跨 Part 连接，在 socket 和 plug 两端的定义中都设 `impact_multiplier: 0`，也可在各端点的 `overwrite` 中分别覆盖。受击 SubPart 只在本侧已连接、非内部、倍率为正的端点之间分配冲击，保护某端会影响其它端的分摊。`internal` 专用于 Part 内部配对，见 §2.3。
+
+单次有效冲击为 `(分配量 − impact_reduction) × impact_multiplier`。正值达到当前完整性就请求解扣。完整性损耗按 `impact_absorption` 计算，受击 SubPart 已摧毁时取 `impact_absorption_destroyed`。两种吸收率都为零只能阻止累积削弱，单次强冲击依然可能解扣。见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/SubPart.java#distributeDamageImpactToConnectors` 和 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#applyImpact`。
+
+**第一方内容建议**
+
+- 人形机娘保护身体关节，允许外挂脱落。常规型的轮足替换件包含大腿，保护髋部能保留整条腿。单轮失效时仅另一侧出力，两轮失效时若步行机构可用则允许步行。客户端可选简化残件表现，碰撞和能力由服务端决定。
+- 机械机甲可用正倍率和分状态吸收率表达逐步松脱，保留回收、维修和重新装配的空间。外骨骼若覆盖真实存在的基础肢体，外挂脱落时显露下层，基础肢体沿用自身损伤。
+
+**接入与验收。** `common/ArmsCore.java#disconnect` 当前保留约束，`common/part/BodyPart.java#permitsRepair` 当前拒绝普通维修。MM 的 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/VehicleCore.java#preTick` 会清理倒计时到期的摧毁件。接入身体生命周期时先验失能、维修和能力刷新，再验分裂与回收。分别从连接两端施加冲击，覆盖受保护关节、单次强冲击、损坏后累积削弱、平行连接与缺件读档。MM 的 `applyImpact` 在请求解扣后直接播放撕裂音效，联调时须核对拒绝解扣时的误播，断裂反馈以实际解扣为准。
 
 ### 4.2 新建与恢复
 
@@ -235,30 +257,38 @@
 
 ## 5. 被动关节物理闭环
 
-1. **玩家场景**：`/arms spawn arms_core:allbody_joint_test` 走现有玩家绑定流程。控制器负责行走，身体核心锁到无接触响应的运动学锚点上。`common/ArmsCore.java#prePhysicsTick` 每个子步先让控制器处理输入，再调用 `common/part/ArmsBodyPhysics.java#followControllerStep` 更新锚点，随后由 Bullet 求解。`common/part/ArmsBodyPhysics.java#bodyTarget` 将身体局部 -Z 对齐到控制器局部 +Z，并沿世界 Y 轴加上 `core_height_offset`；跟随过程按位置和最短偏航误差补上限速线速度与角速度。约束反力由锚点承受，自身碰撞过滤仅针对该控制器与其身体。
+1. **玩家场景**：`/arms spawn arms_core:allbody_joint_test` 走现有玩家绑定流程。控制器负责行走，身体核心锁到无接触响应的运动学锚点上。`common/ArmsCore.java#prePhysicsTick` 每个子步先处理控制器输入和部件动画混合，再由 `common/part/ArmsBodyPhysics.java#followControllerStep` 更新根约束，随后更新内部关节目标并交给 Bullet 求解。`common/control/MechaRootConstraint.java#bodyTarget` 将身体局部 -Z 对齐到控制器局部 +Z，并沿世界 Y 轴加上 `core_height_offset`。跟随过程按位置误差和三轴最短旋转误差补偿速度，线速度与角速度分别限幅。约束反力由锚点承受，自身碰撞过滤仅针对该控制器与其身体。
 2. **物理线程入世**：`common/MechaCoreRegistry.java#enterPhysicsSpace` 向 Spark 物理空间的 PRE 队列投递一个任务。任务对齐出生位姿、添加控制器、锚点与全部 SubPart，最后添加去重后的内部、外部及核心约束。入世成功后才执行宿主位姿回写，失败时回滚已经入世的对象并注销。宿主外部位移经 `common/HostPositionIntake.java#runWarpTask` 投递到同一物理队列，整套身体和控制器随之平移。
 3. **碰撞规则**：地形碰撞由角色控制器承担，身体所有 SubPart 使用 `"block_collision": "false"` 排除地形碰撞组；内置定义位于 `src/main/resources/spark_modules/arms_core.builtin/arms_core/parts/`。字段与枚举见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/attr/SubPartAttr.java#BlockCollisionType`，碰撞组配置见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/SubPart.java#SubPart`。同装配体自碰撞由 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/SubPart.java#onPreCollision` 过滤，同机体控制器与身体之间的碰撞由 `common/part/ArmsBodyPhysics.java#enter` 排除。身体保留动态质量、重力和关节响应。
 4. **退出与失败**：退出先阻止新的步进／入世任务，再解除关节并移除刚体，清理 owner、装配归属和注册表。释放幂等，涵盖构造失败、命令注销和维度卸载。若测试入口使用 `ArmsCore`，必须明确控制器是否入世，并由同一生命周期负责对称移除。现有注销入口见 `common/MechaCoreRegistry.java#removeServer`。
+
+**根动画的采样边界**。整身位移与旋转应放在核心根 SubPart 的 `start_bone` 上方。例如常规型把整身动作放在 `AllBody`，腹部从 `ARMS_Abdomen` 开始。`common/part/RootBonePose.java#sample` 读取 Spark 物理子步的混合姿态，绕各父骨枢轴按 BB 局部 ZYX 顺序变换质心，再用绑定时的质心坐标系表达结果。`start_bone` 本身到各挂点的动画由 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointTargetSampler.java#locatorBoneChain` 确定采样范围。无父骨或无活动动画时，根偏移为零。
+
+`common/control/MechaRootConstraint.java#followControllerStep` 每步对控制器基准叠加一次根偏移，控制器的世界位置和朝向由移动逻辑决定。`LOCKED` 跟随全部平移与旋转。`HORIZONTAL_FREE` 只跟随高度和三轴旋转，锚点保持直立，关节角限位传递倾角，水平滑行不受身体前倾影响。`common/gametest/RegularFrameGameTest.java#regularDriveRootPose` 校验 `drive_walk` 与 `drive_run` 的首帧枢轴位置、根旋转、腰颈合成后的头部俯仰目标和停播复位。
 
 首个验收场景选可观察的单旋转轴：肢体因重力从偏转初态运动，受限位约束，挂点不持续漂离，外力扰动后连接仍在。随后分别加多 SubPart 手臂和 RegularPart 支架，验证内部关节与部件间关节能同时存在，以及绕行路径是否正确参与分裂判定。
 
 ### 5.1 人形被动关节预设
 
-内置内容包在 `src/main/resources/spark_modules/arms_core.builtin/arms_core/connectors/` 提供 `arms_core:ragdoll_neck` 和 `arms_core:ragdoll_{left,right}_{shoulder,elbow,hip,knee}`。近端使用对应的高级端，远端使用 `arms_core:allbody_body_plug`。两端的挂点在身体伸直、上臂垂下的零位上共点同向，高级端 `yn` 与简单端 `yp` 的装配法线相对。`arms_core:allbody_joint_test` 使用 §2.3 的单轴夹具。
+`arms_core:regular` 和 `arms_core:regular_wheel` 共用十个被动关节。`src/main/resources/spark_modules/arms_core.builtin/arms_core/connectors/` 中的 `ragdoll_waist`、`ragdoll_neck` 和 `ragdoll_{left,right}_{shoulder,elbow,hip,knee}` 由近端持有。远端使用 `regular_plug`。腰颈的装配法线为近端 `yp`、远端 `yn`，四肢为近端 `yn`、远端 `yp`。普通膝和轮足膝可用各自的枢轴，同侧共用一份预设。`regular_wheel` 轮轴沿 X 自由旋转。`arms_core:allbody_joint_test` 使用 §2.3 的单轴夹具。
 
-模型换算后的身体方向为右 `+X`、上 `+Y`、前 `−Z`。两端 Locator 的 X、Y、Z 轴分别对齐身体 `+Y`、`+Z`、`+X`。若挂点所属骨骼的静止轴与身体轴重合，Blockbench Locator 可用 `rotation: [-90, 0, 90]`。骨骼本身有旋转时，按最终挂点朝向换算。轴的来源见 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/pack/modules/ModelModule.kt#read` 和 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/attr/SubPartAttr.java#addLocator`。
+**关节顺序与 Blockbench 一致。** 按 BB 局部轴 `ZYX` 合成 `Rz · Ry · Rx`，Bullet `New6Dof` 使用等价的固定轴 `XYZ`。动画驱动和被动弹簧共用关节帧，同一内容命名空间的 `subsystems/joint_driver/regular_*_driver.json` 显式指定 `rotation_order: "XYZ"`。挂点使用关节局部轴，身体直立时右为 `+X`、上为 `+Y`、前为 `−Z`。两端在绑定姿态共点同向，挂点无需为解剖动作重排轴。Bedrock 文件的骨骼角和定位器角经 Spark-Core 换算为模型角，符号为 `(-x, -y, z)`。见 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/pack/modules/ModelModule.kt#read` 和 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/attr/SubPartAttr.java#addLocator`。
 
-| JSON 转轴 | 解剖动作与正号 |
-|---|---|
-| `xr` | 远端绕自身长轴扭转。颈部正向左转，右侧肢体正向内旋，左侧肢体负向内旋。肘部按掌心朝内的零位，右侧正向旋前，左侧负向旋前。 |
-| `yr` | 颈部正向左侧屈，右肩与右髋正向外展，左肩与左髋负向外展。肘和膝锁住该轴。 |
-| `zr` | 肩、肘、髋正向前屈，颈和膝负向屈曲。 |
+| 连接点字段 | 常规型局部动作 | Bullet 平衡角读数 |
+|---|---|---|
+| `xr` | 肩、肘、髋向前屈为正，低头、屈膝为负 | 同号 |
+| `yr` | 左右转头、肢体扭转。膝只允许小幅扭转 | 反号 |
+| `zr` | 侧摆。左髋外展为负，右髋外展为正。膝锁定，肘允许 ±12° | 同号 |
 
-Machine-Max 用 `RotationOrder.XYZ` 建关节，并在写入原生 `yr` 限位与平衡角时反号。长轴放在 `xr`，让肘和膝弯曲后仍可沿远端长轴扭转。三自由度关节使用独立的角度区间，肩部外展上限取 80°，给 `yr` 的 ±90° 奇异位形留余量。膝部在整个屈伸范围内保留小幅扭转，实际人体的轴向活动度随屈膝角变化。见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#attachJoint`、`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#adjustJoint` 和 [膝关节轴向旋转测量](https://pubmed.ncbi.nlm.nih.gov/6869656/)。
+MM 的关节帧绕 Y 旋转半圈，写入 Bullet 时自动对 `yr` 平衡角取负并对限位区间取负、交换端点。配置直接填写挂点局部角。中间轴 Y 的限位避开 ±90°。见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#attachJoint`、同文件的 `adjustJoint` 和 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointTargetSampler.java#sample`。
+
+`models/part/regular.json` 左右上臂的绑定角分别为绕 Z 旋转 −18° 和 +18°，肩挂点抵消了这个角。给定期望上臂姿态 `R` 和绑定姿态 `B`，肩的平衡姿态为 `R · B⁻¹`，按 BB 顺序分解。左肩 `(X,Y,Z)` 取 `(22.7444°, −28.0649°, −2.3454°)`，右肩镜像 Y、Z。其他绑定姿态的模型需按各自的 `B` 换算。`animations/part/regular/walk.animation.json` 的 `run` 有 35.75° 髋后摆，`walk` 有约 10° 肘侧摆，因此髋 `xr` 下限取 −40°，肘 `zr` 留出侧摆余量。
 
 活动区间参考成人关节测量，并为模型选取独立轴限位。平衡姿态取低头 10°、肩前屈 30° / 外展 20° / 内旋 20°、屈肘 65°、屈髋 30° / 外展 10°、屈膝 40°。这些角度取自 NASA STS‑57 表 1 所展示的姿态趋势，向较舒展、手臂靠近身体的形态取值。见 [CDC 成人关节活动范围](https://archive.cdc.gov/www_cdc_gov/ncbddd/jointrom/index_1715172647.html)、[颈部活动度测量](https://pmc.ncbi.nlm.nih.gov/articles/PMC6341704/)、[肩部主动活动度测量](https://pmc.ncbi.nlm.nih.gov/articles/PMC9937824/) 和 [NASA/TM-2003-104805 表 1](https://ntrs.nasa.gov/api/citations/20040200967/downloads/20040200967.pdf)。
 
-`lower_limit`、`upper_limit` 和 `equilibrium` 用度，`stiffness` 用 N·m/度，`damping` 用 N·m·s/度。未声明的自由度锁定。直伸姿态与 `equilibrium` 的角差提供被动弹簧的初始力矩，大小约为刚度乘角差。弹簧增益按人形零件的估算惯量起步，最终姿态与回弹速度取决于零件惯量、重力和碰撞。Machine-Max 的 `JointDriverSubsystem` 接管连接点配置的伺服轴，并在停止驱动时恢复其原有马达状态；弹簧仍由连接点配置决定。参数写入见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#adjustJoint`。
+`lower_limit`、`upper_limit` 和 `equilibrium` 用度，`stiffness` 用 N·m/度，`damping` 用 N·m·s/度。未声明的自由度锁定。直伸姿态与 `equilibrium` 的角差提供被动弹簧的初始力矩，大小约为刚度乘角差。弹簧增益按人形零件的估算惯量起步，最终姿态与回弹速度取决于零件惯量、重力和碰撞。`JointDriverSubsystem` 在动画有效时控制配置的伺服轴，释放时恢复接管时保存的马达状态。弹簧由连接点配置，驱动期间也生效。参数写入见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#adjustJoint`。
+
+`common/gametest/RegularFrameGameTest.java#regularFramesAssemble` 检查两种腿型的 `run` 首帧左膝目标 −12.5°。轮足还检查 `drive_idle` 首帧左髋的 Bullet 三轴目标 `(23.788°, −9.552°, −13.704°)`。释放受测伺服、固定腹部、关掉身体重力，在 5.5 秒物理时间后核对十个关节的弹簧、阻尼和实际角度，允许 3° 偏差。双肩另用上臂相对胸部的刚体朝向验证绑定角补偿。此项验收只覆盖被动关节，根约束释放和落地接触另行验证。
 
 ## 6. 后续字段与动画接线
 
@@ -268,14 +298,14 @@ Machine-Max 用 `RotationOrder.XYZ` 建关节，并在写入原生 `yr` 限位�
 |---|---|---|
 | 控制器尺寸、体型锚点、基础移动／跳跃能力 | 素体的整机配置 | 明确控制器如何承载身体、质量如何分摊，避免把同一份质量算两次。 |
 | 默认动画集与整身状态映射 | 素体或其引用的共享动画配置 | 明确动画名、回退资源和表现层选择规则。单个关节用自己的 Locator 取动画目标，见 §6.2。 |
-| 马达限速、力矩、刚度与阻尼 | 可复用的驱动预设，由整机配置选用 | 先测固定角度和往复目标；驱动上限与视觉混合权重各自独立。 |
+| 马达限速、力矩、刚度与阻尼 | `joint_driver` 定义伺服限速和力矩，连接点定义被动弹簧和阻尼，见 §5.1 | 先测固定角度和往复目标；驱动上限与视觉混合权重各自独立。 |
 | 基础能量上限、宿主基础血量 | 可选整机基础属性 | 明确部件能力如何增量合成，以及宿主生命值和部件耐久的权威边界。 |
 
-整机配置的既有入口为 `common/control/attr/MechAttr.java#MechAttr` 存根，总体分工见 `docs/总体设计文档.md` §3.5。表中内容不进入首版 Codec。
+控制器尺寸、质量、步高与根偏移由 `common/control/attr/MechaControlAttr.java#MechaControlAttr` 描述，总体分工见 `docs/总体设计文档.md` §3.5。表中内容不进入首版 Codec。
 
 ### 6.2 关节动画驱动：复用 Machine-Max 子系统
 
-关节目标由关节所在 Part 的本地动画姿态提供，驱动生命周期交给 Machine-Max `JointDriverSubsystem`。每个关节驱动定义通过 Part 连接点中的 Locator 读取本地混合姿态，并按子系统定义的轴、力矩和速度限制驱动对应 Connector；没有对应驱动定义的连接点保持被动。ARMS 不再自行采样中央动画骨骼、换算关节坐标或直接写马达。
+关节目标由关节所在 Part 的本地动画姿态提供，驱动生命周期交给 Machine-Max `JointDriverSubsystem`。每个关节驱动定义通过 Part 连接点中的 Locator 读取本地混合姿态，并按子系统定义的轴、力矩和速度限制驱动对应 Connector；没有对应驱动定义的连接点保持被动。骨骼采样和关节换基见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointTargetSampler.java#animatedLocator` 与同文件的 `sample`，伺服写入见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointDriverSubsystem.java#onPostAnimationPhysicsTick`。
 
 AllBody 的髋、膝驱动定义位于 `src/main/resources/spark_modules/arms_core.builtin/arms_core/subsystems/joint_driver/`。驱动器与高级连接器都由关节父侧 SubPart 持有：躯干驱动髋关节，大腿驱动膝关节；对应子件提供简单连接器。关节 Locator 绑定到有共享动画轨道的骨骼，子件用独立的实体骨骼承载网格、碰撞与被动插头，具体连接见 §6.3。`ArmsCore` 先推进中央状态机，再推进每个 Part 的动画控制器，最后调用 `SubsystemController#postAnimationPhysicsTick`，使驱动在本物理子步读取已混合的父侧 Part 姿态。关闭、拆卸或切换子系统时由 Machine-Max 管理驱动马达状态恢复。
 

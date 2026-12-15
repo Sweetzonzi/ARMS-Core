@@ -1,0 +1,353 @@
+package io.github.sweetzonzi.arms_core.common.gametest;
+
+import cn.solarmoon.spark_core.animation.anim.AnimInstance;
+import cn.solarmoon.spark_core.api.SparkLevel;
+import cn.solarmoon.spark_core.util.PPhase;
+import com.jme3.bullet.RotationOrder;
+import com.jme3.bullet.joints.New6Dof;
+import com.jme3.bullet.joints.motors.MotorParam;
+import com.jme3.math.Transform;
+import com.jme3.math.Vector3f;
+import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.part.ArmsBodyAssembly;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrameModule;
+import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
+import jme3utilities.math.MyQuaternion;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.resources.ResourceLocation;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import org.joml.Quaternionf;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+
+/** 验证常规型的身体组装、共用动作集、站姿和被动关节回正。 */
+@GameTestHolder(ARMS.MOD_ID)
+@PrefixGameTestTemplate(false)
+public final class RegularFrameGameTest {
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 3000)
+    public static void regularFramesAssemble(GameTestHelper helper) {
+        var ordinary = checkFrame(helper, "regular", false);
+        var wheels = checkFrame(helper, "regular_wheel", true);
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(ordinary.isDone() && wheels.isDone(),
+                        "等待常规型关节回正和卸载，物理步 " + SparkLevel.getPhysicsLevel(helper.getLevel()).getTickCount()))
+                .thenExecute(() -> {
+                    checkKnee(helper, ordinary.join(), "普通腿");
+                    checkKnee(helper, wheels.join(), "轮足");
+                })
+                .thenSucceed();
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 300)
+    public static void regularDriveRootPose(GameTestHelper helper) {
+        var walk = sampleDrivePose(helper, "drive_walk", 32f, new Vector3f(1.616f, -1.797f, -0.754f),
+                new Vector3f(-32.146f, -8.776f, -4.551f), -4.60);
+        var run = sampleDrivePose(helper, "drive_run", 36f, new Vector3f(0, -2.408f, 1.95f),
+                new Vector3f(-33.442f, 0, 0), -9.205);
+        var done = CompletableFuture.allOf(walk, run);
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待轮足首帧采样和卸载"))
+                .thenExecute(done::join).thenSucceed();
+    }
+
+    private static CompletableFuture<Void> sampleDrivePose(GameTestHelper helper, String clip, float x,
+                                                          Vector3f move, Vector3f angles, double headPitch) {
+        var id = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular_wheel");
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(), id, new Transform());
+        var result = new CompletableFuture<Void>();
+        try {
+            enterFirstFrame(driverAt(core, "waist_socket"), clip);
+            var level = SparkLevel.getPhysicsLevel(helper.getLevel());
+            level.submitImmediateTask(PPhase.ALL, () -> {
+                try {
+                    core.enterPhysicsSpace(new Vector3f(x, 180f, 12f));
+                    core.getCorePart().onPrePhysicsTick();
+                    checkDriveTarget(core, clip, move, angles, headPitch);
+                    core.getCorePart().getAnimController().stopAllAnimation();
+                    // Stop 与检查排在同一物理队列。退出过渡结束后，下一步应回到绑定姿态。
+                    level.submitImmediateTask(PPhase.ALL, () -> {
+                        try {
+                            core.getCorePart().onPrePhysicsTick();
+                            var physics = Objects.requireNonNull(core.getBodyPhysics());
+                            physics.followControllerStep();
+                            var base = MechaRootConstraint.bodyTarget(core.getBody().getTransform(null),
+                                    core.getControlAttr().coreHeightOffset());
+                            var target = physics.rootConstraint().anchor().getTransform(null);
+                            if (core.getCorePart().getAnimController().isPlayingAnim()
+                                    || !(base.getTranslation().distance(target.getTranslation()) < 1e-5f)
+                                    || !(Math.abs(MyQuaternion.dot(base.getRotation(), target.getRotation())) > 0.999999)) {
+                                throw new AssertionError(clip + " 退出后根姿态未复位");
+                            }
+                            result.complete(null);
+                        } catch (RuntimeException | Error error) {
+                            result.completeExceptionally(error);
+                        }
+                        return null;
+                    });
+                } catch (RuntimeException | Error error) {
+                    result.completeExceptionally(error);
+                }
+                return null;
+            });
+        } catch (RuntimeException | Error error) {
+            result.completeExceptionally(error);
+        }
+        return result.handle((ignored, error) -> core.disposeBody())
+                .thenCompose(released -> released).thenApply(ignored -> result.join());
+    }
+
+    private static void checkDriveTarget(ArmsCore core, String clip, Vector3f move, Vector3f angles,
+                                         double headPitch) {
+        var physics = Objects.requireNonNull(core.getBodyPhysics());
+        physics.followControllerStep();
+        var base = MechaRootConstraint.bodyTarget(core.getBody().getTransform(null),
+                core.getControlAttr().coreHeightOffset());
+        var target = physics.rootConstraint().anchor().getTransform(null);
+        // BB 的 AllBody 枢轴在模型 Y=23。独立还原枢轴世界位置，检测绕质心旋转或重复缩放。
+        float unit = 0.7f / 16f;
+        var center = core.getCorePart().rootSubPart.getLocalMassCenterTransform().getTranslation();
+        var pivot = new Vector3f(0, 23 * unit, 0).subtractLocal(center);
+        var expected = MyQuaternion.rotate(base.getRotation(), move.mult(unit).addLocal(pivot), null)
+                .addLocal(base.getTranslation());
+        var actual = MyQuaternion.rotate(target.getRotation(), pivot, null).addLocal(target.getTranslation());
+        if (!(actual.distance(expected) < 1e-4f)) {
+            throw new AssertionError(clip + " 枢轴目标 " + actual + "，预期 " + expected);
+        }
+        var q = base.getRotation().inverse().mult(target.getRotation());
+        var body = new Quaternionf(q.getX(), q.getY(), q.getZ(), q.getW());
+        angles.multLocal((float) Math.toRadians(1));
+        var rotation = new Quaternionf().rotationZYX(angles.z, angles.y, angles.x);
+        if (!(Math.abs(rotation.dot(body)) > 0.999999f)) {
+            throw new AssertionError(clip + " 根旋转 " + body + "，预期 " + rotation);
+        }
+        // 腰、颈取真实伺服目标。Bullet XYZ 的 Y 分量与 BB 局部角反号。
+        for (var socket : List.of("waist_socket", "neck_socket")) {
+            var driver = driverAt(core, socket);
+            driver.onPostAnimationPhysicsTick();
+            var joint = driver.connector.joint;
+            body.rotateZYX(joint.get(MotorParam.ServoTarget, 5), -joint.get(MotorParam.ServoTarget, 4),
+                    joint.get(MotorParam.ServoTarget, 3));
+        }
+        var forward = body.transform(new org.joml.Vector3f(0, 0, -1));
+        double pitch = Math.toDegrees(Math.asin(forward.y));
+        if (!(Math.abs(pitch - headPitch) < 0.05)) {
+            throw new AssertionError(clip + " 头部俯仰目标 " + pitch + "°，预期 " + headPitch + "°");
+        }
+    }
+
+    private static CompletableFuture<Double> checkFrame(GameTestHelper helper, String name, boolean wheeled) {
+        var id = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, name);
+        var frame = ArmsFrameModule.INSTANCE.get(false, id);
+        helper.assertTrue(frame != null, id + " 未发布");
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(), id, new Transform());
+        try {
+            var parts = core.getPartMap().values();
+            var bodies = parts.stream().flatMap(part -> part.subParts.values().stream()).toList();
+            helper.assertTrue(parts.size() == 5 && core.getBodyLinks().size() == 4
+                            && bodies.size() == (wheeled ? 13 : 11)
+                            && core.getCorePart().rootSubPart.name.equals("abdomen"),
+                    id + " 应以腹部为锚点，双臂和双腿经肩、髋接入躯干");
+            helper.assertTrue(core.getSubsystemController().getAllSubsystems().stream()
+                            .filter(JointDriverSubsystem.class::isInstance).count() == 10,
+                    id + " 应有腰、颈、双肩、双肘、双髋和双膝驱动");
+            long joints = bodies.stream().flatMap(body -> body.connectors.values().stream())
+                    .map(connector -> connector.joint).filter(Objects::nonNull).distinct().count();
+            helper.assertTrue(joints == bodies.size() - 1, id + " 身体关节数量与刚体数量不符");
+            int expected = LocomotionMode.WALK.bit() | (wheeled ? LocomotionMode.DRIVE.bit() : 0);
+            helper.assertTrue(core.getAvailableLocomotionModes() == expected, id + " 行动能力与腿部不符");
+            var bones = bodies.stream().flatMap(body -> body.getBones().keySet().stream()).toList();
+            helper.assertTrue(bones.stream().distinct().count() == bones.size(), id + " 存在多个刚体共用的可见骨骼");
+            for (var side : List.of("Left", "Right")) {
+                helper.assertTrue(bones.contains(side + "LowerLeg") != wheeled
+                                && bones.contains(side + "LowerLegArmor") == wheeled
+                                && bones.contains(side + "LegArmor") == wheeled,
+                        id + " 大腿侧甲或小腿分支显隐有误");
+            }
+            for (var part : parts) {
+                var set = part.getAnimController().getOriginAnimations();
+                for (var clip : List.of("idle", "walk", "run", "drive_idle", "drive_walk", "drive_run")) {
+                    helper.assertTrue(set != null && set.getAnimation(clip) != null, id + " 缺少动作 " + clip);
+                }
+            }
+            double bottom = bodies.stream().mapToDouble(body -> body.body.boundingBox(null).getMin(null).y)
+                    .min().orElseThrow();
+            double gap = bottom + MechaBodyPreset.HALF_TOTAL + frame.coreHeightOffset();
+            helper.assertTrue(Math.abs(gap) < 0.01, id + " 站立时脚底高度偏差 " + gap + " m");
+            var result = sampleKneeAndRelease(helper, core, wheeled);
+            return result.handle((angle, failure) -> core.disposeBody())
+                    .thenCompose(released -> released).thenApply(ignored -> result.join());
+        } catch (RuntimeException | Error error) {
+            core.disposeBody();
+            throw error;
+        }
+    }
+
+    /** run 首帧左髋与左膝反向旋转，仅屈膝曲线应进入大腿所持有的关节。 */
+    private static CompletableFuture<Double> sampleKneeAndRelease(GameTestHelper helper, ArmsCore core, boolean wheeled) {
+        var knee = driverAt(core, wheeled ? "left_wheel_knee_socket" : "left_knee_socket");
+        var hip = driverAt(core, "left_hip_socket");
+        enterFirstFrame(knee, "run");
+        if (wheeled) enterFirstFrame(hip, "drive_idle");
+        var result = new CompletableFuture<Double>();
+        // 与 enter 同一队列，确保先处理启动事件，再采样首帧和马达目标。
+        var physics = SparkLevel.getPhysicsLevel(helper.getLevel());
+        physics.submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                core.enterPhysicsSpace(new Vector3f(wheeled ? 20f : 24f, 180f, 12f));
+                double angle = driveAndRelease(knee, 1)[0];
+                if (wheeled) {
+                    // drive_idle 的左髋三轴同时有角度，按 BB 局部 ZYX 驱动，Bullet 读数的 Y 反号。
+                    double[] target = driveAndRelease(hip, 3);
+                    if (!(Math.abs(target[0] - 23.788) < 0.001 && Math.abs(target[1] + 9.552) < 0.001
+                            && Math.abs(target[2] + 13.704) < 0.001)) {
+                        throw new AssertionError("轮足左髋三轴目标异常 " + java.util.Arrays.toString(target));
+                    }
+                }
+
+                // 单独测量弹簧回正。核心固定，肢体不受重力，也不推进新的动画。
+                core.getPartMap().values().forEach(part -> part.subParts.values().forEach(
+                        sub -> sub.body.setGravity(Vector3f.ZERO)));
+                physics.submitDelayedTask(PPhase.POST, Math.round(5.5f * physics.getTps()), () -> {
+                    try {
+                        checkPassivePose(core, wheeled);
+                        result.complete(angle);
+                    } catch (RuntimeException | Error error) {
+                        result.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            } catch (RuntimeException | Error error) {
+                result.completeExceptionally(error);
+            }
+            return null;
+        });
+        return result;
+    }
+
+    private static JointDriverSubsystem driverAt(ArmsCore core, String socket) {
+        return core.getSubsystemController().getAllSubsystems().stream()
+                .filter(JointDriverSubsystem.class::isInstance).map(JointDriverSubsystem.class::cast)
+                .filter(d -> d.connector.name.equals(socket)).findFirst().orElseThrow();
+    }
+
+    private static void enterFirstFrame(JointDriverSubsystem driver, String name) {
+        var part = driver.connector.subPart.part;
+        var clip = new AnimInstance(part, part.getAnimController().getOriginAnimations().getAnimation(name));
+        clip.setInTransitionTime(0f);
+        clip.setOutTransitionTime(0f);
+        clip.setSpeed(0f);
+        clip.enter();
+    }
+
+    private static double[] driveAndRelease(JointDriverSubsystem driver, int axes) {
+        var joint = driver.connector.joint;
+        driver.connector.subPart.part.onPrePhysicsTick();
+        driver.onPostAnimationPhysicsTick();
+        double[] target = new double[axes];
+        for (int i = 0; i < axes; i++) {
+            if (!joint.isServoEnabled(3 + i)) throw new AssertionError(driver.name + " 未接管旋转轴 " + i);
+            target[i] = Math.toDegrees(joint.get(MotorParam.ServoTarget, 3 + i));
+        }
+        driver.setActive(false);
+        driver.onPostAnimationPhysicsTick();
+        for (int i = 0; i < axes; i++) {
+            if (joint.isMotorEnabled(3 + i) || joint.isServoEnabled(3 + i)) {
+                throw new AssertionError(driver.name + " 未释放旋转轴 " + i);
+            }
+        }
+        return target;
+    }
+
+    private static void checkPassivePose(ArmsCore core, boolean wheeled) {
+        var joints = new HashMap<String, New6Dof>();
+        core.getPartMap().values().forEach(part -> part.subParts.values().forEach(sub ->
+                sub.connectors.forEach((name, socket) -> {
+                    if (name.endsWith("_socket")) joints.put(name, socket.joint);
+                })));
+        checkPose(joints, "waist_socket", 0, 0, 0);
+        checkPose(joints, "neck_socket", -10, 0, 0);
+        for (var side : List.of("left", "right")) {
+            int sign = side.equals("left") ? 1 : -1;
+            // 读数为 Bullet 的 XYZ 分量，关节局部 Y 与内容包中的 Y 反号。
+            checkPose(joints, side + "_shoulder_socket", 22.7444, sign * 28.0649, -sign * 2.3454);
+            // 上臂实际朝向应包含绑定姿态。用两端刚体独立验证关节帧补偿和欧拉顺序。
+            var shoulder = joints.get(side + "_shoulder_socket");
+            var arm = shoulder.getBodyA().getPhysicsRotation(null).inverse()
+                    .mult(shoulder.getBodyB().getPhysicsRotation(null));
+            float spread = (float) Math.toRadians(-sign * 20);
+            var expected = new Quaternionf().rotationZYX(spread, spread, (float) Math.toRadians(30));
+            var actual = new Quaternionf(arm.getX(), arm.getY(), arm.getZ(), arm.getW());
+            if (!(Math.abs(expected.dot(actual)) > Math.cos(Math.toRadians(3) / 2))) {
+                throw new AssertionError(side + " 上臂相对胸部姿态偏差超过 3°，实际 " + actual);
+            }
+            checkPose(joints, side + "_elbow_socket", 65, 0, 0);
+            checkPose(joints, side + "_hip_socket", 30, 0, -sign * 10);
+            checkPose(joints, side + (wheeled ? "_wheel_knee_socket" : "_knee_socket"), -40, 0);
+            if (wheeled) {
+                var axle = joints.get(side + "_wheel_socket");
+                if (axle.isSpringEnabled(3) || axle.get(MotorParam.LowerLimit, 3) <= axle.get(MotorParam.UpperLimit, 3)) {
+                    throw new AssertionError(side + " 轮轴应自由旋转");
+                }
+            }
+        }
+    }
+
+    private static void checkPose(Map<String, New6Dof> joints, String socket, double... expected) {
+        var joint = Objects.requireNonNull(joints.get(socket), socket);
+        if (joint.getRotationOrder() != RotationOrder.XYZ || !joint.checkRotationOrder()) {
+            throw new AssertionError(socket + " 应按 Bullet XYZ 分解");
+        }
+        if (expected.length == 2 && (joint.get(MotorParam.LowerLimit, 5) != 0
+                || joint.get(MotorParam.UpperLimit, 5) != 0 || joint.isSpringEnabled(5))) {
+            throw new AssertionError(socket + " 膝关节 Z 轴应锁定");
+        }
+        var angles = joint.getAngles(null);
+        for (int i = 0; i < expected.length; i++) {
+            int axis = 3 + i;
+            double equilibrium = Math.toDegrees(joint.get(MotorParam.Equilibrium, axis));
+            double actual = Math.toDegrees(angles.get(i));
+            if (!joint.isSpringEnabled(axis) || !(joint.get(MotorParam.Stiffness, axis) > 0)
+                    || !(joint.get(MotorParam.Damping, axis) > 0) || joint.isMotorEnabled(axis)
+                    || !(Math.abs(equilibrium - expected[i]) < 0.001) || !(Math.abs(actual - expected[i]) < 3)) {
+                throw new AssertionError(socket + " 轴 " + i + " 应回到 " + expected[i]
+                        + "°，平衡角 " + equilibrium + "°，实测 " + actual + "°");
+            }
+        }
+    }
+
+    private static void checkKnee(GameTestHelper helper, double degrees, String leg) {
+        // 首帧左膝局部角为 -12.5°，髋部旋转和模型倍率均不应改变膝部目标角。
+        helper.assertTrue(Math.abs(degrees + 12.5) < 0.001, leg + " 左膝首帧驱动目标异常 " + degrees + "°");
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
+    public static void mixedLegsShareHipSockets(GameTestHelper helper) {
+        var plain = ArmsFrameModule.INSTANCE.get(false, ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular"));
+        var wheels = ArmsFrameModule.INSTANCE.get(false, ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular_wheel"));
+        for (String side : List.of("left_leg", "right_leg")) {
+            var parts = new HashMap<>(plain.parts());
+            parts.put(side, wheels.parts().get(side));
+            var mixed = new ArmsFrame(plain.core(), parts, plain.connections(), wheels.coreHeightOffset());
+            var body = ArmsBodyAssembly.create(helper.getLevel(), mixed, new Transform());
+            try {
+                long wheelCount = body.parts().stream().filter(part -> part.subParts.containsKey("wheel")).count();
+                helper.assertTrue(wheelCount == 1 && body.links().size() == 4, side + " 单侧轮足装配失败");
+            } finally {
+                body.parts().forEach(AbstractPart::discardUnattached);
+            }
+        }
+        helper.succeed();
+    }
+}

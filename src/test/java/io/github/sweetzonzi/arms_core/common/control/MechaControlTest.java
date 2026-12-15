@@ -6,9 +6,10 @@ import com.jme3.bullet.PhysicsSpace;
 import com.jme3.bullet.collision.PhysicsCollisionObject;
 import com.jme3.bullet.collision.shapes.CollisionShape;
 import com.jme3.math.Vector3f;
-import io.github.sweetzonzi.arms_core.common.control.attr.MechAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import lombok.Getter;
 import org.junit.jupiter.api.BeforeAll;
@@ -51,6 +52,7 @@ class MechaControlTest {
 
     private RecordingMechaCharacter kcc;
     private MechaControl control;
+    private DummyHolder holder;
 
     @BeforeAll
     static void createSharedPhysicsSpace() {
@@ -62,9 +64,60 @@ class MechaControlTest {
     @BeforeEach
     void setUp() {
         kcc = new RecordingMechaCharacter(MechaBodyPreset.newBodyShape(), physicsSpace);
-        DummyHolder holder = new DummyHolder();
+        holder = new DummyHolder();
         control = new MechaControl(holder, kcc);
         holder.mechaControl = control;
+    }
+
+    @Test
+    void cycleOnlyOncePerBatchAndPublishModeAndCapabilityOnlyChanges() {
+        control.frameLogic(DT);
+        var initial = control.snapshotLogicState();
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.frameLogic(DT);
+        assertSame(initial, control.snapshotLogicStateIfChanged(initial));
+        holder.available = 3;
+        control.frameLogic(DT);
+        var fitted = control.snapshotLogicStateIfChanged(initial);
+        assertEquals(3, fitted.availableModes());
+        assertEquals(LocomotionMode.WALK, fitted.locomotionMode());
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.frameLogic(DT);
+        var driving = control.snapshotLogicStateIfChanged(fitted);
+        assertEquals(LocomotionMode.DRIVE, driving.locomotionMode());
+        assertEquals(fitted.gait(), driving.gait());
+        control.frameLogic(DT);
+        assertSame(driving, control.snapshotLogicStateIfChanged(driving));
+        holder.available = 1;
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+    }
+
+    @Test
+    void lossOfAllDeclaredModesBlocksMovementEvenInBypass() {
+        holder.available = LocomotionMode.DRIVE.bit();
+        applyInput(1, 0);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        holder.available = 0;
+        control.postEvent(MechaEvent.DODGE);
+        control.frameLogic(DT);
+        assertEquals(Gait.IDLE, control.getCurrentGait());
+        assertFalse(control.canMove());
+        assertFalse(control.canJump());
+        assertEquals(0, control.snapshotLogicState().availableModes());
+        assertFalse(kcc.isInputHasMove());
+    }
+
+    @Test
+    void stunRejectsModeChangeWithoutResettingGait() {
+        holder.available = 3;
+        control.postEvent(MechaEvent.STUN);
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.frameLogic(DT);
+        assertEquals(Gait.STUN, control.getCurrentGait());
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
     }
 
     private void applyInput(float forward, float strafe) {
@@ -413,7 +466,7 @@ class MechaControlTest {
     // ═══════════════════════════════════════════════
 
     /**
-     * 四项全同时必须沿用旧快照（不新建）；任一项变了必须给新快照。
+     * 六项全同时必须沿用旧快照（不新建）；任一项变了必须给新快照。
      */
     @Test
     void logicStateSnapshotIsReusedWhileNothingChanges() {
@@ -421,7 +474,7 @@ class MechaControlTest {
         MechaControl.LogicStateSnapshot published = control.snapshotLogicState();
 
         assertSame(published, control.snapshotLogicStateIfChanged(published),
-                "四项都未变时不得新建快照");
+                "六项都未变时不得新建快照");
 
         StateVariableContainer vars = control.getLogicStateMachine().getVariables();
         vars.set(ENERGY, vars.get(ENERGY) - 1f);
@@ -478,6 +531,10 @@ class MechaControlTest {
     }
 
     private static final class DummyHolder implements MechaControlHolder {
+        private int available = LocomotionMode.WALK.bit();
+
+        @Override public int getAvailableLocomotionModes() { return available; }
+
         @Getter
         private MechaControl mechaControl;
 
@@ -487,8 +544,8 @@ class MechaControlTest {
         }
 
         @Override
-        public MechAttr getAttr() {
-            return new MechAttr();
+        public MechaControlAttr getControlAttr() {
+            return MechaControlAttr.DEFAULT;
         }
 
         @Override

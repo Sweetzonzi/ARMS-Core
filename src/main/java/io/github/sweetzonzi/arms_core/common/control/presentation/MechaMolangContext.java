@@ -8,6 +8,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -252,6 +253,39 @@ public class MechaMolangContext extends MechMolangContext {
     // ==========================================
     // 逻辑状态（变量容器）
     // ==========================================
+
+    /** 已提交的整机运动模式，装配能力和输入意图各自独立。 */
+    @QueryBinding("is_locomotion_mode")
+    public double queryIsLocomotionMode(String name) {
+        var vars = variables;
+        return vars != null && vars.get(MechaStateVariableKeys.LOCOMOTION_MODE).molangName().equals(name) ? 1 : 0;
+    }
+
+    /** 按整机能力位查询。失去所有能力时返回零，即使最后的模式仍在用于选片。 */
+    @QueryBinding("has_locomotion_mode")
+    public double queryHasLocomotionMode(String name) {
+        var vars = variables;
+        var mode = LocomotionMode.fromMolangName(name);
+        return vars != null && mode != null && mode.availableIn(vars.get(MechaStateVariableKeys.LOCOMOTION_MODES)) ? 1 : 0;
+    }
+
+    @QueryBinding("is_posture")
+    public double queryIsPosture(String name) {
+        var vars = variables;
+        return vars != null && vars.get(MechaStateVariableKeys.POSTURE).molangName().equals(name) ? 1 : 0;
+    }
+
+    @QueryBinding("is_gait")
+    public double queryIsGait(String name) {
+        var vars = variables;
+        return vars != null && vars.get(MechaStateVariableKeys.GAIT).molangName().equals(name) ? 1 : 0;
+    }
+
+    @QueryBinding("is_vertical")
+    public double queryIsVertical(String name) {
+        var vars = variables;
+        return vars != null && vars.get(MechaStateVariableKeys.VERTICAL).molangName().equals(name) ? 1 : 0;
+    }
 
     /** 水中姿态。 */
     @QueryBinding("is_in_water")

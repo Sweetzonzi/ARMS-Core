@@ -2,8 +2,9 @@ package io.github.sweetzonzi.arms_core.common.control;
 
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
 import com.jme3.bullet.collision.PhysicsCollisionObject;
-import io.github.sweetzonzi.arms_core.common.control.attr.MechAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
  * <ul>
  *   <li>没有控制器刚体、没有逻辑状态机，许可查询不再解引用空逻辑树；</li>
  *   <li>物理步在无身体时可以安全跑完（只跑下行写入与表现层推进）；</li>
- *   <li>四项与 one-hot 由下行通道写入，且写入发生在物理步帧首而不是发布当刻。</li>
+ *   <li>六项与 one-hot 由下行通道写入，且写入发生在物理步帧首而不是发布当刻。</li>
  * </ul>
  * 这些用例不构造 PhysicsSpace，也不触碰 jme3 native：客户端形态本来就不建刚体。
  *
@@ -53,7 +54,7 @@ class MechaControlClientTest {
         MechaControl control = new MechaControl(holder, null);
 
         control.applySyncedLogicState(new MechaControl.LogicStateSnapshot(
-                Posture.CROUCH, Gait.SPRINT, Vertical.FALL, 42f));
+                Posture.CROUCH, Gait.SPRINT, Vertical.FALL, 42f, LocomotionMode.DRIVE, 3));
 
         assertEquals(Posture.STAND, control.getCurrentPosture(),
                 "发布当刻不得生效：写入点是物理步帧首");
@@ -61,6 +62,8 @@ class MechaControlClientTest {
 
         control.onPhysicsStep(DT);
 
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        assertEquals(3, control.snapshotLogicState().availableModes());
         assertEquals(Posture.CROUCH, control.getCurrentPosture());
         assertEquals(Gait.SPRINT, control.getCurrentGait());
         assertEquals(Vertical.FALL, control.snapshotLogicState().vertical());
@@ -79,14 +82,14 @@ class MechaControlClientTest {
         assertNull(control.getSyncedLogicState(), "尚未投影过时为空");
 
         MechaControl.LogicStateSnapshot sprint =
-                new MechaControl.LogicStateSnapshot(Posture.STAND, Gait.SPRINT, Vertical.GROUND, 10f);
+                new MechaControl.LogicStateSnapshot(Posture.STAND, Gait.SPRINT, Vertical.GROUND, 10f, LocomotionMode.WALK, 1);
         control.applySyncedLogicState(sprint);
 
         assertEquals(sprint, control.getSyncedLogicState());
         assertEquals(Gait.SPRINT, control.getSyncedLogicState().gait());
 
         control.applySyncedLogicState(new MechaControl.LogicStateSnapshot(
-                Posture.STAND, Gait.SPRINT, Vertical.GROUND, 10f));
+                Posture.STAND, Gait.SPRINT, Vertical.GROUND, 10f, LocomotionMode.WALK, 1));
         assertSame(sprint, control.getSyncedLogicState(), "等值重复发布沿用旧引用，不产生新对象");
     }
 
@@ -134,8 +137,8 @@ class MechaControlClientTest {
         }
 
         @Override
-        public MechAttr getAttr() {
-            return null;
+        public MechaControlAttr getControlAttr() {
+            return MechaControlAttr.DEFAULT;
         }
 
         @Override

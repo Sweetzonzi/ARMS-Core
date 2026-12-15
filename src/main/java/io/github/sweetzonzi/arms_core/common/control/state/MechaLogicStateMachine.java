@@ -5,6 +5,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateGraphController;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.PostureLogicGraphs;
@@ -97,6 +98,7 @@ public class MechaLogicStateMachine extends StateGraphController {
     public void progress(float dt) {
         super.progress(dt);
         updateInputPermissions();
+        resolveLocomotion();
     }
 
     /**
@@ -113,10 +115,20 @@ public class MechaLogicStateMachine extends StateGraphController {
         boolean verticalAllowsMove = !hasVerticalMachine || variables.get(VERTICAL_CAN_MOVE);
         boolean verticalAllowsJump = !hasVerticalMachine || variables.get(VERTICAL_CAN_JUMP);
 
+        boolean mobile = variables.get(LOCOMOTION_MODES) != 0;
         variables.set(CAN_MOVE,
-                postureAllowsMove && variables.get(GAIT_CAN_MOVE) && verticalAllowsMove);
+                mobile && postureAllowsMove && variables.get(GAIT_CAN_MOVE) && verticalAllowsMove);
         variables.set(CAN_JUMP,
-                postureAllowsJump && variables.get(GAIT_CAN_JUMP) && verticalAllowsJump);
+                mobile && postureAllowsJump && variables.get(GAIT_CAN_JUMP) && verticalAllowsJump);
+    }
+
+    /** 姿态树完成裁决后消费一次切换请求。能力丢失即使在硬直中也生效。 */
+    private void resolveLocomotion() {
+        var vars = getVariables();
+        int available = vars.get(LOCOMOTION_MODES);
+        boolean cycle = vars.get(EVENT_TOGGLE_DRIVE) && vars.get(POSTURE) == Posture.STAND
+                && canMove() && vars.get(GAIT) != Gait.DODGE;
+        vars.set(LOCOMOTION_MODE, vars.get(LOCOMOTION_MODE).select(available, cycle));
     }
 
     /** 当前逻辑状态是否允许水平移动。 */

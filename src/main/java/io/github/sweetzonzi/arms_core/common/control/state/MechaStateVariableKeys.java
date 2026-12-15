@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.common.control.state;
 
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import kotlin.jvm.JvmClassMappingKt;
@@ -24,6 +25,7 @@ import net.minecraft.resources.ResourceLocation;
  * <h3>变量类别</h3>
  * <ul>
  *   <li><b>逻辑层产出（枚举）</b> — POSTURE / GAIT / VERTICAL，由状态机 onEntry 写入</li>
+ *   <li><b>运动模式</b> — 逻辑层从装配提供的 LOCOMOTION_MODES 中选择 LOCOMOTION_MODE</li>
  *   <li><b>表现层便利布尔</b> — IS_CREEPING / IS_FALLING 等，与枚举同时写入</li>
  *   <li><b>输入许可</b> — gait / vertical 分别产出许可，MechaControl 合并为 CAN_MOVE / CAN_JUMP</li>
  *   <li><b>浮点</b> — MOVE_SPEED_MODIFIER，KCC 直接读取</li>
@@ -53,9 +55,11 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Vertical> VERTICAL =
             key("arms_core:vertical", Vertical.GROUND);
 
-    /** 驾驶模式开关（独立 flag，非 posture 状态） */
-    public static final StateVariableKey<Boolean> ENABLE_DRIVE =
-            key("arms_core:enable_drive", false);
+    /** 当前运动模式和整机可用模式位。物理线程一次写入，表现图只读。 */
+    public static final StateVariableKey<LocomotionMode> LOCOMOTION_MODE =
+            key("arms_core:locomotion_mode", LocomotionMode.WALK);
+    public static final StateVariableKey<Integer> LOCOMOTION_MODES =
+            key("arms_core:locomotion_modes", LocomotionMode.WALK.bit());
 
     // ═══════════════════════════════════════════════
     // 浮点 — KCC 直接读取

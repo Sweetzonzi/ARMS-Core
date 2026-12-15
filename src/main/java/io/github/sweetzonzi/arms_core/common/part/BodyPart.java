@@ -51,6 +51,12 @@ public final class BodyPart extends AbstractPart<BodyPartType> {
     @Override public boolean permitsRepair() { return false; }
     @Override public float assemblyDamage(float amount, float remaining, boolean destroyed) { return amount; }
 
+    /** 身体循环片段由整机表现图和部件控制器选播。客户端只发布姿态，避免 MM 自动叠播所有循环片段。 */
+    @Override public void onTick() {
+        if (level.isClientSide()) animController.tick();
+        else super.onTick();
+    }
+
     /** 同步核心状态时保持部件身份和刚体实例，拒绝借快照更换定义。 */
     public void applySavedState(BodyPartData data) {
         if (!uuid.toString().equals(data.uuid) || !type.getRegistryKey().equals(data.registryKey)

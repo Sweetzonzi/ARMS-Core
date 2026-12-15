@@ -5,7 +5,9 @@ import cn.solarmoon.spark_core.state_machine.graph.StateCondition;
 import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateTransition;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
+import io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -19,7 +21,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  * 四台姿态表现层状态机的图（纯数据常量）。
  * <p>
  * 与逻辑层状态图（{@code common/control/state/preset/}）是两套独立的东西：逻辑层由输入与环境推进，
- * 产出 {@code POSTURE} / {@code GAIT} / {@code VERTICAL}；这里读那三项产出的 one-hot 布尔，
+ * 产出姿态、步态、垂直状态和运动模式，表现图读取共享变量，
  * 只决定播哪个动画。两者共用同一个变量容器，因此条件的读取不需要额外拷贝。
  *
  * <h3>共同骨架</h3>
@@ -58,7 +60,7 @@ public final class MechaPresentationGraphs {
     // 图常量
     // ═══════════════════════════════════════════════
 
-    /** STAND 机器：{@code inactive} + {@code idle} / {@code move} / {@code sprint}。 */
+    /** STAND 机器按运动模式和地面步态选片。 */
     public static final StateMachineGraph STAND = stand();
 
     /** AIR 机器：{@code inactive} + {@code fall} / {@code glide} / {@code fly}。 */
@@ -90,59 +92,41 @@ public final class MechaPresentationGraphs {
     // ═══════════════════════════════════════════════
 
     /**
-     * STAND 机器。三个活跃态各自播一个基础移动动画：{@code idle} 播 idle、{@code move} 播 walk、
-     * {@code sprint} 播 run。
-     * <p>
-     * 出边（同一源节点的多条按声明顺序求值，取第一条成立的）：
-     * <ul>
-     *   <li>{@code inactive → sprint}：{@code IS_SPRINTING_G}</li>
-     *   <li>{@code inactive → move}：{@code IS_CREEPING || IS_JOGGING}</li>
-     *   <li>{@code inactive → idle}：裸 {@code IS_STANDING}，<b>排在最后</b>。这是兜底边：
-     *       姿态刚变到 STAND 而 gait 恰好是某个没有映射的值（典型是空中落地那一刻的
-     *       {@code DRIFT}）时，靠它落到有动画的节点上。它与前两条不互斥，靠顺序保证只在
-     *       没有更具体的分支成立时才命中。</li>
-     *   <li>{@code idle} / {@code move} / {@code sprint → inactive}：{@code !IS_STANDING}</li>
-     *   <li>{@code idle → sprint}、{@code move → sprint}：{@code IS_SPRINTING_G}</li>
-     *   <li>{@code move} / {@code sprint → idle}：<b>不含 {@code IS_DRIFTING} 的裸
-     *       {@code IS_IDLE}</b>。{@code DRIFT} 期间这两条不成立，机器留在原节点继续播，
-     *       冲刺松手后的减速收尾因此由 gait 子机的滞回自动结束——回落阈值取
-     *       {@code common/control/state/preset/GaitSubGraphs.java#STOP_SPEED_THRESHOLD}
-     *       （0.05 m/s），进入阈值取同文件的
-     *       {@code common/control/state/preset/GaitSubGraphs.java#DRIFT_ENTRY_SPEED_THRESHOLD}
-     *       （0.15 m/s）。把 {@code IS_DRIFTING} 加回这两条会立刻破坏它：冲刺松手时会硬切回
-     *       站立动画。</li>
-     *   <li>{@code sprint → move}：{@code IS_CREEPING || IS_JOGGING}</li>
-     * </ul>
+     * 每个地面模式包含静止、移动、冲刺三个节点。模式和步态在同一步变化时直接进入目标节点。
+     * 滑行、闪避和硬直保持当前动作。进入站立姿态或切到另一模式时，未映射的步态使用静止节点。
      */
     private static StateMachineGraph stand() {
-        StateCondition sprinting = isTrue(IS_SPRINTING_G);
-        StateCondition moving = any(isTrue(IS_CREEPING), isTrue(IS_JOGGING));
-        StateCondition standing = isTrue(IS_STANDING);
-        StateCondition notStanding = isFalse(IS_STANDING);
-        StateCondition idle = isTrue(IS_IDLE);
-
-        StateNode idleNode = animated(Posture.STAND, "idle", List.of(
-                new StateTransition(null, "sprint", sprinting),
-                new StateTransition(null, "move", moving),
-                new StateTransition(null, INACTIVE, notStanding)));
-        StateNode moveNode = animated(Posture.STAND, "move", List.of(
-                new StateTransition(null, "sprint", sprinting),
-                new StateTransition(null, "idle", idle),
-                new StateTransition(null, INACTIVE, notStanding)));
-        StateNode sprintNode = animated(Posture.STAND, "sprint", List.of(
-                new StateTransition(null, "move", moving),
-                new StateTransition(null, "idle", idle),
-                new StateTransition(null, INACTIVE, notStanding)));
-
-        StateNode inactiveNode = new StateNode(
-                INACTIVE,
-                List.of(
-                        new StateTransition(null, "sprint", sprinting),
-                        new StateTransition(null, "move", moving),
-                        new StateTransition(null, "idle", standing)),
-                NO_ACTIONS, NO_ACTIONS, NO_SUBGRAPHS);
-
-        return new StateMachineGraph(inactiveNode, List.of(idleNode, moveNode, sprintNode));
+        var moving = any(isTrue(IS_CREEPING), isTrue(IS_JOGGING));
+        var sprinting = isTrue(IS_SPRINTING_G);
+        var nodes = new ArrayList<StateNode>();
+        var entry = new ArrayList<StateTransition>();
+        for (var mode : LocomotionMode.values()) {
+            String prefix = MechaAnimPreset.groundPrefix(mode);
+            StateCondition active = new SimpleVariableCondition(v -> v.get(IS_STANDING) && v.get(LOCOMOTION_MODE) == mode);
+            entry.add(new StateTransition(null, prefix + "sprint", all(active, sprinting)));
+            entry.add(new StateTransition(null, prefix + "move", all(active, moving)));
+            entry.add(new StateTransition(null, prefix + "idle", active));
+        }
+        for (var mode : LocomotionMode.values()) {
+            String prefix = MechaAnimPreset.groundPrefix(mode);
+            for (String action : List.of("idle", "move", "sprint")) {
+                String name = prefix + action;
+                var edges = new ArrayList<StateTransition>();
+                edges.add(new StateTransition(null, INACTIVE, isFalse(IS_STANDING)));
+                for (var transition : entry) {
+                    String target = transition.getTarget();
+                    if (target.equals(name)) continue;
+                    // 同一模式内等到逻辑步态真正回到 idle 才结束滑行动画。
+                    if (target.equals(prefix + "idle")) {
+                        edges.add(new StateTransition(null, target, all(transition.getCondition(), isTrue(IS_IDLE))));
+                    } else {
+                        edges.add(transition);
+                    }
+                }
+                nodes.add(animated(Posture.STAND, name, edges));
+            }
+        }
+        return new StateMachineGraph(new StateNode(INACTIVE, entry, NO_ACTIONS, NO_ACTIONS, NO_SUBGRAPHS), nodes);
     }
 
     /**

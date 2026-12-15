@@ -16,8 +16,6 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-import java.util.EnumSet;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -36,9 +34,8 @@ import java.util.UUID;
  * <p>
  * <b>为什么离散边沿要带序号。</b> 跳跃松开与 {@link MechaEvent} 的其余项都是单帧标记，
  * 服务端控制器在下一个物理步帧首就会整批取走。只发一帧则丢一个包就永久丢失。
- * 因此客户端把「一个事件」编码为自增序号 + 事件位集，并在接下来
- * {@link #RESEND_WINDOW} 个上行包里重复携带同一对；服务端只接受序号更大的包，
- * 因此重复包不会重复触发（幂等），而丢 1–2 个包也不会丢事件。
+ * 一批事件使用同一个序号和位集，最多发送 {@link #RESEND_WINDOW} 次。新边沿开始下一批，
+ * 服务端按序号去重。每批只含在发送间隔内采集的事件，避免按键切换被下一次松键再次触发。
  *
  * @author Sweetzonzi
  */
@@ -93,14 +90,35 @@ public final class ARMSClient {
 
     // ── 离散事件：序号 + 重发窗口 ──
 
-    /** 事件序号，每次「产生一个事件」自增一次，而不是每 tick 自增 */
-    private static int eventSeq;
+    private static final EventWindow events = new EventWindow();
 
-    /** 待重发的本批事件位集 */
-    private static int pendingEventBits;
+    /** 首次发包前合并边沿。首发后位集冻结，下一次按键独立编号。 */
+    static final class EventWindow {
+        private int sequence;
+        private int bits;
+        private int remaining;
 
-    /** 重发窗口剩余包数；为 0 表示窗口已关闭 */
-    private static int resendRemaining;
+        void queue(MechaEvent event) {
+            if (remaining != RESEND_WINDOW) {
+                bits = 0;
+                sequence++;
+                remaining = RESEND_WINDOW;
+            }
+            bits |= 1 << event.ordinal();
+        }
+
+        int sequence() { return sequence; }
+        int bits() { return bits; }
+
+        void sent() {
+            if (remaining > 0 && --remaining == 0) bits = 0;
+        }
+
+        void clear() {
+            remaining = 0;
+            bits = 0;
+        }
+    }
 
     private static long lastSendMs;
 
@@ -121,14 +139,18 @@ public final class ARMSClient {
             trackedLevel = level;
             targetCoreId = null;
             hasSentOnce = false;
-            pendingEventBits = 0;
-            resendRemaining = 0;
+            events.clear();
             sprintWindowTicks = 0;
             wasForwardDown = false;
             trySprint = false;
         }
 
+        UUID previous = targetCoreId;
         UUID coreId = resolveTargetCore(level, player);
+        if (coreId == null || previous != null && !previous.equals(coreId)) {
+            events.clear();
+            hasSentOnce = false;
+        }
         if (coreId == null) return;
 
         collectAndSend(player, coreId);
@@ -219,18 +241,11 @@ public final class ARMSClient {
             lastKeyFlags = keyFlags;
         }
 
-        // 重发窗口已结束：清空本批事件位，本批事件不会出现在后续任何包里
-        if (resendRemaining <= 0) {
-            pendingEventBits = 0;
-        }
-
-        // 跳跃松开边沿：与 DODGE 等一样进事件通道，由服务端按序号幂等地投递一次
-        // （必须在上面清空之后入队，否则本 tick 刚产生的事件会被窗口清空吞掉）
         if (jumpReleased) {
             queueEvent(MechaEvent.JUMP_RELEASE);
         }
 
-        int eventBits = pendingEventBits;
+        int eventBits = events.bits();
 
         boolean heartbeat = System.currentTimeMillis() - lastSendMs >= HEARTBEAT_MS;
         boolean forced = eventBits != 0;
@@ -238,13 +253,11 @@ public final class ARMSClient {
 
         PacketDistributor.sendToServer(new MechaInputPayload(
                 coreId, forward, strafe, viewYaw, viewPitch,
-                keyFlags, eventSeq, eventBits));
+                keyFlags, events.sequence(), eventBits));
 
         hasSentOnce = true;
         lastSendMs = System.currentTimeMillis();
-        if (resendRemaining > 0) {
-            resendRemaining--;
-        }
+        events.sent();
     }
 
     /**
@@ -297,29 +310,13 @@ public final class ARMSClient {
     // 事件产生入口
     // ==========================================
 
-    /**
-     * 记录一个待上行事件并开启重发窗口。
-     * <p>
-     * 供按键绑定、跳跃松开边沿与将来的游戏内输入路径调用。事件停在客户端不会自行消失：
-     * 窗口未清空前，每 tick 的发送条件都会因 {@code eventBits != 0} 而强制成包。
-     * <p>
-     * 同一 tick 内多次调用（例如同一帧里既松开跳跃又按下闪避）会各自自增序号并把位并进位集：
-     * 服务端只判断序号是否变大，因此这一批事件整批投递一次。
-     *
-     * @param event 事件类型
-     */
+    /** 在下一次上行包中携带本次输入边沿。 */
     public static void queueEvent(MechaEvent event) {
-        pendingEventBits |= 1 << event.ordinal();
-        eventSeq++;
-        resendRemaining = RESEND_WINDOW;
+        events.queue(event);
     }
 
-    /** 待上行事件位集的只读视图数量，用于调试显示。 */
+    /** 待上行事件位集的大小，用于调试显示。 */
     public static int pendingEventCount() {
-        Set<MechaEvent> set = EnumSet.noneOf(MechaEvent.class);
-        for (MechaEvent value : MechaEvent.values()) {
-            if ((pendingEventBits & (1 << value.ordinal())) != 0) set.add(value);
-        }
-        return set.size();
+        return Integer.bitCount(events.bits());
     }
 }

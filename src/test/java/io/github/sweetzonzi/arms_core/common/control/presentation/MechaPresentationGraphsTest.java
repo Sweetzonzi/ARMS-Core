@@ -9,6 +9,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -118,6 +120,35 @@ class MechaPresentationGraphsTest {
         machine.progress(DT);
 
         assertEquals("idle", nodeOf(machine));
+    }
+
+    @Test
+    void modeChangesReselectStandingClipsWithoutRequiringAGaitChange() {
+        var machine = start(MechaPresentationGraphs.STAND);
+        setPosture(Posture.STAND);
+        setGait(Gait.IDLE);
+        machine.progress(DT);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        machine.progress(DT);
+        assertEquals("drive_idle", nodeOf(machine));
+        setGait(Gait.JOG);
+        machine.progress(DT);
+        assertEquals("drive_walk", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
+        setGait(Gait.SPRINT);
+        machine.progress(DT);
+        assertEquals("drive_run", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
+        setGait(Gait.DRIFT);
+        machine.progress(DT);
+        assertEquals("drive_sprint", nodeOf(machine));
+        variables.set(LOCOMOTION_MODE, LocomotionMode.WALK);
+        setGait(Gait.JOG);
+        machine.progress(DT);
+        assertEquals("move", nodeOf(machine));
+        setPosture(Posture.AIR);
+        machine.progress(DT);
+        assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(machine));
+        machine.progress(DT);
+        assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(machine));
     }
 
     @Test
