@@ -1,7 +1,10 @@
 package io.github.sweetzonzi.arms_core.common.gametest;
 
 import cn.solarmoon.spark_core.animation.anim.AnimInstance;
+import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
 import cn.solarmoon.spark_core.api.SparkLevel;
+import cn.solarmoon.spark_core.gas.GameplayTagContainer;
+import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.util.PPhase;
 import com.jme3.bullet.RotationOrder;
 import com.jme3.bullet.joints.New6Dof;
@@ -13,7 +16,13 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaModelPreset;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimGroups;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
+import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyAssembly;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
@@ -39,6 +48,82 @@ import java.util.concurrent.CompletableFuture;
 @GameTestHolder(ARMS.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class RegularFrameGameTest {
+    /** 同一次起跳广播中，无本地动画的部件应使用标准集，常规型应保留含小腿甲的本地动作。 */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 300)
+    public static void humanoidAnimationFallback(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var bare = ArmsCore.fromFrame(level, UUID.randomUUID(), ArmsCore.DEFAULT_FRAME_ID, new Transform());
+        var regular = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular_wheel"), new Transform());
+        var standard = OAnimationSet.getOrEmpty(MechaModelPreset.HUMANOID_ANIMATIONS);
+        var local = regular.getCorePart().getAnimController().getOriginAnimations();
+        var done = new CompletableFuture<Void>();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        physics.submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                // 只挂两个部件，排除 AllBody 的中央动画集对回退判据的干扰。
+                var variables = new StateVariableContainer();
+                MechaStateActions.writePostureFlags(variables, Posture.AIR);
+                MechaStateActions.writeVerticalFlags(variables, Vertical.JUMP_BOOST);
+                var presenter = new MechaAnimPresenter(variables, new GameplayTagContainer());
+                presenter.attach(List.of(bare.getCorePart(), regular.getCorePart()));
+                presenter.progress(1f / physics.getTps());
+                // 动画入层是排队任务，等两个目标都完成入层再按对象身份检查来源。
+                physics.submitImmediateTask(PPhase.ALL, () -> {
+                    try {
+                        checkJumpSource(bare.getCorePart(), standard);
+                        checkJumpSource(regular.getCorePart(), local);
+                        checkAirLoop(bare.getCorePart(), standard);
+                        checkAirLoop(regular.getCorePart(), local);
+                        done.complete(null);
+                    } catch (RuntimeException | Error error) {
+                        done.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            } catch (RuntimeException | Error error) {
+                done.completeExceptionally(error);
+            }
+            return null;
+        });
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待起跳动画入层"))
+                .thenExecute(() -> {
+                    try {
+                        done.join();
+                    } finally {
+                        bare.disposeBody();
+                        regular.disposeBody();
+                    }
+                }).thenSucceed();
+    }
+
+    /** 按引擎实际采样检查循环接缝。首个关键帧晚于零时刻时，首尾关键帧值相等也可能跳变。 */
+    private static void checkAirLoop(AbstractPart<?> part, OAnimationSet set) {
+        for (var name : List.of("jump", "fly")) {
+            var clip = set.getValidAnimation(name);
+            var instance = new AnimInstance(part, clip);
+            instance.setTime(clip.getAnimationLength());
+            if (instance.getTypedTime() != 0f) throw new AssertionError(name + " 应循环播放");
+            for (var entry : clip.getBones().entrySet()) {
+                var track = entry.getValue();
+                var last = track.getAnimRotAt(clip.getAnimationLength(), instance);
+                var first = track.getAnimRotAt(instance.getTypedTime(), instance);
+                if (last.distance(first) > 1e-4f) {
+                    throw new AssertionError(name + " " + entry.getKey() + " 循环处旋转跳变 " + last + " → " + first);
+                }
+            }
+        }
+    }
+
+    /** 同名动作只应有一份实例，不能把标准动作叠加到部件动作上。 */
+    private static void checkJumpSource(AbstractPart<?> part, OAnimationSet expected) {
+        var layer = part.getAnimController().getLayers().get(MechaAnimGroups.LOCOMOTION);
+        if (layer == null || layer.snapshotAnimations().size() != 1
+                || layer.snapshotAnimations().iterator().next().getOrigin() != expected.getValidAnimation("jump")) {
+            throw new AssertionError(part.uuid + " 起跳动作来源不符");
+        }
+    }
+
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 3000)
     public static void regularFramesAssemble(GameTestHelper helper) {
         var ordinary = checkFrame(helper, "regular", false);
@@ -203,6 +288,19 @@ public final class RegularFrameGameTest {
                 var set = part.getAnimController().getOriginAnimations();
                 for (var clip : List.of("idle", "walk", "run", "drive_idle", "drive_walk", "drive_run")) {
                     helper.assertTrue(set != null && set.getAnimation(clip) != null, id + " 缺少动作 " + clip);
+                }
+            }
+            var standard = OAnimationSet.getOrEmpty(MechaModelPreset.HUMANOID_ANIMATIONS);
+            var local = core.getCorePart().getAnimController().getOriginAnimations();
+            for (var clip : List.of("idle", "walk", "run", "jump", "fly", "sneak", "sneaking",
+                    "elytra_fly", "swim", "swim_stand")) {
+                var base = standard.getValidAnimation(clip).getBones();
+                var adapted = local.getValidAnimation(clip).getBones();
+                for (var side : List.of("Left", "Right")) {
+                    var shin = side + "LowerLeg";
+                    helper.assertTrue(base.containsKey(shin) && adapted.containsKey(shin)
+                                    && adapted.containsKey(shin + "Armor") && adapted.containsKey(side + "Foot"),
+                            id + " 的 " + clip + " 缺少 " + side + " 腿部轨道");
                 }
             }
             double bottom = bodies.stream().mapToDouble(body -> body.body.boundingBox(null).getMin(null).y)

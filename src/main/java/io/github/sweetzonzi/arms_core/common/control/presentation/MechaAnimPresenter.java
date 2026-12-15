@@ -17,6 +17,7 @@ import cn.solarmoon.spark_core.molang.SparkMolangContext;
 import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaModelPreset;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import lombok.Getter;
 import net.minecraft.resources.ResourceLocation;
@@ -52,7 +53,7 @@ import java.util.Map;
  * {@link #attach(List)} 发布一个不可变目标列表。
  * {@link #progress(float)} 由物理线程调用，其余字段都只被物理线程访问。
  *
- * 中央姿态图广播到整机各 Part；每个目标先查自己的动画集，再回退到 AllBody 动画集。
+ * 中央姿态图广播到整机各 Part。每个目标依次查找部件、素体、标准人形动画集中的同名动作。
  * Part 的本地控制器仍由 Machine-Max 的 Part 生命周期推进。
  *
  * @author Sweetzonzi
@@ -80,6 +81,9 @@ public final class MechaAnimPresenter {
 
     /** 建立时观察到的资源对象：每个目标绑定的动画集与模型 */
     private final Map<IAnimatable<?>, ResourceStamp> resourceStamps = new IdentityHashMap<>();
+
+    /** 姿态机持有的标准集引用，资源重载时与部件资源一起检查。 */
+    private OAnimationSet humanoidAnimations = OAnimationSet.getEMPTY();
 
     /** 四台机器共用的 MoLang 上下文；首版的条件与动作都不求值 MoLang，建好备用 */
     private SparkMolangContext<?> molangContext;
@@ -152,13 +156,14 @@ public final class MechaAnimPresenter {
         for (IAnimatable<?> target : current) {
             if (!isTargetReady(target)) return;
         }
-        if (resourcesReplaced(current)) {
+        OAnimationSet standard = OAnimationSet.getOrEmpty(MechaModelPreset.HUMANOID_ANIMATIONS);
+        if (started && (standard != humanoidAnimations || resourcesReplaced(current))) {
             stopLayers();
             current.forEach(MechaAnimPresenter::rebuildModel);
             ARMS.LOGGER.info("[ARMS-Core] 动画或模型资源已更新，等待重建表现层");
             return;
         }
-        if (!started) start(current);
+        if (!started) start(current, standard);
 
         syncPartContexts(current);
         for (MultiAnimStateMachine machine : postureMachines) {
@@ -196,7 +201,8 @@ public final class MechaAnimPresenter {
     // 建立
     // ==========================================
 
-    private void start(List<IAnimatable<?>> readyTargets) {
+    private void start(List<IAnimatable<?>> readyTargets, OAnimationSet standard) {
+        humanoidAnimations = standard;
         molangContext = readyTargets.get(0).getMolangContext();
         OAnimationSet fallbackAnimations = findCentralFallback(readyTargets);
 
@@ -250,7 +256,7 @@ public final class MechaAnimPresenter {
                     readyTargets,
                     () -> molangContext,
                     fallbackAnimations,
-                    null,
+                    humanoidAnimations,
                     MechaAnimGroups.LOCOMOTION,
                     Map.of(),
                     variables,
@@ -298,6 +304,7 @@ public final class MechaAnimPresenter {
         postureMachines.clear();
         persistentInstances.clear();
         resourceStamps.clear();
+        humanoidAnimations = OAnimationSet.getEMPTY();
         molangContext = null;
         started = false;
     }
