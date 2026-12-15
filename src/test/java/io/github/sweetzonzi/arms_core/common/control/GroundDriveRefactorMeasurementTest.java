@@ -122,175 +122,33 @@ class GroundDriveRefactorMeasurementTest {
                 "写回 1.0 与不写的切向冲量应相同");
     }
 
-    /**
-     * 驱动模型接入正式控制器后的整条链：曲线出力 → 一次裁剪 → 接触写入 → 制动 → 保持。
-     *
-     * <p>走路的是真的 {@link MechaCharacter}（质量、摩擦、着地判据、越障都与生产一致），
-     * 驱动输入直接写入（{@code setDriveInput}），绕开 Part 属性来源那一层。
-     * 步进带 conceived／processed 标志，并由 {@link DispatchingSpace} 按 {@code PhysicsWorld}
-     * 的形态派发刚体事件 —— 裸 {@link PhysicsSpace} 自己不会派发，生产里这件事由
-     * {@code ../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/level/PhysicsWorld.kt#onContactProcessed}
-     * 完成。
-     */
+    /** 扫掠确定支撑，附着预算来自整机重量；控制器自身不能产生接触流形。 */
     @Test
     void measureDriveModelThroughController() {
-        DispatchingSpace space = new DispatchingSpace();
-        PhysicsRigidBody ground = new PhysicsRigidBody(
-                new BoxCollisionShape(new Vector3f(50f, 0.5f, 50f)), 0f);
-        ground.setPhysicsLocation(new Vector3f(0f, -0.5f, 0f));
-        ground.setFriction(GROUND_FRICTION);
-        ground.setRestitution(0f);
-        ground.setCollisionGroup(CollisionGroups.TERRAIN);
-        ground.setCollideWithGroups(CollisionGroups.TERRAIN | CollisionGroups.PAWN);
-        space.addCollisionObject(ground);
-
-        MechaCharacter body = new MechaCharacter(MechaBodyPreset.newBodyShape(), space);
-        body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-        space.addCollisionObject(body);
-        // 慢走档：F = 600 N、V = 6 m/s。600 N 低于 μ_pair_base·mg = 686.7 N，
-        // 旧力律靠 1% 前馈才能起步；新路径靠主动阶段把接触摩擦写成 0。
-        body.setDriveInput(List.of(new LegDriveAttr(600f, 600f, 6f, 6f, 6f)),
-                new double[]{1.0, 0.0, 0.0});
-
-        int stepFlags = StepFlag.contactConceived | StepFlag.contactProcessed;
-        body.setMoveIntent(1f, 0f);
-        for (int i = 0; i < 100; i++) {
-            body.prePhysicsTick(DT);
-            space.update(DT, 0, stepFlags);
-        }
-        float afterDrive = horizontalSpeed(body);
-        float driveFriction = space.lastSupportFriction;
-
-        body.setMoveIntent(0f, 0f);
-        float brakeFriction = Float.NaN;
-        for (int i = 0; i < 100; i++) {
-            body.prePhysicsTick(DT);
-            space.update(DT, 0, stepFlags);
-            // 取制动窗口前段的读数：窗口末端速度已进门内，那时写的是保持值
-            if (i == 5) {
-                brakeFriction = space.lastSupportFriction;
+        var space = new DispatchingSpace();
+        try {
+            var ground = new PhysicsRigidBody(new BoxCollisionShape(new Vector3f(50f, 0.5f, 50f)), 0f);
+            ground.setPhysicsLocation(new Vector3f(0f, -0.5f, 0f));
+            ground.setCollisionGroup(CollisionGroups.TERRAIN);
+            space.addCollisionObject(ground);
+            var rig = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), space);
+            rig.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
+            rig.enter();
+            for (int i = 0; i < 200; i++) {
+                rig.setMoveIntent(i < 100 ? 1f : 0f, 0f);
+                rig.prePhysicsTick(DT);
+                space.update(DT, 0, 0);
+                assertEquals(-space.getGravity(null).y * rig.root.getMass(), rig.getLastEffectiveLoad(), 0.01);
+                if (i == 99) assertTrue(rig.getHSpeed() > 4f);
             }
+            assertTrue(rig.getHSpeed() < 0.01f);
+            assertTrue(!space.contains(rig));
+            assertTrue(Float.isNaN(space.lastSupportFriction));
+        } finally {
+            space.destroy();
         }
-        float afterBrake = horizontalSpeed(body);
-
-        for (int i = 0; i < 100; i++) {
-            body.prePhysicsTick(DT);
-            space.update(DT, 0, stepFlags);
-        }
-        float afterHold = horizontalSpeed(body);
-        float holdFriction = space.lastSupportFriction;
-
-        System.out.println("[驱动模型] 起步 1 s 后 |v| = " + fmt(afterDrive) + " m/s，支撑点组合摩擦 "
-                + fmt(driveFriction));
-        System.out.println("[驱动模型] 松键 1 s 后 |v| = " + fmt(afterBrake) + " m/s，支撑点组合摩擦 "
-                + fmt(brakeFriction));
-        System.out.println("[驱动模型] 再静置 1 s 后 |v| = " + fmt(afterHold) + " m/s，支撑点组合摩擦 "
-                + fmt(holdFriction));
-
-        // 主动阶段写 0：600 N 低于静摩擦上限也能起步
-        assertEquals(0.0f, driveFriction, 1e-6f, "DRIVE 的支撑点组合摩擦应为 0");
-        assertTrue(afterDrive > 1.0f, "1 s 后应明显起步，实际 |v| = " + afterDrive);
-        // 松键进入制动，也是主动阶段
-        assertEquals(0.0f, brakeFriction, 1e-6f, "BRAKE 的支撑点组合摩擦应为 0");
-        assertTrue(afterBrake < 0.2f, "制动 1 s 后应基本停住，实际 |v| = " + afterBrake);
-        // 停稳后保持门打开，把基准组合值写回接触点
-        assertEquals(1.0f, holdFriction, 1e-6f, "保持时应写回基准组合值");
-        assertTrue(afterHold < 0.2f, "保持期间不应重新滑动，实际 |v| = " + afterHold);
     }
 
-    /**
-     * 载荷缓存接进正式控制器后的整条链：Post 的支撑冲量 → 一步缓存 → 软压缩 → 本步预算。
-     *
-     * <p>测试没有 Level 与注册表，因此收集器在测试里就地实现一份（
-     * {@link #supportNormalImpulse}），扫描口径与生产
-     * {@code common/ArmsCoreServerEvents.java#collectSupportImpulses} 相同：只数本体参与、
-     * {@code |n.y| ≥ MechaCharacter.SUPPORT_NORMAL_Y} 的点，求和后交给
-     * {@code MechaCharacter#recordSupportImpulse}。
-     *
-     * <p>判据是「计划的等效载荷等于下一步该得到的那个值」：每一步都用上一步的求和复算
-     * {@code softCompress(J/dt, m·g, κ, a)}，与控制器实际用的 {@code getLastEffectiveLoad()} 对齐。
-     * 这条判据同时证明缓存被消费了、压缩被应用了，且没有样本时确实回落到 {@code m·g}。
-     */
-    @Test
-    void measureSupportLoadCacheThroughController() {
-        DispatchingSpace space = new DispatchingSpace();
-        PhysicsRigidBody ground = new PhysicsRigidBody(
-                new BoxCollisionShape(new Vector3f(50f, 0.5f, 50f)), 0f);
-        ground.setPhysicsLocation(new Vector3f(0f, -0.5f, 0f));
-        ground.setFriction(GROUND_FRICTION);
-        ground.setRestitution(0f);
-        ground.setCollisionGroup(CollisionGroups.TERRAIN);
-        ground.setCollideWithGroups(CollisionGroups.TERRAIN | CollisionGroups.PAWN);
-        space.addCollisionObject(ground);
-
-        MechaCharacter body = new MechaCharacter(MechaBodyPreset.newBodyShape(), space);
-        body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL + 0.02f, 0f));
-        space.addCollisionObject(body);
-        // 内置常规型的两条腿，常速档权重 1
-        List<LegDriveAttr> legs = List.of(
-                new LegDriveAttr(350f, 350f, 1.6f, 4.0f, 6.0f),
-                new LegDriveAttr(350f, 350f, 1.6f, 4.0f, 6.0f));
-        body.setDriveInput(legs, new double[]{1.0, 0.0, 0.0});
-
-        double gravityLoad = body.getMass() * MechaWalkingAttr.GRAVITY;
-        int stepFlags = StepFlag.contactConceived | StepFlag.contactProcessed;
-        double previousImpulse = Double.NaN;
-        double peakLoad = 0.0;
-
-        for (int step = 0; step < 60; step++) {
-            body.prePhysicsTick(DT);
-            space.update(DT, 0, stepFlags);
-            double impulse = supportNormalImpulse(space, body);
-            body.recordSupportImpulse(impulse, DT);
-
-            if (body.isOnGround()) {
-                double expectedEffective = previousImpulse > 0.0
-                        ? ContactBudget.softCompress(previousImpulse / DT, gravityLoad,
-                                MechaWalkingAttr.LOAD_KNEE, MechaWalkingAttr.LOAD_LOG_SCALE)
-                        : gravityLoad;
-                assertEquals(expectedEffective, body.getLastEffectiveLoad(), 1e-3,
-                        "第 " + step + " 步的等效载荷应由上一步的冲量算出");
-                peakLoad = Math.max(peakLoad, body.getLastEffectiveLoad());
-                if (step < 12) {
-                    System.out.println("[载荷缓存] 步 " + step
-                            + "：本步 J = " + fmt((float) impulse) + " N·s"
-                            + "，上一步 J = " + fmt((float) previousImpulse) + " N·s"
-                            + "，N_eff = " + fmt((float) body.getLastEffectiveLoad()) + " N"
-                            + "（静态 " + fmt((float) gravityLoad) + " N）");
-                }
-            }
-            previousImpulse = impulse;
-        }
-
-        System.out.println("[载荷缓存] 60 步内的峰值等效载荷 " + fmt((float) peakLoad) + " N；末步 N_eff = "
-                + fmt((float) body.getLastEffectiveLoad()) + " N（静态 " + fmt((float) gravityLoad) + " N）");
-        assertEquals(gravityLoad, body.getLastEffectiveLoad(), 0.02 * gravityLoad,
-                "静置后缓存值与静态载荷一致，实际 " + body.getLastEffectiveLoad());
-        assertTrue(peakLoad >= gravityLoad, "峰值不应低于静态载荷");
-    }
-
-    /** 与生产收集器同一口径的支撑法向冲量之和（N·s）。 */
-    private static double supportNormalImpulse(PhysicsSpace space, PhysicsRigidBody body) {
-        long bodyId = body.nativeId();
-        Vector3f normal = new Vector3f();
-        double sum = 0.0;
-        for (long manifoldId : space.listManifoldIds()) {
-            if (PersistentManifolds.getBodyAId(manifoldId) != bodyId
-                    && PersistentManifolds.getBodyBId(manifoldId) != bodyId) {
-                continue;
-            }
-            for (long pointId : PersistentManifolds.listPointIds(manifoldId)) {
-                ManifoldPoints.getNormalWorldOnB(pointId, normal);
-                if (Math.abs(normal.y) < MechaCharacter.SUPPORT_NORMAL_Y) {
-                    continue;
-                }
-                sum += Math.abs(ManifoldPoints.getAppliedImpulse(pointId));
-            }
-        }
-        return sum;
-    }
-
-    /** 正式控制器的直角转向：两档附着、旋转输入基及两种侧速符号。 */
     @Test
     void measureSideBrakingThroughController() {
         float fullGripSide = sideBrakeTrial(0f, 3f, 0.5f);
@@ -313,7 +171,7 @@ class GroundDriveRefactorMeasurementTest {
             ground.setCollisionGroup(CollisionGroups.TERRAIN);
             ground.setCollideWithGroups(CollisionGroups.TERRAIN | CollisionGroups.PAWN);
             space.addCollisionObject(ground);
-            MechaCharacter body = new MechaCharacter(MechaBodyPreset.newBodyShape(), space) {
+            VirtualCharacterRig body = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), space) {
                 @Override
                 protected float getEffectiveFriction() {
                     // 软件附着预算通过现有配置钩子给入，与本夹具地面的组合值一致。
@@ -324,32 +182,29 @@ class GroundDriveRefactorMeasurementTest {
             body.setDriveInput(List.of(new LegDriveAttr(600f, 600f, 6f, 6f, 6f)),
                     new double[]{1.0, 0.0, 0.0});
             body.setViewYaw(yawDegrees);
-            space.addCollisionObject(body);
+            body.enter();
             int flags = StepFlag.contactConceived | StepFlag.contactProcessed;
             for (int i = 0; i < SETTLE_STEPS; i++) {
                 body.prePhysicsTick(DT);
                 space.update(DT, 0, flags);
-                body.recordSupportImpulse(supportNormalImpulse(space, body), DT);
             }
 
             double yaw = Math.toRadians(yawDegrees);
             Vector3f alongAxis = new Vector3f((float) -Math.sin(yaw), 0f, (float) Math.cos(yaw));
             Vector3f sideAxis = new Vector3f(-alongAxis.z, 0f, alongAxis.x);
-            body.setLinearVelocity(sideAxis.mult(initialSideSpeed));
+            body.root.setLinearVelocity(sideAxis.mult(initialSideSpeed));
             body.setMoveIntent(1f, 0f);
             float side = initialSideSpeed;
             for (int i = 0; i < DRIVE_STEPS; i++) {
                 body.prePhysicsTick(DT);
                 space.update(DT, 0, flags);
-                body.recordSupportImpulse(supportNormalImpulse(space, body), DT);
                 side = body.getLinearVelocity(null).dot(sideAxis);
                 assertTrue(side * Math.signum(initialSideSpeed) >= -0.002f,
                         "侧向制动不应穿过零后反向加速，实际 " + side);
             }
             float along = body.getLinearVelocity(null).dot(alongAxis);
             assertTrue(along > 0.1f, "收侧速的同时应沿新输入方向起步");
-            assertEquals(0f, space.lastSupportFriction, 1e-6f,
-                    "有输入时侧向制动应由显式腿力完成，原生滑动摩擦保持为零");
+            assertTrue(Float.isNaN(space.lastSupportFriction));
             System.out.println("[侧向制动] yaw=" + yawDegrees + "°，组合 μ=" + 2f * terrainFriction
                     + "，初始侧速=" + initialSideSpeed + " m/s，1 s 后侧速=" + fmt(side)
                     + " m/s，沿向=" + fmt(along) + " m/s");
@@ -376,15 +231,14 @@ class GroundDriveRefactorMeasurementTest {
                 ground.setCollisionGroup(CollisionGroups.TERRAIN);
                 ground.setCollideWithGroups(CollisionGroups.TERRAIN | CollisionGroups.PAWN);
                 space.addCollisionObject(ground);
-                MechaCharacter body = new MechaCharacter(MechaBodyPreset.newBodyShape(), space);
+                VirtualCharacterRig body = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), space);
                 body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-                space.addCollisionObject(body);
+                body.enter();
                 int flags = StepFlag.contactConceived | StepFlag.contactProcessed;
                 body.setDriveInput(legs, GearResponse.zeroWeights());
                 for (int i = 0; i < SETTLE_STEPS; i++) {
                     body.prePhysicsTick(DT);
                     space.update(DT, 0, flags);
-                    body.recordSupportImpulse(supportNormalImpulse(space, body), DT);
                 }
                 body.setMoveIntent(1f, 0f);
                 double[] weights = GearResponse.zeroWeights();
@@ -400,8 +254,7 @@ class GroundDriveRefactorMeasurementTest {
                     body.setDriveInput(legs, weights);
                     body.prePhysicsTick(DT);
                     space.update(DT, 0, flags);
-                    body.recordSupportImpulse(supportNormalImpulse(space, body), DT);
-                    assertTrue(body.isOnGround(), "长平地标定的全部采样步必须着地");
+                        assertTrue(body.isOnGround(), "长平地标定的全部采样步必须着地");
                     float speed = horizontalSpeed(body);
                     acceleration = (speed - previousSpeed) / DT;
                     previousSpeed = speed;
@@ -453,7 +306,7 @@ class GroundDriveRefactorMeasurementTest {
             ground.setCollisionGroup(CollisionGroups.TERRAIN);
             ground.setCollideWithGroups(CollisionGroups.TERRAIN | CollisionGroups.PAWN);
             space.addCollisionObject(ground);
-            MechaCharacter body = new MechaCharacter(MechaBodyPreset.newBodyShape(), space) {
+            VirtualCharacterRig body = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), space) {
                 @Override
                 protected float getEffectiveFriction() {
                     return BODY_FRICTION * terrainFriction;
@@ -462,17 +315,16 @@ class GroundDriveRefactorMeasurementTest {
             body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
             body.setDriveInput(List.of(new LegDriveAttr(700f, 700f, 1.6f, 4f, 6f, assist)),
                     new double[]{0.0, 1.0, 0.0});
-            space.addCollisionObject(body);
+            body.enter();
             int flags = StepFlag.contactConceived | StepFlag.contactProcessed;
             for (int i = 0; i < SETTLE_STEPS; i++) {
                 body.prePhysicsTick(DT);
                 space.update(DT, 0, flags);
-                body.recordSupportImpulse(supportNormalImpulse(space, body), DT);
             }
             // 无输入沿世界 Z 停车；有输入沿世界 Z 推进并消除世界 X 的初始侧速。
             Vector3f brakeAxis = turn ? new Vector3f(1f, 0f, 0f) : new Vector3f(0f, 0f, 1f);
             Vector3f start = body.getPhysicsLocation(null);
-            body.setLinearVelocity(brakeAxis.mult(4f));
+            body.root.setLinearVelocity(brakeAxis.mult(4f));
             body.setMoveIntent(turn ? 1f : 0f, 0f);
             float speed = 4f;
             float checkpointSpeed = Float.NaN;
@@ -480,7 +332,6 @@ class GroundDriveRefactorMeasurementTest {
             for (int i = 0; i < DRIVE_STEPS; i++) {
                 body.prePhysicsTick(DT);
                 space.update(DT, 0, flags);
-                body.recordSupportImpulse(supportNormalImpulse(space, body), DT);
                 Vector3f velocity = body.getLinearVelocity(null);
                 speed = velocity.dot(brakeAxis);
                 assertTrue(speed >= -0.002f, "辅助制动不应自行反向加速，实际 " + speed);
@@ -490,8 +341,7 @@ class GroundDriveRefactorMeasurementTest {
                 }
             }
             float distance = body.getPhysicsLocation(null).subtract(start).dot(brakeAxis);
-            assertEquals(turn ? 0f : BODY_FRICTION * terrainFriction,
-                    space.lastSupportFriction, 1e-6f);
+            assertTrue(Float.isNaN(space.lastSupportFriction));
             System.out.println("[制动辅助] assist=" + assist + "，组合 μ=" + BODY_FRICTION * terrainFriction
                     + "，转向=" + turn + "，初速=4 m/s，0.2 s 残速=" + fmt(checkpointSpeed)
                     + " m/s，沿向=" + fmt(checkpointAlong) + " m/s，1 s 残速=" + fmt(speed)

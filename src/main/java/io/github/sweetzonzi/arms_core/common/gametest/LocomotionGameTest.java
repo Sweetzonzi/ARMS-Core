@@ -86,33 +86,30 @@ public final class LocomotionGameTest {
                 var control = core.getMechaControl();
                 var root = core.getRootSubPart().body;
                 var controller = core.getBody();
-                // 输入许可取上一步的着地结果，先让控制器在临时平面上完成支撑探测。
-                controller.prePhysicsTick(0.01f);
-                if (!controller.isOnGround()) throw new AssertionError("未检测到测试平面");
+
+                // 出生偏移和本帧动画腿长并不相等。此处没有步进世界，令测试平面贴住采样后的足底。
+                core.prePhysicsTick(0.01f);
+                floor.setPhysicsLocation(new Vector3f(48f,
+                        controller.getPhysicsLocation(null).y - core.getControlAttr().height() / 2f - 0.5f, 12f));
+                core.prePhysicsTick(0.01f);
+                if (!controller.isOnGround()) throw new AssertionError("未检测到测试平面 " + controller.getGroundGap());
                 control.postEvent(MechaEvent.TOGGLE_DRIVE);
                 core.prePhysicsTick(0.01f);
                 if (control.getCurrentLocomotionMode() != LocomotionMode.DRIVE) throw new AssertionError("未进入行驶 " + control.snapshotLogicState());
                 // 将根放进弹簧行程内，校验写入锚点的目标高度，避免只测到行程钳制。
                 var constraint = Objects.requireNonNull(core.getBodyPhysics()).rootConstraint();
-                var pose = new RootBonePose().sample(core.getRootSubPart());
-                float offset = control.getLocomotion().supportOffsetY(LocomotionMode.DRIVE, pose.getRotation(), core.getControlAttr().height() / 2f);
-                float targetY = controller.getPhysicsLocation(null).y + offset;
-                if (!Float.isFinite(targetY)) throw new AssertionError("行驶时缺少轮底支撑");
-                root.setPhysicsLocation(new Vector3f(48f, targetY + 0.03f, 12f));
-                control.updateRootConstraint(constraint);
-                if (!(Math.abs(constraint.anchor().getPhysicsLocation(null).y - targetY) < 0.0001f)) {
-                    throw new AssertionError("根约束未使用轮底高度");
-                }
-                root.setLinearVelocity(new Vector3f(3f, 2f, -1f));
+                if (controller.isInWorld() || constraint.isSupporting()) throw new AssertionError("行驶不应注册圆柱或锁住髋部");
+                root.setLinearVelocity(new Vector3f(3f, 0f, -1f));
                 core.postPhysicsTick();
+                float fraction = root.getMass() / core.supportedMass();
                 var velocity = controller.getLinearVelocity(null);
-                if (velocity.x != 3f || velocity.z != -1f || velocity.y == 2f) throw new AssertionError("行驶跟随轴错误");
+                if (Math.abs(velocity.x - 3f * fraction) > 1e-4f || Math.abs(velocity.z + fraction) > 1e-4f)
+                    throw new AssertionError("探针应读取整机质心速度 " + velocity);
                 control.postEvent(MechaEvent.TOGGLE_DRIVE);
                 core.prePhysicsTick(0.01f);
                 if (control.getCurrentLocomotionMode() != LocomotionMode.WALK) throw new AssertionError("未返回步行");
-                root.setLinearVelocity(Vector3f.ZERO);
                 core.postPhysicsTick();
-                if (controller.getLinearVelocity(null).x != 3f) throw new AssertionError("步行仍在跟随躯干");
+                if (controller.isInWorld()) throw new AssertionError("模式切换不得注册探针");
                 for (var part : core.getPartMap().values()) {
                     if (part.subParts.containsKey("wheel")) part.rootSubPart.setDestroyed();
                 }

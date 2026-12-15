@@ -7,36 +7,12 @@ import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * KCC 自动越障（auto-step）阈值测试。
- * <p>
- * <b>本轮已停用，等待基线重建。</b>越障不再由引擎的 {@code btKinematicCharacterController#stepUp}
- * 完成，而是 {@code MechaCharacter#tryStepUp} 自己做的三段判决 + 位姿写入。
- * 因此本类里「步高交给引擎」那条判据已经不成立，
- * 而「半砖上得去 / 整格上不去」两条要在重建时把控制器真的加入物理空间并逐步步进。重建依据与
- * 数值来源同 {@link MechaCharacterWalkPhysicsTest}。
- * <p>
- * 下面保留原有的类说明与判据，供重建时逐条对照。
- * <p>
- * 越障由 Bullet 的 {@code btKinematicCharacterController} 完成：`stepUp` 先把胶囊抬高
- * {@code m_stepHeight}（值来自 {@link MechaWalkingAttr#STEP_HEIGHT_BASE}，经
- * {@code PhysicsCharacter.setStepHeight} 下发）再水平 sweep，因此**可越障碍高度的上限就是步高**，
- * 且实际上限还略低一点 —— 水平 sweep 会把形状 margin 临时加大 {@code m_addedMargin = 0.02}
- * （`../Libbulletjme/src/main/native/bullet3/BulletDynamics/Character/btKinematicCharacterController.cpp#stepForwardAndStrafe`）。
- * 本类把这个阈值钉成可执行判据：半砖上得去，1 格完整方块上不去。
- * <p>
- * 直接搭真实 {@link PhysicsSpace}（地面 + 台阶），按游戏内物理步频（100 Hz）驱动
- * {@link MechaCharacter#prePhysicsTick}。不经过 {@code MechaControl}：状态机与逻辑层产出与越障无关。
- *
- * @author Sweetzonzi
- */
-@Disabled("KCC 承载时期的基线，待按刚体路线重建后启用")
+/** 真实躯干在无足部地形碰撞时，中央探针仍应识别高度、前进方向与不可跨越的立面。 */
 class MechaCharacterStepTest {
 
     /** 与游戏内一致的物理步长：tps = 100（Spark-Core `PhysicsLevel.baseStep = 5`） */
@@ -77,19 +53,21 @@ class MechaCharacterStepTest {
                 new Vector3f(2f, obstacleHeight / 2f, 2f),
                 new Vector3f(0f, obstacleHeight / 2f, 4f)));
 
-        MechaCharacter kcc = new MechaCharacter(MechaBodyPreset.newBodyShape(), space);
-        kcc.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-        space.addCollisionObject(kcc);
+        VirtualCharacterRig rig = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), space);
+        rig.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
+        rig.enter();
 
         float maxFeetY = Float.NEGATIVE_INFINITY;
         for (int i = 0; i < STEPS; i++) {
             // 体系前进步；初始朝向 yaw=0（面向南 +Z），因此世界方向就是朝台阶的 +Z
-            kcc.setMoveIntent(1f, 0f);
-            kcc.prePhysicsTick(DT);
+            rig.setMoveIntent(1f, 0f);
+            rig.prePhysicsTick(DT);
             space.update(DT, 0, 0x0);
-            maxFeetY = Math.max(maxFeetY, kcc.getPhysicsLocation(null).y - MechaBodyPreset.HALF_TOTAL);
+            maxFeetY = Math.max(maxFeetY, rig.getPhysicsLocation(null).y - MechaBodyPreset.HALF_TOTAL);
         }
-        return new WalkResult(maxFeetY, kcc.getPhysicsLocation(null));
+        var result = new WalkResult(maxFeetY, rig.getPhysicsLocation(null));
+        space.destroy();
+        return result;
     }
 
     /** 一次行走的观测结果 */
@@ -151,18 +129,19 @@ class MechaCharacterStepTest {
                 new Vector3f(-50f, -50f, -50f), new Vector3f(50f, 50f, 50f));
         space.addCollisionObject(staticBox(new Vector3f(50f, 0.5f, 50f), new Vector3f(0f, -0.5f, 0f)));
 
-        MechaCharacter kcc = new MechaCharacter(MechaBodyPreset.newBodyShape(), space);
-        kcc.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-        space.addCollisionObject(kcc);
+        VirtualCharacterRig rig = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), space);
+        rig.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
+        rig.enter();
 
-        kcc.setViewYaw(90f);
-        kcc.setMoveIntent(1f, 0f);
+        rig.setViewYaw(90f);
+        rig.setMoveIntent(1f, 0f);
         for (int i = 0; i < STEPS; i++) {
-            kcc.prePhysicsTick(DT);
+            rig.prePhysicsTick(DT);
             space.update(DT, 0, 0x0);
         }
 
-        Vector3f pos = kcc.getPhysicsLocation(null);
+        Vector3f pos = rig.getPhysicsLocation(null);
+        space.destroy();
         assertTrue(pos.x < -1.5f,
                 "面向西（yaw=90）前进应产生 −X 位移，实际 x=" + pos.x);
         assertTrue(Math.abs(pos.z) < 0.5f,

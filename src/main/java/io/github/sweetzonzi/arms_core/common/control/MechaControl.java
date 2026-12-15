@@ -36,9 +36,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  *   <li><b>输入消费</b> — 接收 Holder 写入的 {@link MechaConditionSnapshot} 和 {@link MechaEvent}，
  *       连同控制器内部采集的物理状态，汇入统一的 {@code StateVariableContainer}</li>
  *   <li><b>状态机驱动</b> — 管理逻辑层状态机树（posture + gait/vertical 子机），每物理帧推进状态转移</li>
- *   <li><b>物理桥接</b> — 将玩家输入转发给 {@link MechaCharacter}（动力学刚体胶囊），
- *       在 {@link #onPhysicsStep} 中调用 {@code body.prePhysicsTick(dt)} 完成位姿写入、着地判据、
- *       行走力与越障</li>
+ *   <li>在伺服目标更新后，由中央探针查询支撑面并将控制量交给身体。</li>
  *   <li><b>旁路观测</b> — 默认 {@link #bypassObservation} 开启：状态机照常运行并产出变量，
  *       但暂不应用 CAN_MOVE / CAN_JUMP 门控控制器，保证不接逻辑层时的行为无回归；置 false 后启用反向控制</li>
  * </ol>
@@ -52,7 +50,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  * </ul>
  * <p>
  * 不依赖 Machine-Max 信号总线（ISignalBus）。输入由 Holder 直接传入。
- * 子系统合力叠加（推进器等）通过 {@code addSubsystemForce} 汇聚后施加到控制器刚体。
+ * 各推进子系统直接作用于所依附的真实部件，以保留局部施力带来的力矩。
  *
  * <h3>双端权威不变量</h3>
  * 本类在两端都被构造，但职责不同。以下三条是后续改动的边界，不要越过：
@@ -87,21 +85,8 @@ public class MechaControl {
     public static final float INITIAL_ENERGY = 100f;
 
     /**
-     * 闪避冲量 {@code I_dodge} (N·s) —— 一次闪避由水平推进器提供的冲量。
-     * <p>
-     * <b>闪避以冲量衡量，不以速度衡量。</b> 与跳跃同构（{@link MechaJumpAttr}）：两者都是瞬时过程，
-     * 给定的都是冲量，落地时由控制器换算成速度增量
-     * {@code Δv = I / m}（{@code m} 见 {@code MechaCharacter.java#getControllerMass}）。因此同一个冲量在
-     * 越重的机体上得到的 Δv 越小——质量是「用同样的推进器换多少速度」的比例系数，而不是一个与机体
-     * 无关的常数。
-     * <p>
-     * 素体（70 kg）下 {@code Δv = 840 / 70 = 12 m/s}，即两倍地面顶速 {@code v_ref}。它不是「位移通道的
-     * 初速度」，也不是一段位移：赋值把水平速度改写成 {@code (max(v·u, 0) + Δv)·u}（{@code u} 是闪避轴），
-     * 此后由通用力模型接管，因此单次闪避的<b>位移是派生量</b>——地面无输入时由制动
-     * {@code μ·g = 9.81 m/s²} 削、地面按住输入时只被内阻 {@code c₀·g ≈ 1.9 m/s²} 削、空中没有摩擦
-     * 因此原样保留。调参调的是本值，不是距离。
-     * <p>
-     * 取值集中在这里，待素体定义落地后移交到素体参数表。
+     * 闪避冲量（N·s）。连通质量决定速度增量，只有沿闪避轴的同向速度会保留。
+     * 此后按正常地面制动或空中控制处理，滑行距离由物理状态决定。
      */
     public static final float DODGE_IMPULSE = 840f;
 
@@ -118,7 +103,7 @@ public class MechaControl {
     @Getter
     private final LocomotionAssembly locomotion = new LocomotionAssembly();
     private final RootBonePose rootPose = new RootBonePose();
-    private float groundCorrectionY;
+
 
     /**
      * 档位响应的权重状态。
@@ -129,7 +114,7 @@ public class MechaControl {
     private double[] driveWeights;
 
     /**
-     * 控制器刚体（动力学胶囊：地面力律 + 跳跃 + 着地判据 + 越障）。
+     * 离世界的中央探针。动态身体承担质量与运动，探针只保留查询形状和采样结果。
      * <p>
      * 客户端实例为 {@code null}：客户端没有输入权威与地形权威，本地建的刚体会在台阶与边缘处得出
      * 与服务端不同的着地结论，同一个 GAIT 因此在两端落到不同动画上，比一个网络往返的延迟更难排查。
@@ -282,7 +267,7 @@ public class MechaControl {
     /**
      * 本实例是否持有角色控制器 —— 权威分支的开关。
      * <p>
-     * 权威侧：构造了控制器刚体与逻辑状态机，物理步跑完整的帧逻辑并驱动刚体。
+     * 权威侧持有探针和逻辑状态机，物理线程驱动实际身体。
      * 客户端：两者都没有，物理步只跑下行状态写入与表现层推进。
      *
      * @return {@code body != null}
@@ -380,50 +365,10 @@ public class MechaControl {
     }
 
     // ==========================================
-    // 子系统合力叠加
-    // ==========================================
-
-    // TODO: 当轮子(MotorSubsystem)/推进器(ThrusterSubsystem)/机翼(WingSubsystem)等
-    // 子系统在 DRIVE 状态下施加驱动力时，通过此方法汇聚后叠加到控制器刚体。
-    // DRIVE 状态下轮子/推进器施力于躯干刚体，不经控制器中转。
-    // 当前阶段（仅 WALK）暂不需要。
-
-    /**
-     * 叠加子系统驱动力（WALK 下忽略，DRIVE 下汇聚后作用于躯干刚体）。
-     * <p>
-     * 单位：N（世界坐标系）。每物理帧由子系统调用。
-     *
-     * @param force 子系统合力向量（世界坐标，N）
-     */
-    public void addSubsystemForce(float forceX, float forceY, float forceZ) {
-        // TODO: DRIVE 状态下施加到躯干刚体（WALK 下忽略）
-        // WALK 下轮子不施加驱动力
-    }
-
-    // ==========================================
     // 物理步主流程
     // ==========================================
 
-    /**
-     * 每物理帧主流程，由 Holder 在物理步中调用。两端都跑，按 {@link #hasBody()} 分段。
-     * <p>
-     * 执行顺序：
-     * <ol>
-     *   <li><b>下行状态写入</b>（{@link #applySyncedLogicState()}）——把客户端主线程投影过来的
-     *       六项与 one-hot 写进变量容器。<b>必须在 {@link #hasBody()} 之外</b>：客户端容器里的
-     *       六项只由这里写入，漏掉它，四台姿态机会停在键的默认值上（IS_STANDING 与 IS_IDLE 的
-     *       默认都是 true），全部停在待机而不报任何错。</li>
-     *   <li><b>帧逻辑</b>（仅权威侧，{@link #frameLogic(float)}）——帧首取走事件批、汇入快照与
-     *       控制器状态、写朝向、广播事件、推进逻辑树、产出回写、转发输入。</li>
-     *   <li><b>表现层推进</b>（{@link #presentation}）——状态机推进 + 动画时间推进。位置沿用
-     *       「帧逻辑之后、提取动画根位移之前」这段空档，不改变权威侧既有的顺序。</li>
-     *   <li><b>动画根位移与控制器物理步</b>（仅权威侧）——{@code extractAnimRootDelta()} 读的是
-     *       上一段推进后的骨骼姿态；最后是 {@code body.prePhysicsTick(dt)}：位姿写入 / 着地 /
-     *       行走力 / 越障。</li>
-     * </ol>
-     *
-     * @param dt 物理步长 (s)
-     */
+    /** 无外部关节驱动时推进逻辑与表现。装配体在伺服写入后单独提交物理控制。 */
     public void onPhysicsStep(float dt) {
         beginPhysicsStep(dt);
         finishPhysicsStep(dt);
@@ -435,41 +380,40 @@ public class MechaControl {
         if (hasBody()) frameLogic(dt);
     }
 
-    /** 子系统预步完成后推进表现层和角色控制器。 */
+    /** 动画与行走力共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
     public void finishPhysicsStep(float dt) {
-        // —— 3. 推进整机动画 ——
         presentation.progress(dt);
 
-        // —— 4. 动画根位移与控制器物理步（仅权威侧） ——
         if (hasBody()) {
-            var driveRoot = getCurrentLocomotionMode() == LocomotionMode.DRIVE ? holder.getRootSubPart() : null;
-            if (driveRoot == null) {
+            if (getCurrentLocomotionMode() == LocomotionMode.WALK) {
                 pushDriveInput(dt);
             } else {
                 driveWeights = null;
                 body.clearDriveInput();
             }
-            extractAnimRootDelta();
-            body.prePhysicsTick(dt, driveRoot == null ? null : driveRoot.body);
         }
     }
 
-    /** 各关节写完本步目标后交接根约束。空中保持起跳时的高度修正，保留收腿动画。 */
-    public void updateRootConstraint(MechaRootConstraint constraint) {
-        var pose = rootPose.sample(holder.getRootSubPart());
+    /**
+     * 各部件已经写入本步关节目标，此时才可计算腿长。损坏但连通的腿保留被动支撑，
+     * 已脱落的腿不能用默认高度隔空托住身体。
+     */
+    public void updateRootConstraint(MechaRootConstraint constraint, float dt) {
+        var root = holder.getRootSubPart();
+        var pose = rootPose.sample(root);
         var mode = getCurrentLocomotionMode();
-        if (mode == LocomotionMode.DRIVE) {
-            constraint.setPolicy(MechaRootConstraint.Policy.HORIZONTAL_FREE_Y_SPRING, locomotion.supportedMass());
-        } else {
-            constraint.relock(pose);
-        }
         var attr = holder.getControlAttr();
-        float animatedY = attr.coreHeightOffset() + pose.getTranslation().y;
-        if (body.isOnGround()) {
-            float offset = locomotion.supportOffsetY(mode, pose.getRotation(), attr.height() * 0.5f);
-            groundCorrectionY = Float.isFinite(offset) ? offset - animatedY : 0f;
-        }
-        constraint.followControllerStep(pose, animatedY + groundCorrectionY);
+        float offset = locomotion.supportOffsetY(mode, pose.getRotation(), attr.height() * 0.5f);
+        boolean canSupport = Float.isFinite(offset) || !locomotion.requiresFootShape();
+        if (!Float.isFinite(offset)) offset = attr.coreHeightOffset() + pose.getTranslation().y;
+        body.prePhysicsTick(dt, locomotion.motion, root.body, constraint, pose, offset,
+                canSupport, mode == LocomotionMode.DRIVE, mode.availableIn(variables.get(LOCOMOTION_MODES)),
+                holder.getRiddenAssembly());
+    }
+
+    /** 求解结束后发布身体速度与根位置，禁止把探针的临时位姿写回身体。 */
+    public void sampleBody() {
+        body.sampleBody(locomotion.motion, holder.getRootSubPart().body);
     }
 
     /**
@@ -491,7 +435,7 @@ public class MechaControl {
         writeStateInputs(available != 0);
 
         // —— 1b. 朝向：把视野偏航绝对赋值到控制器 ——
-        // 必须早于 applyLogicOutputToKcc（闪避方向）与 forwardInputToKCC（行走方向）：
+        // 必须早于 applyLogicOutput（闪避方向）与 forwardInput（行走方向）：
         // 这两处都按本步朝向解算，晚一步就会用上一物理步的角
         applyFacing();
 
@@ -503,47 +447,22 @@ public class MechaControl {
 
         // —— 3b. 逻辑层产出回写到控制器（速度倍率、闪避）——
         // 必须在 progress 之后：本步产出的 gait / posture 才是本帧要生效的值
-        applyLogicOutputToKcc(safeDt);
+        applyLogicOutput();
 
         // —— 4. 按旁路/反向模式转发输入到控制器 ——
-        forwardInputToKCC();
+        forwardInput();
 
         // —— 状态变化日志 ——
         logStateChanges();
     }
 
-    /**
-     * 把逻辑层本帧的产出落到控制器上。
-     * <p>
-     * 在同一个物理步内，本方法之前状态机产出的 {@code POSTURE} / {@code GAIT} /
-     * {@code MOVE_SPEED_MODIFIER} 还只是变量容器里的值，控制器不看它们；本方法就是把它们变成
-     * 物理效果的链路，共两项：
-     * <ol>
-     *   <li><b>速度倍率</b> —— {@code MOVE_SPEED_MODIFIER}（= posture.speedModifier ×
-     *       gait.baseSpeedModifier）写进控制器，作为控制力的缩放系数（稳态速率随之等比缩放，
-     *       不是另设一道速度上限）</li>
-     *   <li><b>闪避</b> —— 进入 dodge 状态的那一帧解出闪避轴，把水平速度赋值到该轴上（只保留沿轴的
-     *       同向分量，再叠加一次 Δv）并开启无敌窗口</li>
-     * </ol>
-     * 全部在物理线程执行，符合「只允许物理线程触碰 Bullet 对象」的约定。
-     * <p>
-     * 闪避只做一次赋值，不受 {@code MOVE_SPEED_MODIFIER} 影响：倍率缩放的是标准
-     * WASD 控制力（{@link MechaCharacter#controlForceScale()}），而闪避是速度矢量赋值，两者量纲不同、
-     * 互不干涉。dodge 状态因此不剥夺自主移动能力。
-     */
-    private void applyLogicOutputToKcc(float dt) {
+    /** 速度倍率缩放连续控制力，闪避冲量只在状态进入时投递一次，二者独立。 */
+    private void applyLogicOutput() {
         // —— ① 速度倍率 ——
         Float speedMod = variables.get(MOVE_SPEED_MODIFIER);
         body.setMoveSpeedModifier(speedMod == null ? 1.0f : speedMod);
 
-        // —— ② 胶囊尺寸 ——
-        // 未接入。刚体路线已经解掉 KCC 那条硬阻塞——PhysicsRigidBody#setCollisionShape 允许在世换形，
-        // 但接管它还需要两件事：
-        // 变高前先向上扫掠确认头顶空间、换形后按新的半高把脚底重新对齐到换形前的脚底高度。
-        // Posture posture = variables.get(POSTURE);
-        // if (posture != null) body.applyPostureShape(posture);
-
-        // —— ③ 闪避 ——
+        // 站高随关节动画的目标姿态改变，圆柱查询形状本身保持不变。
         // 只在「刚进入 dodge」的那一物理步投递一次：dodgingLastFrame 记录上一步是否在闪避，
         // 因此同一次闪避不会逐步重复投递，而 dodge 退出后再次进入又会投递一次。
         Gait gait = variables.get(GAIT);
@@ -609,7 +528,8 @@ public class MechaControl {
         float horizontalSpeed = (float) Math.sqrt(
                 stateVelocity.x * stateVelocity.x + stateVelocity.z * stateVelocity.z);
         variables.set(StateVariableKeys.SPEED, horizontalSpeed);
-        variables.set(StateVariableKeys.VERTICAL_SPEED, stateVelocity.y);
+        // 落地限位已经消掉入射速度，逻辑层需要看到接触前的相对速度来判断硬直。
+        variables.set(StateVariableKeys.VERTICAL_SPEED, body.getLandingSpeed() > 0f ? -body.getLandingSpeed() : stateVelocity.y);
         variables.set(KCC_JUMP_BOOSTING, body.isBoosting());
 
         variables.set(EVENT_DODGE, mobile && pendingEvents.contains(MechaEvent.DODGE));
@@ -674,7 +594,7 @@ public class MechaControl {
      * 旁路观测模式（默认）：原样透传，等价于逻辑层完全不存在时的控制器行为；
      * 反向控制模式：按逻辑层合并许可（CAN_MOVE / CAN_JUMP）门控。
      */
-    private void forwardInputToKCC() {
+    private void forwardInput() {
         MechaConditionSnapshot snap = this.conditionSnapshot;
         float fwd = snap.inputForward();
         float str = snap.inputStrafe();
@@ -687,7 +607,7 @@ public class MechaControl {
             return;
         }
         if (bypassObservation) {
-            // 旁路观测：原样透传（无输入则置零，地面的无输入制动由引擎接触摩擦给出）
+            // 旁路仍保留松键制动，腿力预算由控制器统一计算。
             applyMoveIntent(fwd, str, hasInput);
             body.setJumpInput(snap.jumpPressed(), jumpRelease);
         } else {
@@ -754,52 +674,6 @@ public class MechaControl {
         body.setMoveIntent(fwd, str);
     }
 
-    // ==========================================
-    // 动画根骨骼位移提取（私有）
-    // ==========================================
-
-    /**
-     * 从躯干 SubPart 的 body_root 骨骼提取帧间位移与旋转，写入控制器供多通道合成。
-     * <p>
-     * body_root 骨骼通过 New6Dof 世界锚点约束与控制器刚体链接。
-     * <p>
-     * 提取内容：
-     * <ul>
-     *   <li><b>位移</b> (dx, dy, dz, m/tick) — 世界坐标帧间差，作为力源数据交给
-     *       {@code MechaCharacter#setAnimRootDelta}（刚体上动画位移走标准力 / 冲量通道，
-     *       不占用物理位移字段）</li>
-     *   <li><b>Y 轴旋转</b> (deltaYaw, rad/tick) — 面向帧间差，用于转身斩/回旋踢/
-     *       idle 微晃等动画驱动面向变化。控制器的角因子是 {@code (0,1,0)}，偏航以外
-     *       两轴不接受角冲量</li>
-     * </ul>
-     */
-    private void extractAnimRootDelta() {
-        // TODO:
-        // 1. 从 chassisAnimatable 获取 body_root 骨骼 Pose
-        //    Pose pose = chassisAnimatable.modelController.model.pose;
-        //    BonePose rootPose = pose.getBonePose("body_root");
-        //
-        // 2. 帧间位移（世界坐标，m/tick）
-        //    float dx = rootPose.worldPos.x - rootPose.prevWorldPos.x;
-        //    float dy = rootPose.worldPos.y - rootPose.prevWorldPos.y;
-        //    float dz = rootPose.worldPos.z - rootPose.prevWorldPos.z;
-        //    body.setAnimRootDelta(dx, dy, dz);
-        //
-        // 3. 帧间 Y 轴旋转（rad/tick）— 从世界旋转四元数提取 yaw 的帧间差
-        //    float[] angles = new float[3];
-        //    float[] prevAngles = new float[3];
-        //    rootPose.worldRot.toAngles(angles);        // [yaw, pitch, roll]
-        //    rootPose.prevWorldRot.toAngles(prevAngles);
-        //    float deltaYaw = angles[0] - prevAngles[0];
-        //    // 处理 ±π 环绕：若 delta > π 则 -2π，若 delta < -π 则 +2π
-        //    if (deltaYaw > Math.PI) deltaYaw -= 2 * Math.PI;
-        //    else if (deltaYaw < -Math.PI) deltaYaw += 2 * Math.PI;
-        //    body.setAnimRootYawDelta(deltaYaw);
-        //
-        // 4. 更新上一帧位姿
-        //    rootPose.prevWorldPos.set(rootPose.worldPos);
-        //    rootPose.prevWorldRot.set(rootPose.worldRot);
-    }
 
     // ==========================================
     // 事件分发到本地状态机（私有）
@@ -883,7 +757,7 @@ public class MechaControl {
      * 逻辑层本帧产出的移动速度修正系数。
      * <p>
      * 等于 {@code posture.speedModifier() × gait.baseSpeedModifier()}，由 gait 子机在进入
-     * 各状态时写入变量容器，并在同一步被推到控制器上（{@link #applyLogicOutputToKcc}）。
+     * 各状态时写入变量容器，并在同一步被推到控制器上（{@link #applyLogicOutput}）。
      * <p>
      * 读取注意：变量容器由物理线程写、本方法可能被主线程调用（调试与自检），因此读到的是
      * 最近一次物理步的结果。这是只读诊断用途，不要在物理决策中依赖它。

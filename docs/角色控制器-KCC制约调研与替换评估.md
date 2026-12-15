@@ -59,7 +59,7 @@ KCC 不是刚体，而是「**幽灵体 + 手写三段扫掠 + 纯速度推导�
 | --- | --- | --- |
 | D1 | **按姿态更换碰撞形状（蹲伏 / 卧倒胶囊）** | **硬阻塞**。`setCollisionShape` 带「不得在物理空间内」的断言（`../Spark-Core/src/main/java/com/jme3/bullet/objects/PhysicsCharacter.java#setCollisionShape`）；发行版 JVM 不检查断言，违反后原生内存被破坏，进程以 `0xC0000409` 中止。先移出物理空间、换形、再移入也不成立：幽灵体内部状态被重置。细节见 `docs/ArmsCore双端权威与网络同步实现计划.md` §3.12.2 |
 | D2 | **地面法线** | KCC 不输出，只能外挂射线自取（`common/control/MechaCharacter.java#updateGround`） |
-| D3 | **质量与外力** | 幽灵体无质量，外部冲量（击退、爆炸）不产生效果；子系统合力叠加入口 `common/control/MechaControl.java#addSubsystemForce` 因此没有可施加的对象 |
+| D3 | **质量与外力** | 幽灵体无质量，外部冲量（击退、爆炸）不产生效果；子系统合力叠加入口 `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaControl.java:398 @ cfe38ee` 因此没有可施加的对象 |
 | D4 | **与动态刚体的交互** | 需使用者自行实现（见 §2 的类注释） |
 | D5 | **越障实际高度略小于设定值** | 水平扫掠前把形状 margin 临时加大 0.02 m，等于把胶囊底面再压低 2 cm（`common/control/attr/MechaWalkingAttr.java#STEP_HEIGHT_BASE`） |
 

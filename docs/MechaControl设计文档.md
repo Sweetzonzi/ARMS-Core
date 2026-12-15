@@ -64,7 +64,7 @@ public interface MechaControlHolder extends PhysicsHost {
 
 `common/control/MechaRootConstraint.java#enter` 要求根刚体已在目标物理空间，只添加运动学锚点与根关节。`leave` 移除这两个对象，`release` 在离世或物理空间关闭后调用一次，解除刚体与关节的本地引用。人物身体的出生对齐、成员刚体、内部关节与碰撞忽略关系由 `common/part/ArmsBodyPhysics.java#ArmsBodyPhysics` 管理。载具接入时可直接引用已有的根刚体。
 
-`common/control/MechaRootConstraint.java#setPolicy` 提供三种约束。步行采用六轴锁定的 `LOCKED`。`HORIZONTAL_FREE` 只释放水平平移，供对照测量。行驶采用 `HORIZONTAL_FREE_Y_SPRING`，X/Z 自由，Y 由弹簧支承。锚点保持直立，身体倾角通过关节角限位传递。
+`src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaRootConstraint.java:80 @ cfe38ee` 提供三种约束。步行采用六轴锁定的 `LOCKED`。`HORIZONTAL_FREE` 只释放水平平移，供对照测量。行驶采用 `HORIZONTAL_FREE_Y_SPRING`，X/Z 自由，Y 由弹簧支承。锚点保持直立，身体倾角通过关节角限位传递。
 
 `common/ArmsCore.java#prePhysicsTick` 在骨骼混合和关节伺服写入后调用 `common/control/MechaControl.java#updateRootConstraint`。地面步行和行驶按当前根旋转、安装帧和关节目标求当前模式的 HitBox 相对根的最低高度，用控制器底面减去该高度得到根目标 Y。支撑形状固定在各自的 SubPart 上。空中沿用离地前的高度修正。机娘与载具的职责划分见 [共用运动控制备忘](机娘与载具共用运动控制备忘.md)。
 

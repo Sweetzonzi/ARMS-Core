@@ -7,6 +7,7 @@ import com.jme3.bullet.RotationOrder;
 import com.jme3.bullet.joints.New6Dof;
 import com.jme3.bullet.joints.motors.MotorParam;
 import com.jme3.math.Transform;
+import jme3utilities.math.MyMath;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
@@ -86,11 +87,9 @@ public final class RegularFrameGameTest {
                     level.submitImmediateTask(PPhase.ALL, () -> {
                         try {
                             core.getCorePart().onPrePhysicsTick();
-                            var physics = Objects.requireNonNull(core.getBodyPhysics());
-                            physics.followControllerStep();
                             var base = MechaRootConstraint.bodyTarget(core.getBody().getTransform(null),
                                     core.getControlAttr().coreHeightOffset());
-                            var target = physics.rootConstraint().anchor().getTransform(null);
+                            var target = MyMath.combine(new RootBonePose().sample(core.getRootSubPart()), base, new Transform());
                             if (core.getCorePart().getAnimController().isPlayingAnim()
                                     || !(base.getTranslation().distance(target.getTranslation()) < 1e-5f)
                                     || !(Math.abs(MyQuaternion.dot(base.getRotation(), target.getRotation())) > 0.999999)) {
@@ -137,11 +136,9 @@ public final class RegularFrameGameTest {
 
     private static void checkDriveTarget(ArmsCore core, String clip, Vector3f move, Vector3f angles,
                                          double headPitch) {
-        var physics = Objects.requireNonNull(core.getBodyPhysics());
-        physics.followControllerStep();
         var base = MechaRootConstraint.bodyTarget(core.getBody().getTransform(null),
                 core.getControlAttr().coreHeightOffset());
-        var target = physics.rootConstraint().anchor().getTransform(null);
+        var target = MyMath.combine(new RootBonePose().sample(core.getRootSubPart()), base, new Transform());
         // BB 的 AllBody 枢轴在模型 Y=23。独立还原枢轴世界位置，检测绕质心旋转或重复缩放。
         float unit = 0.7f / 16f;
         var center = core.getCorePart().rootSubPart.getLocalMassCenterTransform().getTranslation();

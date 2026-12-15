@@ -14,34 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * 刚体控制器在裸 {@link PhysicsSpace} 上的测量 —— 只量数，不定基线。
- * <p>
- * 它承载三项「写法已定、数值未测」的判据：
- * <ol>
- *   <li><b>越障那一步的水平速率残留</b> —— 判决「水平速度原样保留」是否在贴墙那一拍
- *       被接触吃掉。若被吃掉，就要加一条兜底</li>
- *   <li><b>每步 yaw 写入下的步内朝向偏差峰峰值与 {@code ω_y}</b> —— 判决摆动上界
- *       {@code ω_y·Δt} 是否可观。可观则在朝向写入处顺手把 {@code ω_y} 归零</li>
- *   <li><b>起步头十步的平均加速度</b> —— 判决「对账表是恒等式」是否成立：{@code N} 取静态
- *       估算 {@code m·g·cosθ} 与引擎实际能传的摩擦上限不一致时会低于解析值 {@code μ_eff·g}</li>
- * </ol>
- * 另加一组地面力律的对照测量：引擎对**受力接触体**给出的是静摩擦锁定而不是「从受力里减掉
- * {@code μN}」，因此 {@code μ_eff·N·û} 那条前馈是否该叠加（{@code usesFrictionFeedforward()}）
- * 必须用数据定，这里把两档一起打出来。
- * <p>
- * <b>测量用例以输出数值为主。</b>其断言覆盖两类：一是「场景确实成立」这一类前提（越障真的
- * 发生、起步确实在加速），因为场景不成立时量到的数没有意义；二是两条**判据本身的契约**——
- * 第 ⑤ 组的「一次越障的抬升量不超过步高」（越障两级吃法的回归）与第 ⑥ 组的「楼梯上得去、
- * 坡不该由越障接手」（判据认不认得出立面）。
- * 基线重建是下一步的事，要看的就是这里打出来的数。
- * <p>
- * 与 {@code RigidBodyControllerPrototypeTest} 同类：真 {@code PhysicsSpace}、100 Hz、
- * 不接 Minecraft。差别是本类驱动的是**正式控制器**（{@link MechaCharacter}）而不是原型里的
- * 裸刚体，因此量到的数就是落地形态的数。
- *
- * @author Sweetzonzi
- */
+/** 在真实物理空间测量单躯干的甲板相对运动、附着、步高与坡面通行。 */
 @Tag("measurement")
 class RigidBodyControllerMeasurementTest {
 
@@ -68,7 +41,7 @@ class RigidBodyControllerMeasurementTest {
         PhysicsSpace space = newSpace();
         try {
             PhysicsRigidBody deck = addDeck(space, 0f);
-            MechaCharacter body = newController(space, true);
+            VirtualCharacterRig body = newController(space);
             for (int i = 0; i < 50; i++) {
                 body.prePhysicsTick(DT);
                 space.update(DT, 0, 0x0);
@@ -102,10 +75,10 @@ class RigidBodyControllerMeasurementTest {
         PhysicsSpace space = newSpace();
         try {
             PhysicsRigidBody deck = addDeck(space, 1000f);
-            MechaCharacter body = newController(space, true);
+            VirtualCharacterRig body = newController(space);
             Vector3f deckVelocity = new Vector3f(10f, 1f, 0f);
             deck.setLinearVelocity(deckVelocity);
-            body.setLinearVelocity(deckVelocity);
+            body.root.setLinearVelocity(deckVelocity);
 
             body.prePhysicsTick(DT);
             assertTrue(body.isOnGround());
@@ -152,36 +125,27 @@ class RigidBodyControllerMeasurementTest {
         return body;
     }
 
-    /**
-     * 正式控制器，出生在脚底 y = 0、朝向 yaw = 0（面向 +Z），并加入物理空间。
-     *
-     * @param feedforward 是否叠加摩擦锥前馈（{@code usesFrictionFeedforward()} 的覆写值）
-     */
-    private static MechaCharacter newController(PhysicsSpace space, boolean feedforward) {
-        MechaCharacter body = new MechaCharacter(MechaBodyPreset.newBodyShape(), space) {
-            @Override
-            protected boolean usesFrictionFeedforward() {
-                return feedforward;
-            }
-        };
+    /** 令探针底面与地面相切，空间内只有躯干和姿态锚点。 */
+    private static VirtualCharacterRig newController(PhysicsSpace space) {
+        VirtualCharacterRig body = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), space);
         body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-        space.addCollisionObject(body);
+        body.enter();
         return body;
     }
 
     /** 平地场景 + 控制器。 */
-    private static MechaCharacter flatRig(PhysicsSpace space, boolean feedforward) {
-        space.addCollisionObject(staticBox(new Vector3f(50f, 0.5f, 50f), new Vector3f(0f, -0.5f, 0f), 0.5f));
-        return newController(space, feedforward);
+    private static VirtualCharacterRig flatRig(PhysicsSpace space) {
+        space.addCollisionObject(staticBox(new Vector3f(50f, 0.5f, 150f), new Vector3f(0f, -0.5f, 0f), 0.5f));
+        return newController(space);
     }
 
     /** 脚底高度 (m)。 */
-    private static float feetY(MechaCharacter body) {
+    private static float feetY(VirtualCharacterRig body) {
         return body.getPhysicsLocation(null).y - MechaBodyPreset.HALF_TOTAL;
     }
 
     /** 刚体局部 +Z 的水平投影方向（Minecraft 偏航，度）。 */
-    private static float yawDegrees(MechaCharacter body) {
+    private static float yawDegrees(VirtualCharacterRig body) {
         com.jme3.math.Matrix3f rotation = body.getPhysicsRotationMatrix(new com.jme3.math.Matrix3f());
         return (float) Math.toDegrees(Math.atan2(-rotation.get(0, 2), rotation.get(2, 2)));
     }
@@ -222,7 +186,7 @@ class RigidBodyControllerMeasurementTest {
         space.addCollisionObject(staticBox(
                 new Vector3f(2f, stepHeight / 2f, 2f),
                 new Vector3f(0f, stepHeight / 2f, stepFrontZ + 2f), 0.5f));
-        MechaCharacter body = newController(space, true);
+        VirtualCharacterRig body = newController(space);
 
         float speedAtWall = Float.NaN;
         int wallStep = -1;
@@ -296,7 +260,7 @@ class RigidBodyControllerMeasurementTest {
         final float targetYaw = 30f;
 
         PhysicsSpace space = newSpace();
-        MechaCharacter body = flatRig(space, false);
+        VirtualCharacterRig body = flatRig(space);
 
         float maxDeviationBeforeWrite = 0f;
         float maxDeviationAfterWrite = 0f;
@@ -356,21 +320,14 @@ class RigidBodyControllerMeasurementTest {
     // ③ 起步头十步的平均加速度
     // ═══════════════════════════════════════════════
 
-    /**
-     * 平地、{@code μ_eff} 按配置取值、无输入起步：量前 {@link #START_ACCEL_STEPS} 步的平均加速度
-     * 与解析值 {@code μ_eff·g} 的偏差，两档前馈各量一次。
-     * <p>
-     * 这条同时是前馈去留的判决点：引擎对受力接触体给的是静摩擦锁定（实测施加 μN 时胶囊纹丝
-     * 不动），因此若引擎自己那份摩擦已经承担了前馈想承担的事，叠加前馈就会把施加力推到锁定点
-     * 上、起步完全不动。
-     */
+    /** 由前十步速度增量校验起步附着预算。 */
     @Test
     void measureStartAccelerationOverTheFirstTenSteps() {
         System.out.printf("[测量③] 起步加速度（μ_eff = %.2f，解析值 %.4f m/s²）：%n",
                 MU_EFF, ANALYTIC_START_ACCEL);
-        for (boolean feedforward : new boolean[]{false, true}) {
-            PhysicsSpace space = newSpace();
-            MechaCharacter body = flatRig(space, feedforward);
+        PhysicsSpace space = newSpace();
+        try {
+            VirtualCharacterRig body = flatRig(space);
 
             // 落稳：出生时脚底正好贴地，先让求解器建立接触
             for (int i = 0; i < 20; i++) {
@@ -392,10 +349,11 @@ class RigidBodyControllerMeasurementTest {
                 minFeet = Math.min(minFeet, feetY(body));
             }
             float averageAccel = speedAtTen / (START_ACCEL_STEPS * DT);
-            System.out.printf("         前馈 %s：十步末速率 %.5f m/s → 平均加速度 %.5f m/s²，"
-                            + "与解析值之比 %.4f；最大侧向速率 %.6f m/s；脚底最低 %.5f m%n",
-                    feedforward ? "开" : "关", speedAtTen, averageAccel,
-                    averageAccel / ANALYTIC_START_ACCEL, maxLateralSpeed, minFeet);
+            assertEquals(ANALYTIC_START_ACCEL, averageAccel, 0.15f);
+            assertEquals(0f, maxLateralSpeed, 0.001f);
+            assertEquals(0f, minFeet, 0.001f);
+        } finally {
+            space.destroy();
         }
     }
 
@@ -403,33 +361,25 @@ class RigidBodyControllerMeasurementTest {
     // ④ 稳态速率对账
     // ═══════════════════════════════════════════════
 
-    /**
-     * 平地持续前进：量站立与蹲伏两档的稳态速率，两档前馈各量一次。
-     * <p>
-     * 解析值分别是 {@code P_base / (c₀·m·g) = 6.0 m/s} 与它的 0.3 倍——{@code MOVE_SPEED_MODIFIER}
-     * 缩放的是控制力，力平衡给出 {@code v ∝ k}。这一条不属于上面登记的三项，
-     * 但它是力平衡对账里唯一能在裸物理空间上量到的两行，顺手一起打出来。
-     */
+    /** 步态目标由腿定义，控制力倍率只影响达到该速度所需的时间。 */
     @Test
     void measureSteadyStateSpeed() {
-        final int steps = 1200;
-        for (boolean feedforward : new boolean[]{false, true}) {
-            for (float modifier : new float[]{1.0f, 0.3f}) {
-                PhysicsSpace space = newSpace();
-                MechaCharacter body = flatRig(space, feedforward);
+        for (float modifier : new float[]{1.0f, 0.3f}) {
+            PhysicsSpace space = newSpace();
+            try {
+                var body = flatRig(space);
                 body.setMoveSpeedModifier(modifier);
-
+                body.setMoveIntent(1f, 0f);
                 float speed = 0f;
-                for (int i = 0; i < steps; i++) {
-                    body.setMoveIntent(1f, 0f);
+                for (int i = 0; i < 1200; i++) {
                     body.prePhysicsTick(DT);
-                    space.update(DT, 0, 0x0);
-                    if (i >= steps - STEADY_WINDOW) {
-                        speed = Math.max(speed, body.getHSpeed());
-                    }
+                    space.update(DT, 0, 0);
+                    if (i >= 1200 - STEADY_WINDOW) speed = Math.max(speed, body.getHSpeed());
                 }
-                System.out.printf("[测量④] 前馈 %s、倍率 %.1f：稳态速率 %.4f m/s（解析值 %.4f m/s）%n",
-                        feedforward ? "开" : "关", modifier, speed, MechaWalkingAttr.V_REF * modifier);
+                assertEquals(io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr.DEFAULT_LEG.jogSpeed(),
+                        speed, 0.03f);
+            } finally {
+                space.destroy();
             }
         }
     }
@@ -456,7 +406,7 @@ class RigidBodyControllerMeasurementTest {
         space.addCollisionObject(staticBox(
                 new Vector3f(2f, height / 2f, 2f),
                 new Vector3f(0f, height / 2f, 4f), 0.5f));
-        MechaCharacter body = newController(space, true);
+        VirtualCharacterRig body = newController(space);
 
         int teleports = 0;
         float maxRise = 0f;
@@ -522,7 +472,7 @@ class RigidBodyControllerMeasurementTest {
     }
 
     /** 从 z = 0 沿本体前向直线前进 {@code maxSteps} 步。 */
-    private static LaneRun driveLane(MechaCharacter body, PhysicsSpace space, int maxSteps) {
+    private static LaneRun driveLane(VirtualCharacterRig body, PhysicsSpace space, int maxSteps) {
         int stepUps = 0;
         float maxFeet = Float.NEGATIVE_INFINITY;
         for (int i = 0; i < maxSteps; i++) {
@@ -566,7 +516,7 @@ class RigidBodyControllerMeasurementTest {
             stairsSpace.addCollisionObject(staticBox(new Vector3f(8f, 0.25f, 0.25f),
                     new Vector3f(0f, bottom + 0.75f, zFrom + 0.75f), 0.5f));
         }
-        LaneRun stairs = driveLane(newController(stairsSpace, true), stairsSpace, 900);
+        LaneRun stairs = driveLane(newController(stairsSpace), stairsSpace, 900);
 
         // 坡：绕 X 轴转过 10°，顶面过原点、朝 +Z 抬升，机体出生在原点正好站在坡面上
         PhysicsSpace rampSpace = newSpace();
@@ -575,7 +525,7 @@ class RigidBodyControllerMeasurementTest {
                 0f, -0.5f * (float) Math.cos(radians), 0.5f * (float) Math.sin(radians)), 0.5f);
         ramp.setPhysicsRotation(new Quaternion().fromAngleNormalAxis(-radians, Vector3f.UNIT_X));
         rampSpace.addCollisionObject(ramp);
-        LaneRun slope = driveLane(newController(rampSpace, true), rampSpace, 400);
+        LaneRun slope = driveLane(newController(rampSpace), rampSpace, 400);
 
         System.out.printf("[测量⑥] 楼梯（踏面 0.5 m、级高 0.5 m）与坡 10°（μ_eff = %.2f）：%n"
                         + "         楼梯：越障 %d 次，脚底最高 %.4f m，终态中心 z = %.4f%n"

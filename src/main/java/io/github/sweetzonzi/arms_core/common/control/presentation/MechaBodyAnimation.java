@@ -64,7 +64,8 @@ public final class MechaBodyAnimation implements IAnimatable<ArmsCore> {
     /** 服务端物理线程采样控制器的运动与输入。 */
     public void updateServerInputs(MechaControl control, float dt) {
         var body = control.getBody();
-        var velocity = body.getLinearVelocity(null);
+        var velocity = new com.jme3.math.Vector3f();
+        body.getHorizontalVelocity(velocity);
         var location = body.getPhysicsLocation(null);
         position = new Vec3(location.x, location.y, location.z);
         var input = control.getConditionSnapshot();

@@ -85,8 +85,10 @@ public final class LocomotionAssembly {
     private final JointTargetPose solver = new JointTargetPose();
     private Node root;
     private boolean declared;
+    /** 拆掉最后一个支撑件后仍记得需要实体腿，避免退回无腿也能站立的默认素体。 */
+    private boolean usesFootShapes;
     private List<LegDriveAttr> fallback = List.of();
-    private float mass;
+    final AssemblyMotion motion = new AssemblyMotion();
     private int modes;
 
     /** 旧机娘可提供兼容参数。载具传空表，普通的底盘和支架只提供连接与质量。 */
@@ -110,6 +112,7 @@ public final class LocomotionAssembly {
                 if (mask != 0) bindSupport(body, support, mask);
             });
         }
+        usesFootShapes |= !supports.isEmpty();
         fallback = declared ? List.of() : List.copyOf(legacyLegs);
         refresh();
     }
@@ -133,7 +136,7 @@ public final class LocomotionAssembly {
 
     /** 关节连通决定质量与几何，完好的路径决定主动能力。环路中一条路径损坏仍可经另一条供能。 */
     public int refresh() {
-        mass = 0f;
+        motion.clear();
         modes = 0;
         legs.clear();
         for (var node : members.values()) {
@@ -146,7 +149,7 @@ public final class LocomotionAssembly {
         pending.add(root);
         while (!pending.isEmpty()) {
             var node = pending.removeFirst();
-            mass += node.subPart.body.getMass();
+            motion.add(node.subPart.body);
             enqueue(node, false);
         }
         root.powered = true;
@@ -191,7 +194,11 @@ public final class LocomotionAssembly {
 
     public boolean isBound() { return root != null; }
 
-    public float supportedMass() { return mass; }
+    /** 本步物理连通的总质量（kg），包括损坏但未脱落的部件。 */
+    public float supportedMass() { return motion.mass(); }
+
+    /** 有显式足底几何的机体失去最后一条腿时，默认站高只能用于定位。 */
+    boolean requiresFootShape() { return usesFootShapes; }
 
     /** 只读视图，有效至下一次刷新。 */
     public List<LegDriveAttr> walkingLegs() { return view; }

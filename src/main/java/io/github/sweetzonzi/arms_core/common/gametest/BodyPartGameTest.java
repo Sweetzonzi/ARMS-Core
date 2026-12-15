@@ -295,22 +295,33 @@ public final class BodyPartGameTest {
                     helper.assertTrue(core.getPositionIntake().getIntakeCount() == 0, "普通前进不应触发外部位移摄入");
                     helper.assertTrue(core.getRootSubPart().getPosition().z > spawn.z,
                             "MM 的主线程采样应发布身体的前进位姿");
+                    var published = core.getRootSubPart().getPosition();
+                    var synced = core.getSyncedData().get(ArmsCore.DATA_POS);
+                    helper.assertTrue(synced.x == published.x && synced.z == published.z
+                                    && host.getX() == published.x && host.getZ() == published.z,
+                            "同步中心与宿主应取同一个根部件水平位置，根=" + published
+                                    + "，同步=" + synced + "，宿主=" + host.position());
                     sampleTurn(core, 60f, turn);
                 })
                 .thenWaitUntil(() -> helper.assertTrue(turn.isDone(), "等待核心跟随偏航" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> sampleTurn(core, -90f, rapidTurn))
                 .thenWaitUntil(() -> helper.assertTrue(rapidTurn.isDone(), "等待核心跟随 150° 急转" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> physics.submitImmediateTask(PPhase.PRE, () -> {
-                    // 模拟控制器小幅落位，走常规跟随路径，保留原有身体动量。
+                    // 只推真实身体，验证探针在求解后能读到外力造成的位移。
                     var controller = core.getBody();
-                    controller.setPhysicsLocation(controller.getPhysicsLocation(null).addLocal(0.3f, 0f, 0f));
+                    float before = root.getPhysicsLocation(null).x;
+                    for (var member : members) {
+                        member.body.applyCentralImpulse(new Vector3f(6f * member.body.getMass(), 0, 0));
+                    }
                     physics.submitDelayedTask(PPhase.POST, 5, () -> {
-                        stepError.complete(Math.abs(root.getPhysicsLocation(null).x - controller.getPhysicsLocation(null).x));
+                        float x = root.getPhysicsLocation(null).x;
+                        stepError.complete(x > before + 0.1f ? Math.abs(x - controller.getPhysicsLocation(null).x)
+                                : Float.POSITIVE_INFINITY);
                         return null;
                     });
                     return null;
                 }))
-                .thenWaitUntil(() -> helper.assertTrue(stepError.isDone(), "等待核心跟随控制器平移" + physicsWaitDetail(level, physics)))
+                .thenWaitUntil(() -> helper.assertTrue(stepError.isDone(), "等待探针采样身体平移" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> {
                     host.setPos(64, 180, 12);
                     physics.submitImmediateTask(PPhase.PRE, () -> {
@@ -322,7 +333,8 @@ public final class BodyPartGameTest {
                         return null;
                     });
                 })
-                .thenWaitUntil(() -> helper.assertTrue(warpError.isDone(), "等待宿主位移摄入" + physicsWaitDetail(level, physics)))
+                .thenWaitUntil(() -> helper.assertTrue(warpError.isDone() && core.getPositionIntake().getPin() == null,
+                        "等待传送后的根部件位姿交接" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> {
                     try {
                         var step = sample.join();
@@ -337,9 +349,13 @@ public final class BodyPartGameTest {
                                 "膝应受扰动转动，并保持限位和挂点约束：" + step);
                         helper.assertTrue(warpError.join() < 0.15f,
                                 "宿主传送时身体与控制器应整体移动，误差 " + warpError.join());
+                        var warpedRoot = core.getRootSubPart().getPosition();
+                        helper.assertTrue(Math.abs(warpedRoot.x - 64f) < 1f && host.getX() == warpedRoot.x
+                                        && core.getSyncedData().get(ArmsCore.DATA_POS).x == warpedRoot.x,
+                                "传送保护解除后宿主和同步中心应跟随新位置，根=" + warpedRoot + "，宿主=" + host.position());
                         var facing = turn.join();
                         var fastFacing = rapidTurn.join();
-                        ARMS.LOGGER.info("AllBody 跟随：60° 转向 {}，150° 急转 {}，0.3 m 平移误差 {} m，膝角 {} rad，挂点误差 {} m",
+                        ARMS.LOGGER.info("AllBody 跟随：60° 转向 {}，150° 急转 {}，受推平移误差 {} m，膝角 {} rad，挂点误差 {} m",
                                 facing, fastFacing, stepError.join(), step.kneeAngle(), step.pivotError());
                         helper.assertTrue(Math.abs(facing.controllerYaw - 60f) < 1f
                                         && Math.abs(Mth.wrapDegrees(facing.bodyForwardYaw - facing.controllerYaw)) < 8f,
@@ -348,7 +364,7 @@ public final class BodyPartGameTest {
                                         && Math.abs(Mth.wrapDegrees(fastFacing.bodyForwardYaw - fastFacing.controllerYaw)) < 8f,
                                 "急转后核心仍应跟随偏航：" + fastFacing);
                         helper.assertTrue(stepError.join() < 0.065f,
-                                "核心应在五个子步内跟上控制器平移，误差 " + stepError.join());
+                                "探针应在五个子步内跟上身体平移，误差 " + stepError.join());
                         helper.assertTrue(members.stream().allMatch(child ->
                                         ObjectManager.getDestroyableObject(level, child.getId()) == child),
                                 "ARMS 子部件应走 MM 的同步注册表");

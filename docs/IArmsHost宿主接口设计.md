@@ -109,7 +109,7 @@ public interface IArmsHost {
 **本接口采用 `apply*` 前缀。** 理由有两条：
 
 - 语义准确：`applyPose` 读作"把外部权威算出的位姿施加到本宿主"，而 `setPosition` 读作"设置本宿主的位置"——后者暗示宿主自己有位置状态可以独立设置，与"位姿权威在 KCC"这一事实相反。
-- 与本仓库既有词汇一致：位姿或运动产出的落地一律用 `apply`（`common/control/MechaControl.java#applyFacing`、`#applyMoveIntent`、`#applyLogicOutputToKcc`）。
+- 与本仓库既有词汇一致：位姿或运动产出的落地一律用 `apply`（`common/control/MechaControl.java#applyFacing`、`#applyMoveIntent`、`#applyLogicOutput`）。
 
 参数名 `controllerCenter` 同样是有意的：它让每个调用点都自带"这不是脚底坐标"的提示，并且把基准钉在**谁的中心**上——角色控制器那个碰撞体的中心，与碰撞体取什么形状无关（接口因此不随形体更换而失效）。
 

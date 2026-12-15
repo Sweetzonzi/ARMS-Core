@@ -537,7 +537,7 @@ D20 允许 `rootSubPart == null`，代价必须登记清楚，避免验收表出
 | 缺失 | 直接后果 | 恢复阶段 |
 |------|----------|----------|
 | 无 `body_root` 骨骼 | `extractAnimRootDelta()` 无可读对象，动画根位移恒为 0 | 阶段 4 |
-| 动画驱动转身未接入 | `animRootYawDelta` 无人写入，`MechaCharacter` 也不消费它。动画根骨骼的 Y 增量要先定义与视野权威的合成方式（叠加为随时间长回视野的偏移，或动画层活跃时暂停跟随）才能生效，见 `MechaCharacter.java#animRootYawDelta` | 阶段 4 |
+| 动画驱动转身未接入 | `animRootYawDelta` 无人写入，`MechaCharacter` 也不消费它。动画根骨骼的 Y 增量要先定义与视野权威的合成方式（叠加为随时间长回视野的偏移，或动画层活跃时暂停跟随）才能生效，见 `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacter.java:320 @ cfe38ee` | 阶段 4 |
 | 躯干朝向与控制器朝向解耦 | `DATA_YAW` 只承载控制器朝向；躯干朝向由 SubPart 通道承载、且受约束存在滞后（§1.1、D16），装配体接入前不存在，因此「躯干朝哪」无法验收 | 阶段 4 |
 | 无 `Part` 装配 | `ArmsCore.prePhysicsTick()` 第 ① 步空转；`getRootSubPart()` / `getAttr()` 返回 `null` | 阶段 4 |
 | 胶囊尺寸取阶段 0 的临时参数 | 与最终 `mech_chassis.json` 的 `controller` 段可能不一致，届时需回归一次手感 | 阶段 4 |
@@ -550,13 +550,13 @@ D20 允许 `rootSubPart == null`，代价必须登记清楚，避免验收表出
 本计划的阶段清单只覆盖「状态机怎么跑」与「状态怎么同步」，**不包含**「状态机的产出怎么变成物理效果」。
 这一层没有单独列项，实现它需要下面三项落地：速度倍率与闪避已落地，姿态轮廓受库约束阻塞。
 `MechaStateVariableKeys.java` 类注释里那句「MOVE_SPEED_MODIFIER，KCC 直接读取」是事实：该变量由
-`MechaStateActions.java#gaitWithModifier` 写入，由 `MechaControl.java#applyLogicOutputToKcc` 每物理步
+`MechaStateActions.java#gaitWithModifier` 写入，由 `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaControl.java:534 @ cfe38ee` 每物理步
 推给 KCC，`MechaCharacter` 据此缩放控制力。三项的落地位置与判据如下。
 
 | 产出 | 落地位置 | 语义 | 验证方式 |
 |------|----------|------|----------|
-| 速度倍率 `MOVE_SPEED_MODIFIER`（= posture.speedModifier × gait.baseSpeedModifier） | `MechaControl.java#applyLogicOutputToKcc` 读变量 → `MechaCharacter.java#setMoveSpeedModifier` 写入 → 在 `MechaCharacter.java#updateWalk` 里经 `MechaCharacter.java#controlForceScale` **缩放控制力**（地面与空中同一套系数） | 蹲伏 0.3、卧倒 0.1、硬直 0；稳态速率随倍率等比缩放（§3.12.1 下段）。**dodge 不写这一项**：闪避是一次速度矢量赋值而不是控制力，闪避期间保留进入前的倍率并仍可正常移动（`MechaStateActions.java#gaitPreservingModifier`） | 蹲伏倍率 0.3 下稳态速率 = 0.3 × 站立稳态速率 = 1.8 m/s，见 `MechaCharacterWalkPhysicsTest.java#moveSpeedModifierScalesTheEquilibriumSpeed`；dodge 不写倍率见 `GaitSubGraphsTest.java#dodgePreservesTheSpeedModifierAndKeepsMoving` |
-| 闪避 | `MechaControl.java#applyLogicOutputToKcc` 在进入 dodge 的那一物理步调用 → `MechaCharacter.java#requestDodgeImpulse` 累加闪避冲量矢量 `I_dodge·u`（轴 `u` 由 `MechaControl.java#resolveDodgeDirection` 给出）→ `MechaCharacter.java#updateWalk` 在下一步按 `Δv = I_dodge / m` 换算后把水平速度赋值到该轴上：`v' = (max(v·u, 0) + Δv)·u`，并清空待发标记 | 一次 **速度矢量赋值**：冲量 `I_dodge = 840 N·s`（`MechaControl.java#DODGE_IMPULSE`）经控制器质量换算（`MechaCharacter.java#getControllerMass`，素体 70 kg → Δv = 12 m/s），因此同一个冲量在越重的机体上效果越小——与跳跃的冲量相（`MechaJumpAttr.java#I_BASE`）同构。垂直于轴的动量整段抹掉、反向分量截断为 0，同向分量全部保留并叠加 Δv。同时开启 0.4 s 无敌窗口（`MechaCharacter.java#invulnerable`）。**位移是派生量**：地面无输入时按 μ·g 制动、地面按住输入时只扣内阻 c₀·g、空中没有摩擦因此更远 | `MechaCharacterWalkPhysicsTest.java#dodgeImpulseStepChangesTheVelocityVector`（从静止赋值得到 Δv 与后续的 μ·g 衰减）、`#dodgeImpulseIsDividedByTheControllerMass`（两倍质量 ⇔ 一半 Δv，`m × Δv` 两边相等）、`#dodgeKeepsTheSameDirectionComponentAndAddsTheImpulse`（同向保留并叠加）、`#dodgeAssignsTheVelocityVectorOntoTheDodgeAxis`（垂直分量归零）、`#dodgeReversesTheVelocityWhenItOpposesTheMotion`（反向得到干净的 Δv）、`#dodgeImpulseSurvivesTheAirCeiling` 与 `#airDodgeAssignsTheVelocityAndTakesOverTheCeiling`（赋值点在 `hSpeed` 之前，赋值结果成为空中天花板）、`#dodgeGoesFartherInTheAirThanOnTheGround`（无摩擦） |
+| 速度倍率 `MOVE_SPEED_MODIFIER`（= posture.speedModifier × gait.baseSpeedModifier） | `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaControl.java:534 @ cfe38ee` 读变量 → `MechaCharacter.java#setMoveSpeedModifier` 写入 → 在 `MechaCharacter.java#updateWalk` 里经 `MechaCharacter.java#controlForceScale` **缩放控制力**（地面与空中同一套系数） | 蹲伏 0.3、卧倒 0.1、硬直 0；稳态速率随倍率等比缩放（§3.12.1 下段）。**dodge 不写这一项**：闪避是一次速度矢量赋值而不是控制力，闪避期间保留进入前的倍率并仍可正常移动（`MechaStateActions.java#gaitPreservingModifier`） | 蹲伏倍率 0.3 下稳态速率 = 0.3 × 站立稳态速率 = 1.8 m/s，见 `MechaCharacterWalkPhysicsTest.java#moveSpeedModifierScalesTheEquilibriumSpeed`；dodge 不写倍率见 `GaitSubGraphsTest.java#dodgePreservesTheSpeedModifierAndKeepsMoving` |
+| 闪避 | `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaControl.java:534 @ cfe38ee` 在进入 dodge 的那一物理步调用 → `MechaCharacter.java#requestDodgeImpulse` 累加闪避冲量矢量 `I_dodge·u`（轴 `u` 由 `MechaControl.java#resolveDodgeDirection` 给出）→ `MechaCharacter.java#updateWalk` 在下一步按 `Δv = I_dodge / m` 换算后把水平速度赋值到该轴上：`v' = (max(v·u, 0) + Δv)·u`，并清空待发标记 | 一次 **速度矢量赋值**：冲量 `I_dodge = 840 N·s`（`MechaControl.java#DODGE_IMPULSE`）经控制器质量换算（`MechaCharacter.java#getControllerMass`，素体 70 kg → Δv = 12 m/s），因此同一个冲量在越重的机体上效果越小——与跳跃的冲量相（`MechaJumpAttr.java#I_BASE`）同构。垂直于轴的动量整段抹掉、反向分量截断为 0，同向分量全部保留并叠加 Δv。同时开启 0.4 s 无敌窗口（`MechaCharacter.java#invulnerable`）。**位移是派生量**：地面无输入时按 μ·g 制动、地面按住输入时只扣内阻 c₀·g、空中没有摩擦因此更远 | `MechaCharacterWalkPhysicsTest.java#dodgeImpulseStepChangesTheVelocityVector`（从静止赋值得到 Δv 与后续的 μ·g 衰减）、`#dodgeImpulseIsDividedByTheControllerMass`（两倍质量 ⇔ 一半 Δv，`m × Δv` 两边相等）、`#dodgeKeepsTheSameDirectionComponentAndAddsTheImpulse`（同向保留并叠加）、`#dodgeAssignsTheVelocityVectorOntoTheDodgeAxis`（垂直分量归零）、`#dodgeReversesTheVelocityWhenItOpposesTheMotion`（反向得到干净的 Δv）、`#dodgeImpulseSurvivesTheAirCeiling` 与 `#airDodgeAssignsTheVelocityAndTakesOverTheCeiling`（赋值点在 `hSpeed` 之前，赋值结果成为空中天花板）、`#dodgeGoesFartherInTheAirThanOnTheGround`（无摩擦） |
 | 姿态轮廓（蹲伏 / 卧倒的胶囊尺寸） | **未落地**；原因与两条走不通的路径见 §3.12.2 | — | 无 |
 
 **倍率必须乘在驱动力上，不能乘在净力上。** 均衡条件是「控制力 = 阻力之和」：乘在**净力**上不改变
@@ -567,8 +567,8 @@ D20 允许 `rootSubPart == null`，代价必须登记清楚，避免验收表出
 **顶速由力平衡给出，不另设速度上限。** 沿向分量上控制力与阻力相等即到顶：
 `v = k × P_base / (c₀ × m × g)`，平地裸机 = `v_ref` = 6.0 m/s（`MechaWalkingAttr.java#V_REF`）。
 抓地力 `μ × N` 钳制的是控制力本身（起步与转向的能力），不是顶速：匀速时控制力只需抵消约 19% 的
-F_max，远在抓地力上限之下。`MechaCharacter.java#equilibriumSpeed` 解同一个方程，供诊断
-（`MechaCharacter.java#debugGripTarget`）与空中天花板复用。完整模型见
+F_max，远在抓地力上限之下。`src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacter.java:745 @ cfe38ee` 解同一个方程，供诊断
+（`src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacter.java:727 @ cfe38ee`）与空中天花板复用。完整模型见
 `docs/角色控制器-行走物理设计.md` §3.5–§3.9。
 
 **闪避是一次速度矢量赋值，由通用力模型接管。** 记闪避轴为 `u`、赋值前的水平速度为 `v = a·u + w`，
@@ -604,7 +604,7 @@ F_max，远在抓地力上限之下。`MechaCharacter.java#equilibriumSpeed` 解
    → 不中止，但幽灵体内部状态被重置（`onGround()` 失效、姿态回落到 `air`、位移读出 0），
    且仍会在后续换形状时中止。
 
-因此 `MechaCharacter.applyPostureShape`（`MechaCharacter.java#applyPostureShape`）是 `@Deprecated` 且恒返回
+因此 `MechaCharacter.applyPostureShape`（`src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacter.java:712 @ cfe38ee`）是 `@Deprecated` 且恒返回
 `false` 的记录，**调用方不得接入**；`MechaControl.applyLogicOutputToKcc` 的第 ② 步已注释掉。
 `MechaBodyPreset` 里的姿态几何（`CROUCH_HEIGHT` / `PRONE_HEIGHT` / `MIN_BODY_HEIGHT` /
 `bodyHeightFor` / `halfTotalFor` / `newBodyShape(Posture)`）已就位，供将来走通时直接使用；
@@ -816,7 +816,7 @@ Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）
 |------|------|
 | `ArmsCore` 身份与同步容器（`SyncedDataHolder`） | `common/ArmsCore.java#ArmsCore`（类声明）、`#DATA_POS`、`#DATA_ENERGY`、`#newClientInstance`、`#prePhysicsTick`、`#enterPhysicsSpace` |
 | 逻辑状态跨线程出口 | `common/control/MechaControl.java#LogicStateSnapshot`、`#snapshotLogicState` |
-| 逻辑层产出到物理的落地（速度倍率 / 闪避） | `common/control/MechaControl.java#applyLogicOutputToKcc`、`#getMoveSpeedModifier`、`#resolveDodgeDirection`；`common/control/MechaCharacter.java#setMoveSpeedModifier`、`#controlForceScale`、`#requestDodgeImpulse`、`#consumeDodgeImpulse`、`#updateWalk`（闪避赋值与地面力律）、`#getHorizontalVelocity`、`#equilibriumSpeed`、`#getEffectiveFriction`；`common/control/state/graph/MechaStateActions.java#gaitPreservingModifier` |
+| 逻辑层产出到物理的落地（速度倍率 / 闪避） | `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaControl.java:534 @ cfe38ee`、`#getMoveSpeedModifier`、`#resolveDodgeDirection`；`common/control/MechaCharacter.java#setMoveSpeedModifier`、`#controlForceScale`、`#requestDodgeImpulse`、`#consumeDodgeImpulse`、`#updateWalk`（闪避赋值与地面力律）、`#getHorizontalVelocity`、`src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacter.java:745 @ cfe38ee`、`#getEffectiveFriction`；`common/control/state/graph/MechaStateActions.java#gaitPreservingModifier` |
 | 姿态几何（已就位但未接入）与退化形状兜底 | `common/control/attr/MechaBodyPreset.java#CROUCH_HEIGHT`、`#PRONE_HEIGHT`、`#MIN_BODY_HEIGHT`、`#bodyHeightFor`、`#halfTotalFor`、`#newBodyShape` |
 | 「在世 KCC 不可换形状」的库约束 | `../Libbulletjme/src/main/java/com/jme3/bullet/objects/PhysicsCharacter.java#setCollisionShape` |
 | 调试命令入口 | `common/command/ArmsCoreDebugCommand.java` |
@@ -833,9 +833,9 @@ Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）
 | `ENERGY` 定义与初值（快照字段来源） | `common/control/MechaControl.java#INITIAL_ENERGY`、`#MechaControl`（构造器初值）；`#logStateChanges`（posture/gait/vertical 的读取形态） |
 | 事件闩锁 | `common/control/MechaControl.java#pendingEventBuffer`、`#postEvent` |
 | `getRootSubPart()` / `getAttr()` 无调用方 | 全仓仅出现在 `MechaControlHolder.java#getRootSubPart`、`#getAttr`、`ArmsCore.java`（返回 `null` 的存根） |
-| `viewYaw` 的绝对朝向语义与唯一写入方 | `common/control/MechaCharacter.java#viewYaw`、`#setViewYaw`、`#normalizeViewYaw`、`#writeFacing`（每物理步把权威值落到刚体姿态上）、`#animRootYawDelta`（阶段 4 接入点，当前不参与合成）；`common/control/MechaControl.java#applyFacing` |
+| `viewYaw` 的绝对朝向语义与唯一写入方 | `common/control/MechaCharacter.java#viewYaw`、`#setViewYaw`、`#normalizeViewYaw`、`#writeFacing`（每物理步把权威值落到刚体姿态上）、`src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacter.java:320 @ cfe38ee`（阶段 4 接入点，当前不参与合成）；`common/control/MechaControl.java#applyFacing` |
 | 行走方向「意图 → 世界」的唯一变换点与闪避方向同源 | `common/control/MechaCharacter.java#setMoveIntent`、`#updateWalk`；`common/control/MechaControl.java#applyMoveIntent`、`#resolveDodgeDirection` |
-| 分离距离是一等量 | `common/control/MechaCharacter.java#separationDistance`、`#updateWalk`（`sepFactor` 折减） |
+| 分离距离是一等量 | `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacter.java:329 @ cfe38ee`、`common/control/MechaCharacter.java#updateWalk`（`sepFactor` 折减） |
 | 快照模式与跨线程决策 | `common/control/MechaConditionSnapshot.java#MechaConditionSnapshot`；`docs/下一步开发TODO.md` §4、§5.2 |
 | 单帧边沿不得丢失（TODO 条目） | `docs/下一步开发TODO.md` §3.3 |
 | `vertical` 子机条件 | `common/control/state/preset/VerticalSubGraphs.java#buildStandVert` |

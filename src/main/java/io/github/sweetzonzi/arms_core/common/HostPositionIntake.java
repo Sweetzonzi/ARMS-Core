@@ -453,7 +453,7 @@ public final class HostPositionIntake {
     /**
      * 当前 pin；没有生效的 pin 时返回 {@code null}。
      * <p>
-     * {@code syncToClients} 用它的目标填 {@code DATA_POS}，并在 {@code landed} 为真时解除；物理线程完成
+     * {@code syncToClients} 用它的目标填 {@code DATA_POS}，直到物理交接确认根位姿已包含传送。物理线程完成
      * warp 后经 {@link #markPinLanded()} 把 {@code landed} 翻起来。
      *
      * @return pin 的只读视图；无 pin 时为 {@code null}
@@ -479,7 +479,7 @@ public final class HostPositionIntake {
         }
     }
 
-    /** 物理线程：KCC 侧 warp 已执行，主线程下一次 {@code syncToClients} 可解除 pin。 */
+    /** 物理线程已整体传送身体，主线程须等到下一次物理交接再解除 pin。 */
     public void markPinLanded() {
         if (pinActive) {
             pinLanded = true;

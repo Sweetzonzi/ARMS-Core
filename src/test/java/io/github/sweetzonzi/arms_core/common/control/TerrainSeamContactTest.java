@@ -1079,9 +1079,9 @@ class TerrainSeamContactTest {
                                      boolean trace) {
         PhysicsSpace space = newSpace();
         build(space, terrain);
-        MechaCharacter body = new MechaCharacter(controllerShape(rimMargin), space);
+        VirtualCharacterRig body = new VirtualCharacterRig(controllerShape(rimMargin), space);
         body.setPhysicsLocation(new Vector3f(startX, SURFACE_Y + MechaBodyPreset.HALF_TOTAL, LANE_Z));
-        space.addCollisionObject(body);
+        body.enter();
 
         for (int i = 0; i < SETTLE_STEPS; i++) {
             body.prePhysicsTick(DT);
@@ -1431,10 +1431,10 @@ class TerrainSeamContactTest {
         configureTerrain(ledge);
         space.addCollisionObject(ledge);
 
-        MechaCharacter body = new MechaCharacter(controllerShape(rimMargin), space);
+        VirtualCharacterRig body = new VirtualCharacterRig(controllerShape(rimMargin), space);
         body.setPhysicsLocation(new Vector3f(
                 overhang, SURFACE_Y + MechaBodyPreset.HALF_TOTAL, LANE_Z));
-        space.addCollisionObject(body);
+        body.enter();
         if (space instanceof CorrectingSpace correcting) {
             correcting.setSubject(body);
             correcting.markSection(ledge);

@@ -97,11 +97,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 装配体创建包、调试命令）构造。
  * <p>
  * <b>线程模型</b>：构造与同步写入（{@link SynchedEntityData#set}）在主线程；
- * {@link #prePhysicsTick(float)} 只允许在物理线程调用，控制器刚体入世
- * （`setPhysicsLocation` + `addCollisionObject`）须经
- * `SparkLevel.submitImmediateTask` 投递。服务端控制器刚体的位姿与速度由主线程在
- * {@link #syncToClients()} 中直接读取（良性竞态，与 `DestroyableRigidObject.postTick()`
- * 同等接受）；逻辑层六项则走 {@link MechaControl.LogicStateSnapshot} 不可变发布。
+ * {@link #prePhysicsTick(float)} 和身体入世均在物理线程执行。主线程从根部件读取位置，
+ * 用同一轮交接的 {@link MechaCharacter.SyncState} 换算探针中心和宿主速度。
  *
  * @author Sweetzonzi
  */
@@ -121,7 +118,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     // 字段 id 由 defineId 的调用顺序（即下面的文本顺序）决定，因此只允许在末尾追加；
     // 删除、重排或在中间插入会让该位置之后的 id 全部平移，导致双端线上格式错配。
 
-    /** 控制器刚体的物理位置（世界坐标，控制器碰撞体中心） */
+    /** 由身体根和当前支撑偏移换算的探针中心（世界坐标） */
     public static final EntityDataAccessor<org.joml.Vector3f> DATA_POS =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.VECTOR3);
 
@@ -213,9 +210,8 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
      * 本缓冲让呈现位姿按<b>客户端 tick</b>前进、与到达事件无关；规则与三档余量的取舍见
      * {@link PoseDelayBuffer}。
      * <p>
-     * 消费者只有两个：客户端摆放本地玩家实体的
-     * {@code client/ClientHostPoseEvents.java#applySyncedPose}，以及取右端计算 LOD 距离的
-     * {@link MechaBodyAnimation#updateClientInputs}。
+     * 本缓冲提供站高换算后的中心 Y 和控制偏航。水平坐标直接取根部件的呈现位姿，
+     * 使本地宿主与身体即使遇到不同的包到达节奏也能共用水平位置。
      */
     private final @Nullable PoseDelayBuffer presentationPose;
 
@@ -370,7 +366,6 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             MechaCharacter body = new MechaCharacter(
                     controlAttr,
                     SparkLevel.getPhysicsLevel(level).getWorld());
-            attachContactHandlers(body);
             this.mechaControl = new MechaControl(this, body);
         } else {
             // 客户端也建编排器，但不给身体：表现层编排（常驻并行动画层、姿态状态机）住在它里面，
@@ -542,7 +537,8 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     }
 
     /**
-     * 取呈现区间的插值位置（控制器碰撞体中心，世界坐标）。
+     * 取呈现区间的探针中心（世界坐标）。水平位置与身体共用根部件的样本对，
+     * 竖直位置沿用服务端已扣除动态站高偏移的中心高度。
      *
      * @param partialTick 渲染部分 tick，{@code [0, 1)}；取 {@code 1f} 即区间右端
      * @param dest        输出（{@code org.joml.Vector3f}），避免渲染期分配
@@ -551,10 +547,13 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     public boolean lerpPresentationPosition(float partialTick, org.joml.@NotNull Vector3f dest) {
         PoseDelayBuffer buffer = this.presentationPose;
         if (buffer == null || !buffer.hasSample()) return false;
-        Vector3f from = buffer.left().getTranslation();
-        Vector3f to = buffer.right().getTranslation();
+        SubPart root = getRootSubPart();
+        Vector3f from = root.oldTransform.getTranslation();
+        Vector3f to = root.transform.getTranslation();
+        float fromY = buffer.left().getTranslation().y;
+        float toY = buffer.right().getTranslation().y;
         dest.set(from.x + (to.x - from.x) * partialTick,
-                from.y + (to.y - from.y) * partialTick,
+                fromY + (toY - fromY) * partialTick,
                 from.z + (to.z - from.z) * partialTick);
         return true;
     }
@@ -673,7 +672,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         control.finishPhysicsStep(dt);
         partMap.values().forEach(AbstractPart::onPrePhysicsTick);
         subsystemController.postAnimationPhysicsTick();
-        if (bodyPhysics != null) control.updateRootConstraint(bodyPhysics.rootConstraint());
+        if (bodyPhysics != null) control.updateRootConstraint(bodyPhysics.rootConstraint(), dt);
         // 调试录制：未开启时只是一次 volatile 读，开销可忽略（见 common/debug/MechaTelemetry）
         MechaTelemetry.onPhysicsStep(this, dt);
 
@@ -693,42 +692,24 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     /** 求解完成后由 Level 的物理 Post 相位调用。 */
     public void postPhysicsTick() {
         if (isRemoved || authoritative && !isInLevel()) return;
-        if (bodyPhysics != null) bodyPhysics.rootConstraint().followRootHorizontal();
+        if (bodyPhysics != null) mechaControl.sampleBody();
         subsystemController.postPhysicsTick();
         partMap.values().forEach(AbstractPart::onPostPhysicsTick);
     }
 
-    /**
-     * 物理线程：设置出生点，在同一任务中加入控制器、身体与约束。
-     * <p>
-     * 刚体的位置就是宿主实体的位置（{@code common/ArmsCoreServerEvents.java#applyPoseToHost} 每 tick
-     * 把它写进宿主），因此本方法只负责「入世」这一次设置，<b>不记录任何兜底锚点</b>：以出生点为锚点、
-     * 偏移超限就把控制器 warp 回去，会把一个正在正常行走的机体拉回出生点，与「刚体位置即玩家位置」直接
-     * 冲突。
-     * <p>
-     * 位置先写、后入世：{@code MechaCharacter} 的构造不读物理空间，重力与扫掠都在入世之后才解析得到，
-     * 因此这两步的先后不影响力模型。
-     *
-     * @param controllerCenter 控制器碰撞体中心的世界坐标（不是脚底坐标）
-     */
+    /** 在物理线程一次性定位身体。探针保留在空间外，避免额外质量和重复的碰撞响应。 */
     public synchronized void enterPhysicsSpace(Vector3f controllerCenter) {
         if (!authoritative || isRemoved || isInLevel()) return;
         var space = SparkLevel.getPhysicsLevel(level).getWorld();
         MechaCharacter body = getBody();
-        body.setPhysicsLocation(controllerCenter);
+        body.warp(controllerCenter);
         var physicalBody = new ArmsBodyPhysics(corePart, partMap.values(), body, controlAttr.coreHeightOffset());
         try {
-            // owner 让碰撞过滤能从控制器刚体反查到本装配体；名字先固定，setOwner 用它做索引键。
-            body.name = "controller";
-            PhysicsBodyExtensionKt.setOwner(body, this);
-            space.addCollisionObject(body);
             physicalBody.enter(space);
             bodyPhysics = physicalBody;
             inPhysicsSpace.set(true);
         } catch (RuntimeException | Error failure) {
             physicalBody.leave(space);
-            if (body.isInWorld()) space.removeCollisionObject(body);
-            PhysicsBodyExtensionKt.setOwner(body, null);
             physicalBody.release();
             throw failure;
         }
@@ -964,7 +945,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
 
     @Override
     public void activatePhysics() {
-        if (authoritative) getBody().activate();
+        if (authoritative) getRootSubPart().body.activate();
     }
 
     @Override
@@ -979,6 +960,11 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             return synced == null ? 0 : synced.availableModes();
         }
         return MechaControlHolder.super.getAvailableLocomotionModes();
+    }
+
+    /** 收起的轮足不参与步行扫掠和地形接触，躯干仍由自身的碰撞配置决定。 */
+    public static boolean driveTerrainOnly(SubPart child) {
+        return child.part instanceof BodyPart && child.part.variant.tags.contains(DRIVE_TERRAIN);
     }
 
     /** 即时查询。物理步内直接使用控制层在帧首汇总的质量。 */
@@ -1037,10 +1023,8 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
      * @return true 表示保留这条接触
      */
     private boolean allowContact(PhysicsBodyEvent.Collide event) {
-        // 只在行驶时启用身体声明的地形接触。控制器的支撑和普通挂件的碰撞保持原样。
         if (event.getO2().getCollisionGroup() == CollisionGroups.TERRAIN
-                && event.getO1().getUserObject() instanceof SubPart child && child.part instanceof BodyPart
-                && child.part.variant.tags.contains(DRIVE_TERRAIN)) {
+                && event.getO1().getUserObject() instanceof SubPart child && driveTerrainOnly(child)) {
             return mechaControl.getCurrentLocomotionMode() == LocomotionMode.DRIVE;
         }
         IPartAssembly vehicle = riddenAssembly;
@@ -1189,8 +1173,6 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
                     bodyPhysics.leave(space);
                     bodyPhysics.release();
                 }
-                if (getBody().isInWorld()) space.removeCollisionObject(getBody());
-                PhysicsBodyExtensionKt.setOwner(getBody(), null);
                 bodyPhysics = null;
                 inPhysicsSpace.set(false);
                 java.util.Objects.requireNonNull(level.getServer()).execute(this::releaseMembers);
@@ -1211,7 +1193,6 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             bodyPhysics.release();
             bodyPhysics = null;
         }
-        if (authoritative) PhysicsBodyExtensionKt.setOwner(getBody(), null);
         releaseMembers();
     }
 

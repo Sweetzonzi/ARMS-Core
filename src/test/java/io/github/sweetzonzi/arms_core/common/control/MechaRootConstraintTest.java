@@ -1,7 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
 import com.jme3.bullet.PhysicsSpace;
-import com.jme3.bullet.PhysicsTickListener;
 import com.jme3.bullet.RotationOrder;
 import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape;
@@ -78,18 +77,6 @@ class MechaRootConstraintTest {
     }
 
     @Test
-    void walkSupportReplacesOnlyVerticalAnimation() {
-        var constraint = new MechaRootConstraint(controller, root, 0.3f);
-        var pose = new Transform(new Vector3f(0.1f, -0.3f, 0.2f), new Quaternion());
-        constraint.followControllerStep(pose, -0.2f);
-        var target = constraint.anchor().getPhysicsLocation(null);
-        assertEquals(-0.2f, target.y, 1e-5f);
-        assertEquals(-0.1f, target.x, 1e-5f);
-        assertEquals(-0.2f, target.z, 1e-5f);
-        constraint.release();
-    }
-
-    @Test
     void controllerUsesHolderDimensionsAndMass() {
         var attr = new MechaControlAttr(0.7f, 3.6f, 180f, 0.8f, -0.2f);
         var body = new MechaCharacter(attr, space);
@@ -118,59 +105,43 @@ class MechaRootConstraintTest {
         assertEquals(0, constraint.anchor().countJoints());
     }
 
+
     @Test
-    void switchingPolicyOnlyReleasesHorizontalTranslation() {
+    void unilateralFloorLetsImpactsLiftAndTranslateTheRoot() {
         space.setGravity(Vector3f.ZERO);
         root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0f));
         space.addCollisionObject(root);
         var constraint = new MechaRootConstraint(controller, root, 0f);
         constraint.enter(space);
-        var joint = (New6Dof) root.listJoints()[0];
-        assertLimits(joint, false);
-        constraint.setPolicy(MechaRootConstraint.Policy.HORIZONTAL_FREE);
-        assertLimits(joint, true);
+        var pose = new Transform(new Vector3f(), new Quaternion().fromAngles(-0.4f, 0f, 0.3f));
         root.setLinearVelocity(new Vector3f(2f, 3f, -4f));
         for (int i = 0; i < 10; i++) {
-            constraint.followControllerStep();
+            constraint.followControllerStep(pose, 0f, 0f);
             space.update(0.01f, 0, 0);
         }
-        var position = root.getPhysicsLocation(null);
-        assertEquals(0.2f, position.x, 1e-4f);
-        assertEquals(0f, position.y, 1e-4f);
-        assertEquals(-0.4f, position.z, 1e-4f);
-        controller.setPhysicsLocation(position);
-        constraint.setPolicy(MechaRootConstraint.Policy.LOCKED);
-        assertLimits(joint, false);
-        constraint.followControllerStep();
-        space.update(0.01f, 0, 0);
-        assertEquals(0f, root.getLinearVelocity(null).length(), 1e-4f);
+        assertEquals(0f, root.getPhysicsLocation(null).distance(new Vector3f(0.2f, 0.3f, -0.4f)), 1e-4f);
+        assertTrue(constraint.isSupporting());
+        constraint.followControllerStep(pose, Float.NaN, 0f);
+        assertFalse(constraint.isSupporting());
         constraint.leave(space);
         constraint.release();
     }
 
     @Test
-    void localAnimationFollowsHeadingWithoutMovingControllerOrAccumulating() {
-        controller.setPhysicsLocation(new Vector3f(3, 4, 5));
-        controller.setPhysicsRotation(new Quaternion().fromAngles(0f, (float) Math.PI / 2, 0f));
-        var constraint = new MechaRootConstraint(controller, root, 0.5f);
-        var base = constraint.anchor().getTransform(null);
-        root.setPhysicsTransform(base);
-        var pose = new Transform(new Vector3f(0.2f, -0.3f, 0.4f), new Quaternion().fromAngles(-0.6f, 0.1f, 0.2f));
-        for (int i = 0; i < 10; i++) constraint.followControllerStep(pose);
-        var anchor = constraint.anchor().getTransform(null);
-        assertEquals(0f, anchor.getTranslation().distance(new Vector3f(2.6f, 4.2f, 5.2f)), 1e-5f);
-        assertRotation(base.getRotation().mult(pose.getRotation()), anchor.getRotation());
-        assertEquals(new Vector3f(3, 4, 5), controller.getPhysicsLocation(null));
-        var velocity = constraint.anchorAngularVelocity(null);
-        assertTrue(velocity.z < -10f && velocity.length() <= 40f);
-        constraint.followControllerStep();
-        assertEquals(base.getTranslation(), constraint.anchor().getPhysicsLocation(null));
-        assertRotation(base.getRotation(), constraint.anchor().getPhysicsRotation(null));
+    void warpMovesOnlyAnchorAndDropsStaleSupport() {
+        var constraint = new MechaRootConstraint(controller, root, 0f);
+        constraint.followControllerStep(Transform.IDENTITY, 3f, 2f);
+        assertEquals(2f, constraint.anchorLinearVelocity(null).y);
+        constraint.warp(new Vector3f(10, 2, -1));
+        assertFalse(constraint.isSupporting());
+        assertEquals(new Vector3f(10, 5, -1), constraint.anchor().getPhysicsLocation(null));
+        assertEquals(Vector3f.ZERO, constraint.anchorLinearVelocity(null));
+        assertEquals(Vector3f.ZERO, root.getPhysicsLocation(null));
         constraint.release();
     }
 
     @Test
-    void lockedRootConvergesToAnimatedPoseAndReturnsToRestUnderGravity() {
+    void supportedRootConvergesToAnimatedPoseAndReturnsToRestUnderGravity() {
         var constraint = new MechaRootConstraint(controller, root, 0.1f);
         var base = constraint.anchor().getTransform(null);
         root.setPhysicsTransform(base);
@@ -179,7 +150,7 @@ class MechaRootConstraintTest {
         var pose = new Transform(new Vector3f(0.07f, -0.08f, 0.03f), new Quaternion().fromAngles(-0.56f, -0.15f, -0.08f));
         for (var target : new Transform[]{pose, Transform.IDENTITY}) {
             for (int i = 0; i < 80; i++) {
-                constraint.followControllerStep(target);
+                constraint.followControllerStep(target, 0.1f, 0f);
                 space.update(0.01f, 0, 0);
             }
             assertEquals(0f, root.getPhysicsLocation(null).distance(constraint.anchor().getPhysicsLocation(null)), 1e-4f);
@@ -189,174 +160,8 @@ class MechaRootConstraintTest {
         constraint.release();
     }
 
-    @Test
-    void tiltedBodySlidesAlongWorldHorizontalPlane() {
-        space.setGravity(Vector3f.ZERO);
-        controller.setPhysicsRotation(new Quaternion().fromAngles(0f, 0.7f, 0f));
-        var constraint = new MechaRootConstraint(controller, root, 0f);
-        var base = constraint.anchor().getTransform(null);
-        root.setPhysicsTransform(base);
-        space.addCollisionObject(root);
-        constraint.enter(space);
-        constraint.setPolicy(MechaRootConstraint.Policy.HORIZONTAL_FREE);
-        var pose = new Transform(new Vector3f(3f, -0.2f, -2f), new Quaternion().fromAngles(-0.6f, 0.2f, 0.1f));
-        root.setLinearVelocity(new Vector3f(2f, 0f, -4f));
-        for (int i = 0; i < 80; i++) {
-            constraint.followControllerStep(pose);
-            space.update(0.01f, 0, 0);
-        }
-        assertEquals(0f, root.getPhysicsLocation(null).distance(new Vector3f(1.6f, -0.2f, -3.2f)), 1e-4f);
-        assertRotation(base.getRotation().mult(pose.getRotation()), root.getPhysicsRotation(null));
-        constraint.setPolicy(MechaRootConstraint.Policy.LOCKED);
-        assertLimits((New6Dof) root.listJoints()[0], false);
-        constraint.leave(space);
-        constraint.release();
-    }
-
-    @Test
-    void stepLiftChangesSpringCompressionWithoutInventingDampingVelocity() {
-        space.setGravity(Vector3f.ZERO);
-        var constraint = new MechaRootConstraint(controller, root, 0f);
-        root.setPhysicsTransform(constraint.anchor().getTransform(null));
-        space.addCollisionObject(root);
-        constraint.enter(space);
-        constraint.setPolicy(MechaRootConstraint.Policy.HORIZONTAL_FREE_Y_SPRING);
-        // 与游戏相同，必须在 Bullet 内部的 Pre 回调里写速度。每次 update 前写会被差分覆盖。
-        space.addTickListener(new PhysicsTickListener() {
-            @Override public void prePhysicsTick(PhysicsSpace physicsSpace, float dt) { constraint.followControllerStep(); }
-            @Override public void physicsTick(PhysicsSpace physicsSpace, float dt) {}
-        });
-        assertEquals(-0.981f, accelerationAtHeight(0f), 0.002f);
-        assertEquals(19.019f, accelerationAtHeight(0.05f), 0.002f);
-        assertEquals(19.019f, accelerationAtHeight(0.05f), 0.002f);
-        assertEquals(29.019f, accelerationAtHeight(1f), 0.002f);
-        controller.setLinearVelocity(new Vector3f(0f, 0.25f, 0f));
-        assertEquals(7.019f, accelerationAtHeight(0f), 0.002f);
-        controller.setLinearVelocity(Vector3f.ZERO);
-        constraint.setPolicy(MechaRootConstraint.Policy.HORIZONTAL_FREE_Y_SPRING, 2f * root.getMass());
-        assertEquals(-1.962f, accelerationAtHeight(0f), 0.002f);
-        constraint.relock(Transform.IDENTITY);
-        assertLimits((New6Dof) root.listJoints()[0], false);
-        assertEquals(0f, accelerationAtHeight(0f), 0.002f);
-        constraint.leave(space);
-        constraint.release();
-    }
-
-    private float accelerationAtHeight(float height) {
-        controller.setPhysicsLocation(new Vector3f(0f, height, 0f));
-        root.setPhysicsLocation(Vector3f.ZERO);
-        root.setLinearVelocity(Vector3f.ZERO);
-        space.update(0.01f, 0, false, true, false, true);
-        return root.getLinearVelocity(null).y / 0.01f;
-    }
-
-    @Test
-    void springSupportsAHeavyAssemblyOnALightRoot() {
-        space.setGravity(Vector3f.ZERO);
-        root.setMass(16f);
-        var rest = new PhysicsRigidBody(new BoxCollisionShape(0.1f), 57f);
-        var constraint = new MechaRootConstraint(controller, root, 0f);
-        root.setPhysicsTransform(constraint.anchor().getTransform(null));
-        rest.setPhysicsTransform(root.getTransform(null));
-        root.addToIgnoreList(rest);
-        space.addCollisionObject(root);
-        space.addCollisionObject(rest);
-        constraint.enter(space);
-        constraint.setPolicy(MechaRootConstraint.Policy.HORIZONTAL_FREE_Y_SPRING, 73f);
-        var link = new New6Dof(root, rest, Vector3f.ZERO, Vector3f.ZERO,
-                new Matrix3f(), new Matrix3f(), RotationOrder.YXZ);
-        space.addJoint(link);
-        space.addTickListener(new PhysicsTickListener() {
-            @Override public void prePhysicsTick(PhysicsSpace physicsSpace, float dt) { constraint.followControllerStep(); }
-            @Override public void physicsTick(PhysicsSpace physicsSpace, float dt) {}
-        });
-        space.update(0.01f, 0, false, true, false, true);
-        float acceleration = (16f * root.getLinearVelocity(null).y + 57f * rest.getLinearVelocity(null).y) / 0.73f;
-        assertEquals(-0.981f, acceleration, 0.002f);
-        space.setGravity(new Vector3f(0f, -9.81f, 0f));
-        for (int i = 0; i < 180; i++) space.update(0.01f, 0, false, true, false, true);
-        assertEquals(-0.02698f, root.getPhysicsLocation(null).y, 0.002f);
-        assertEquals(0f, root.getLinearVelocity(null).y, 0.002f);
-        space.removeJoint(link);
-        link.destroy();
-        constraint.leave(space);
-        constraint.release();
-    }
-
-    @Test
-    void horizontalHandoffPreservesHeightAndAccountsForAnimationOnRelock() {
-        controller.setPhysicsLocation(new Vector3f(1, 2, 3));
-        controller.setLinearVelocity(new Vector3f(0, 4, 0));
-        var constraint = new MechaRootConstraint(controller, root, 0f);
-        constraint.setPolicy(MechaRootConstraint.Policy.HORIZONTAL_FREE_Y_SPRING);
-        root.setPhysicsLocation(new Vector3f(8, 1, -3));
-        root.setLinearVelocity(new Vector3f(2, -1, 5));
-        constraint.followRootHorizontal();
-        assertEquals(new Vector3f(8, 2, -3), controller.getPhysicsLocation(null));
-        assertEquals(new Vector3f(2, 4, 5), controller.getLinearVelocity(null));
-        var pose = new Transform(new Vector3f(0.5f, 0f, 0.25f), new Quaternion());
-        constraint.relock(pose);
-        constraint.followControllerStep(pose);
-        assertEquals(new Vector3f(8, 2, -3), constraint.anchor().getPhysicsLocation(null));
-        constraint.followRootHorizontal();
-        assertEquals(new Vector3f(8.5f, 2, -2.75f), controller.getPhysicsLocation(null));
-        constraint.release();
-    }
-
-    @Test
-    void driveSkipsWalkForcesAndSharesDodgeImpulseOnce() {
-        var character = new MechaCharacter(MechaControlAttr.DEFAULT, space);
-        space.addCollisionObject(character);
-        character.setMoveIntent(1f, 0f);
-        character.requestDodgeImpulse(1f, 0f, 100f, 0.4f);
-        character.prePhysicsTick(0.01f, root);
-        assertEquals(100f / root.getMass(), root.getLinearVelocity(null).x, 1e-5f);
-        assertEquals(100f / character.getMass(), character.getLinearVelocity(null).x, 1e-5f);
-        assertEquals(Vector3f.ZERO, character.getLastAppliedForce());
-        character.prePhysicsTick(0.01f, root);
-        assertEquals(100f / root.getMass(), root.getLinearVelocity(null).x, 1e-5f);
-        character.prePhysicsTick(0.01f);
-        assertTrue(character.getLastAppliedForce().length() > 0f);
-    }
-
     private static void assertRotation(Quaternion expected, Quaternion actual) {
         var difference = expected.inverse().mult(actual);
         assertEquals(1f, Math.abs(difference.getW()), 1e-6f, () -> expected + " vs " + actual);
-    }
-
-    private static void assertLimits(New6Dof joint, boolean horizontalFree) {
-        for (int axis = 0; axis < 6; axis++) {
-            float lower = joint.get(MotorParam.LowerLimit, axis);
-            float upper = joint.get(MotorParam.UpperLimit, axis);
-            if (horizontalFree && (axis == 0 || axis == 2)) assertTrue(lower > upper);
-            else {
-                assertEquals(0f, lower, 1e-6f);
-                assertEquals(0f, upper, 1e-6f);
-            }
-        }
-    }
-
-    @Test
-    void anchorPreservesFacingHeightCompensationAndWarp() {
-        controller.setPhysicsLocation(new Vector3f(3, 4, 5));
-        controller.setLinearVelocity(new Vector3f(1, 2, 3));
-        var constraint = new MechaRootConstraint(controller, root, -0.5f);
-        var anchor = constraint.anchor();
-        assertEquals(new Vector3f(3, 3.5f, 5), anchor.getPhysicsLocation(null));
-        assertEquals(-1f, anchor.getPhysicsRotationMatrix(null).get(2, 2), 1e-6f);
-        root.setPhysicsTransform(anchor.getTransform(null));
-        root.setPhysicsLocation(new Vector3f(-20, 3.4f, 5));
-        constraint.followControllerStep();
-        assertEquals(6f, constraint.anchorLinearVelocity(null).subtractLocal(1, 2, 3).length(), 1e-5f);
-        constraint.setPolicy(MechaRootConstraint.Policy.HORIZONTAL_FREE);
-        constraint.followControllerStep();
-        assertEquals(4.5f, constraint.anchorLinearVelocity(null).y, 1e-5f);
-        assertEquals(1f, constraint.anchorLinearVelocity(null).x, 1e-5f);
-        constraint.warp(new Vector3f(10, 2, -1));
-        assertEquals(new Vector3f(13, 5.5f, 4), anchor.getPhysicsLocation(null));
-        assertEquals(controller.getLinearVelocity(null), constraint.anchorLinearVelocity(null));
-        assertEquals(new Vector3f(-20, 3.4f, 5), root.getPhysicsLocation(null));
-        constraint.leave(space);
-        constraint.release();
     }
 }

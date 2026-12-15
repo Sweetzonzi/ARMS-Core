@@ -6,7 +6,6 @@
     "scale": 0.7,
     "textures": "arms_core:textures/part/regular.png",
     "tags": [
-      "arms_core:drive_terrain",
       "arms_core:regular/torso"
     ],
     "sub_parts": {

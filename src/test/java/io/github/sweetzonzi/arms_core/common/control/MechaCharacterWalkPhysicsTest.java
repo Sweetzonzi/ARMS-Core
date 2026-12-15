@@ -48,7 +48,7 @@ class MechaCharacterWalkPhysicsTest {
     private static final float CRUISE = MechaWalkingAttr.V_REF;
 
     private PhysicsSpace space;
-    private MechaCharacter kcc;
+    private VirtualCharacterRig kcc;
 
     /**
      * 一块静态盒子。碰撞组必须显式设置：{@code PhysicsCollisionObject} 默认组与掩码都是
@@ -70,14 +70,14 @@ class MechaCharacterWalkPhysicsTest {
 
         // 覆写 getBoostForce() 返回 0：屏蔽助推窗口、只保留冲量相，使空中力学断言
         // （水平速度继承、空中转向、空中闪避）与助推无关
-        kcc = new MechaCharacter(MechaBodyPreset.newBodyShape(), space) {
+        kcc = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), space) {
             @Override
             protected float getBoostForce() {
                 return 0f;
             }
         };
         kcc.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-        space.addCollisionObject(kcc);
+        kcc.enter();
     }
 
     /** 跑 {@code steps} 个物理步。 */
@@ -90,7 +90,7 @@ class MechaCharacterWalkPhysicsTest {
 
     /** 当前水平速率 (m/s)。 */
     private float hSpeed() {
-        return kcc.getHSpeed(DT);
+        return kcc.getHSpeed();
     }
 
     /** 直接把水平速度设成 (vx, vz) 的 m/s 值（KCC 的 XZ 要传位移，这里代换算好）。 */
@@ -264,7 +264,7 @@ class MechaCharacterWalkPhysicsTest {
 
         float minAirSpeed = Float.MAX_VALUE;
         int airborneSteps = 0;
-        for (int i = 0; i < 200 && !kcc.onGround(); i++) {
+        for (int i = 0; i < 200 && !kcc.isOnGround(); i++) {
             step(1);
             minAirSpeed = Math.min(minAirSpeed, hSpeed());
             airborneSteps++;
@@ -292,7 +292,7 @@ class MechaCharacterWalkPhysicsTest {
         // 起跳后改成纯左移（yaw=0 面向 +Z 时左移 = +X）
         kcc.setMoveIntent(0f, 1f);
         int steered = 0;
-        for (int i = 0; i < 80 && !kcc.onGround(); i++) {
+        for (int i = 0; i < 80 && !kcc.isOnGround(); i++) {
             step(1);
             steered++;
         }
@@ -318,7 +318,7 @@ class MechaCharacterWalkPhysicsTest {
         tapJump();
 
         float maxAirSpeed = 0f;
-        for (int i = 0; i < 200 && !kcc.onGround(); i++) {
+        for (int i = 0; i < 200 && !kcc.isOnGround(); i++) {
             step(1);
             maxAirSpeed = Math.max(maxAirSpeed, hSpeed());
         }
@@ -390,14 +390,14 @@ class MechaCharacterWalkPhysicsTest {
         PhysicsSpace heavySpace = new PhysicsSpace(
                 new Vector3f(-500f, -500f, -500f), new Vector3f(500f, 500f, 500f));
         heavySpace.addCollisionObject(staticBox(new Vector3f(400f, 0.5f, 400f), new Vector3f(0f, -0.5f, 0f)));
-        MechaCharacter heavy = new MechaCharacter(MechaBodyPreset.newBodyShape(), heavySpace) {
+        VirtualCharacterRig heavy = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), heavySpace) {
             @Override
             public float getControllerMass() {
                 return doubleMass;
             }
         };
         heavy.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-        heavySpace.addCollisionObject(heavy);
+        heavy.enter();
 
         float brakePerStep = MechaWalkingAttr.MU_NAKED * MechaWalkingAttr.GRAVITY * DT;
 
@@ -495,7 +495,7 @@ class MechaCharacterWalkPhysicsTest {
         kcc.setMoveIntent(0f, 1f);
         step(2);
         tapJump();
-        assertFalse(kcc.onGround(), "先决条件：应已离地");
+        assertFalse(kcc.isOnGround(), "先决条件：应已离地");
 
         // 输入沿 +Z（闪避轴同向），进入速度沿 +X：赋值把 +X 的分量整段抹掉
         kcc.setMoveIntent(1f, 0f);
@@ -523,7 +523,7 @@ class MechaCharacterWalkPhysicsTest {
         step(2);
 
         tapJump();
-        assertFalse(kcc.onGround(), "先决条件：应已离地");
+        assertFalse(kcc.isOnGround(), "先决条件：应已离地");
 
         kcc.setMoveIntent(0f, 0f); // 松开输入：唯一会改变速率的就是这次闪避
         setHorizontalVelocity(0f, 0f);
@@ -557,7 +557,7 @@ class MechaCharacterWalkPhysicsTest {
         kcc.setMoveIntent(0f, 1f);
         step(2);
         tapJump();
-        assertFalse(kcc.onGround(), "先决条件：应已离地");
+        assertFalse(kcc.isOnGround(), "先决条件：应已离地");
 
         kcc.setMoveIntent(0f, 0f);
         setHorizontalVelocity(0f, 0f);
@@ -578,7 +578,7 @@ class MechaCharacterWalkPhysicsTest {
     // ═══════════════════════════════════════════════
 
     /** 一个独立的物理空间 + 地面 + 角色，用于助推窗口生效的力学测试。 */
-    private record Rig(PhysicsSpace space, MechaCharacter body) {
+    private record Rig(PhysicsSpace space, VirtualCharacterRig body) {
     }
 
     /**
@@ -590,7 +590,7 @@ class MechaCharacterWalkPhysicsTest {
         PhysicsSpace rigSpace = new PhysicsSpace(
                 new Vector3f(-500f, -500f, -500f), new Vector3f(500f, 500f, 500f));
         rigSpace.addCollisionObject(staticBox(new Vector3f(400f, 0.5f, 400f), new Vector3f(0f, -0.5f, 0f)));
-        MechaCharacter body = new MechaCharacter(MechaBodyPreset.newBodyShape(), rigSpace) {
+        VirtualCharacterRig body = new VirtualCharacterRig(MechaBodyPreset.newBodyShape(), rigSpace) {
             @Override
             public float getControllerMass() {
                 return mass;
@@ -602,7 +602,7 @@ class MechaCharacterWalkPhysicsTest {
             }
         };
         body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-        rigSpace.addCollisionObject(body);
+        body.enter();
         return new Rig(rigSpace, body);
     }
 
@@ -630,7 +630,7 @@ class MechaCharacterWalkPhysicsTest {
         for (int i = 0; i < 400; i++) {
             stepRig(rig, 1);
             maxRise = Math.max(maxRise, rig.body().getPhysicsLocation(null).y - y0);
-            if (i > 2 && rig.body().onGround()) break;
+            if (i > 2 && rig.body().isOnGround()) break;
         }
         return maxRise;
     }
@@ -651,7 +651,7 @@ class MechaCharacterWalkPhysicsTest {
 
         float maxRise = 0f;
         int upSteps = 0;
-        for (int i = 0; i < 300 && !rig.body().onGround(); i++) {
+        for (int i = 0; i < 300 && !rig.body().isOnGround(); i++) {
             stepRig(rig, 1);
             maxRise = Math.max(maxRise, rig.body().getPhysicsLocation(null).y - y0);
             if (rig.body().getLinearVelocity(null).y > 0f) upSteps++;
