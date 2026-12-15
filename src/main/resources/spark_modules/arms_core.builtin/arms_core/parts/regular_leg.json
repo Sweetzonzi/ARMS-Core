@@ -10,9 +10,25 @@
         "arms_core:regular/leg",
         "arms_core:regular/left"
       ],
-      "locomotion_modes": [
-        "walk"
-      ],
+      "locomotion": {
+        "supports": {
+          "sole": {
+            "sub_part": "shin",
+            "hit_box": "LeftShinHitBox"
+          }
+        },
+        "walk": {
+          "supports": [
+            "sole"
+          ],
+          "max_force": 350,
+          "drag_limit": 350,
+          "walk_speed": 1.6,
+          "jog_speed": 4.317,
+          "sprint_speed": 5.612,
+          "brake_assist": 1.0
+        }
+      },
       "sub_parts": {
         "thigh": {
           "start_bone": "ARMS_LeftThigh",
@@ -79,9 +95,25 @@
         "arms_core:regular/leg",
         "arms_core:regular/right"
       ],
-      "locomotion_modes": [
-        "walk"
-      ],
+      "locomotion": {
+        "supports": {
+          "sole": {
+            "sub_part": "shin",
+            "hit_box": "RightShinHitBox"
+          }
+        },
+        "walk": {
+          "supports": [
+            "sole"
+          ],
+          "max_force": 350,
+          "drag_limit": 350,
+          "walk_speed": 1.6,
+          "jog_speed": 4.317,
+          "sprint_speed": 5.612,
+          "brake_assist": 1.0
+        }
+      },
       "sub_parts": {
         "thigh": {
           "start_bone": "ARMS_RightThigh",

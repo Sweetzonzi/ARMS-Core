@@ -15,6 +15,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyAssembly;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
+import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrameModule;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
@@ -57,7 +58,8 @@ public final class RegularFrameGameTest {
                 new Vector3f(-32.146f, -8.776f, -4.551f), -4.60);
         var run = sampleDrivePose(helper, "drive_run", 36f, new Vector3f(0, -2.408f, 1.95f),
                 new Vector3f(-33.442f, 0, 0), -9.205);
-        var done = CompletableFuture.allOf(walk, run);
+        var idle = sampleDrivePose(helper, "drive_idle", 40f, Vector3f.ZERO, Vector3f.ZERO, 0);
+        var done = CompletableFuture.allOf(idle, walk, run);
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待轮足首帧采样和卸载"))
                 .thenExecute(done::join).thenSucceed();
     }
@@ -69,12 +71,16 @@ public final class RegularFrameGameTest {
         var result = new CompletableFuture<Void>();
         try {
             enterFirstFrame(driverAt(core, "waist_socket"), clip);
+            for (String side : List.of("left", "right")) {
+                enterFirstFrame(driverAt(core, side + "_wheel_knee_socket"), clip);
+            }
             var level = SparkLevel.getPhysicsLevel(helper.getLevel());
             level.submitImmediateTask(PPhase.ALL, () -> {
                 try {
                     core.enterPhysicsSpace(new Vector3f(x, 180f, 12f));
-                    core.getCorePart().onPrePhysicsTick();
-                    checkDriveTarget(core, clip, move, angles, headPitch);
+                    core.getPartMap().values().forEach(part -> part.onPrePhysicsTick());
+                    if (!clip.equals("drive_idle")) checkDriveTarget(core, clip, move, angles, headPitch);
+                    checkWheelSupport(core, clip);
                     core.getCorePart().getAnimController().stopAllAnimation();
                     // Stop 与检查排在同一物理队列。退出过渡结束后，下一步应回到绑定姿态。
                     level.submitImmediateTask(PPhase.ALL, () -> {
@@ -106,6 +112,27 @@ public final class RegularFrameGameTest {
         }
         return result.handle((ignored, error) -> core.disposeBody())
                 .thenCompose(released -> released).thenApply(ignored -> result.join());
+    }
+
+    private static void checkWheelSupport(ArmsCore core, String clip) {
+        for (String side : List.of("left", "right")) {
+            driverAt(core, side + "_hip_socket").onPostAnimationPhysicsTick();
+            driverAt(core, side + "_wheel_knee_socket").onPostAnimationPhysicsTick();
+        }
+        var root = core.getRootSubPart();
+        var rotation = new RootBonePose().sample(root).getRotation();
+        var assembly = core.getMechaControl().getLocomotion();
+        float offset = assembly.supportOffsetY(LocomotionMode.DRIVE, rotation, core.getControlAttr().height() / 2f);
+        // 独立按左右髋、膝枢轴及接地球几何推导的最低轮底对应的根高度。
+        float expected = switch (clip) {
+            case "drive_idle" -> -0.12738f;
+            case "drive_walk" -> -0.25605f;
+            case "drive_run" -> -0.31822f;
+            default -> throw new IllegalArgumentException(clip);
+        };
+        if (!(Math.abs(offset - expected) < 0.001f)) {
+            throw new AssertionError(clip + " 相对根高度 " + offset + "，预期 " + expected);
+        }
     }
 
     private static void checkDriveTarget(ArmsCore core, String clip, Vector3f move, Vector3f angles,
@@ -185,6 +212,12 @@ public final class RegularFrameGameTest {
                     .min().orElseThrow();
             double gap = bottom + MechaBodyPreset.HALF_TOTAL + frame.coreHeightOffset();
             helper.assertTrue(Math.abs(gap) < 0.01, id + " 站立时脚底高度偏差 " + gap + " m");
+            var assembly = core.getMechaControl().getLocomotion();
+            var rotation = new com.jme3.math.Quaternion();
+            float walkY = assembly.supportOffsetY(LocomotionMode.WALK, rotation, MechaBodyPreset.HALF_TOTAL);
+            float driveY = assembly.supportOffsetY(LocomotionMode.DRIVE, rotation, MechaBodyPreset.HALF_TOTAL);
+            helper.assertTrue(Float.isFinite(walkY) && (wheeled ? walkY == driveY : Float.isNaN(driveY)),
+                    id + " 支撑项未按模式绑定");
             var result = sampleKneeAndRelease(helper, core, wheeled);
             return result.handle((angle, failure) -> core.disposeBody())
                     .thenCompose(released -> released).thenApply(ignored -> result.join());

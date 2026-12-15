@@ -12,13 +12,13 @@ import org.joml.Vector3f;
 import java.util.function.Function;
 
 /** 物理线程专用。将核心起始骨的父链动画换算成根刚体相对绑定姿态的偏移。 */
-final class RootBonePose {
+public final class RootBonePose {
     private final Frame bind = new Frame();
     private final Frame animated = new Frame();
     private final Transform offset = new Transform();
 
     /** 返回值只供本子步读取。无活动动画时 Spark 可跳过混合，不能沿用上次的 pose。 */
-    Transform sample(SubPart root) {
+    public Transform sample(SubPart root) {
         var model = root.part.getModelController().getModel();
         if (model == null || !root.part.getAnimController().isPlayingAnim()) return Transform.IDENTITY;
         var start = model.getOrigin().getBone(root.attr.startBone);

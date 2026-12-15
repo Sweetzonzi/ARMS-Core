@@ -6,13 +6,14 @@
     "scale": 0.7,
     "textures": "arms_core:textures/part/regular.png",
     "tags": [
+      "arms_core:drive_terrain",
       "arms_core:regular/torso"
     ],
     "sub_parts": {
       "abdomen": {
         "start_bone": "ARMS_Abdomen",
         "end_bones": ["ARMS_LeftThigh", "ARMS_RightThigh"],
-        "block_collision": "false",
+        "block_collision": "true",
         "mass": 16,
         "hit_boxes": {
           "AbdomenHitBox": {
@@ -67,7 +68,7 @@
       "chest": {
         "start_bone": "ARMS_Chest",
         "end_bones": ["ARMS_LeftUpperArm", "ARMS_RightUpperArm"],
-        "block_collision": "false",
+        "block_collision": "true",
         "mass": 12,
         "hit_boxes": {
           "ChestHitBox": {

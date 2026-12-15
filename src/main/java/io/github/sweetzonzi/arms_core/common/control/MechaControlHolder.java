@@ -52,23 +52,15 @@ public interface MechaControlHolder extends PhysicsHost {
      */
     MechaControl getMechaControl();
 
-    /** 物理线程读取本步可用模式。无部件声明的控制器默认提供步行。 */
+    /** 每物理步刷新装配能力。未绑定装配的独立控制器默认提供步行。 */
     default int getAvailableLocomotionModes() {
-        return LocomotionMode.WALK.bit();
+        var assembly = getMechaControl().getLocomotion();
+        return assembly.isBound() ? assembly.refresh() : LocomotionMode.WALK.bit();
     }
 
-    /**
-     * 本装配体在当前物理步贡献的地面驱动能力。
-     *
-     * <p>只返回<b>本步有效</b>的驱动源：未装配、毁坏、失去支撑等硬条件由实现方在这里剔除，
-     * 控制器不再逐 Part 复查。没有驱动 Part 的实现方返回空表，控制器据此回到兜底的地面力律。
-     *
-     * <p>线程：物理线程，每步调用一次。
-     *
-     * @return 驱动能力列表，按装配顺序；无驱动能力时为空表
-     */
+    /** 本步刷新后的逐件步行参数。控制器接收时复制列表，失效部件不贡献出力。 */
     default List<LegDriveAttr> getDrivingAttrs() {
-        return List.of();
+        return getMechaControl().getLocomotion().walkingLegs();
     }
 
     /** 人物取核心部件的根刚体所属 SubPart，载具取控制子系统安装所在的 SubPart。 */

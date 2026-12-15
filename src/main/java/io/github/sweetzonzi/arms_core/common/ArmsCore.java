@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.common;
 
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.animation.IAnimatable;
+import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent;
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyExtensionKt;
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
@@ -14,7 +15,7 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.control.MechaControlHolder;
-import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaBodyAnimation;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
@@ -56,10 +57,7 @@ import net.minecraft.server.level.ServerLevel;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayDeque;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -109,6 +107,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHolder {
 
+    private static final ResourceLocation DRIVE_TERRAIN =
+            ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "drive_terrain");
     public static final ResourceLocation DEFAULT_FRAME_ID =
             ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "allbody_joint_test");
 
@@ -295,10 +295,6 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     @Getter
     private final SubsystemController subsystemController;
     private boolean subsystemsInitialized;
-    /** 装配期确定是否采用部件声明，物理步只检查实际连通和损坏状态。 */
-    private boolean hasModeDeclarations;
-    private final Set<SubPart> modeVisited = new HashSet<>();
-    private final ArrayDeque<SubPart> modePending = new ArrayDeque<>();
     @Getter
     private String assemblyName = "ArmsCore";
     private boolean bodyDirty;
@@ -374,7 +370,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             MechaCharacter body = new MechaCharacter(
                     controlAttr,
                     SparkLevel.getPhysicsLevel(level).getWorld());
-            attachRideContactHandlers(body);
+            attachContactHandlers(body);
             this.mechaControl = new MechaControl(this, body);
         } else {
             // 客户端也建编排器，但不给身体：表现层编排（常驻并行动画层、姿态状态机）住在它里面，
@@ -400,8 +396,10 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     }
 
     private void refreshBodyBindings() {
-        hasModeDeclarations = partMap.values().stream().anyMatch(part -> part instanceof BodyPart bodyPart
-                && bodyPart.type.locomotionModes(bodyPart.variantName) != 0);
+        if (authoritative) {
+            mechaControl.getLocomotion().bind(getRootSubPart(), partMap.values(),
+                    List.of(LocomotionAttr.DEFAULT_LEG, LocomotionAttr.DEFAULT_LEG));
+        }
         List<IAnimatable<?>> targets = new ArrayList<>();
         if (bodyAnimation != null) targets.add(bodyAnimation);
         targets.add(corePart);
@@ -674,10 +672,8 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         subsystemController.prePhysicsTick();
         control.finishPhysicsStep(dt);
         partMap.values().forEach(AbstractPart::onPrePhysicsTick);
-        if (bodyPhysics != null) {
-            bodyPhysics.followControllerStep();
-        }
         subsystemController.postAnimationPhysicsTick();
+        if (bodyPhysics != null) control.updateRootConstraint(bodyPhysics.rootConstraint());
         // 调试录制：未开启时只是一次 volatile 读，开销可忽略（见 common/debug/MechaTelemetry）
         MechaTelemetry.onPhysicsStep(this, dt);
 
@@ -697,6 +693,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     /** 求解完成后由 Level 的物理 Post 相位调用。 */
     public void postPhysicsTick() {
         if (isRemoved || authoritative && !isInLevel()) return;
+        if (bodyPhysics != null) bodyPhysics.rootConstraint().followRootHorizontal();
         subsystemController.postPhysicsTick();
         partMap.values().forEach(AbstractPart::onPostPhysicsTick);
     }
@@ -903,7 +900,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         part.assembly = this;
         // 肢体刚体的窄相处理与控制器同源：乘坐时本装配体的任何刚体都不与载具的 SubPart 产生接触响应
         for (SubPart subPart : part.subParts.values()) {
-            attachRideContactHandlers(subPart.body);
+            attachContactHandlers(subPart.body);
         }
         subsystemController.addSubsystems(part.getAllSubsystems());
         if (subsystemsInitialized) {
@@ -975,56 +972,20 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         return corePart.rootSubPart;
     }
 
-    /**
-     * 逐腿的地面驱动能力：两条腿各一份 {@link LegDriveAttr}。
-     *
-     * <p><b>来源是硬编码常量。</b>装配体的 Part 不上报驱动能力，这份数据与零件构成无关：
-     * 任何装配体都按两腿返回同一组数值。逐 Part 的来源（Part 定义里的可选字段，加上按实际
-     * 零件汇总）属于待接入项，当前还没有字段承载它。
-     *
-     * <p>取值：单腿 {@code F_i = 350 N}、{@code B_i = 350 N}，两腿合计 700 N，与
-     * {@code common/control/attr/MechaWalkingAttr.java#F_MAX} 同值；三档空载速度
-     * 1.6 / 4.317 / 5.612 m/s 按慢走、常速、冲刺的顺序排列；后两档对齐原版草地普通行走与疾跑，
-     * 合计 700 N 高于平地的附着上限 {@code μ_pair_base·m·g ≈ 686.7 N}，因此低速区的推进由附着截住。
-     * 两腿的 {@code brakeAssist = 1}，低速停车与收侧速按标准指数响应混入；
-     * 该辅助可以超过基础制动能力和附着预算。
-     *
-     * <p>列表不可变、元素是值对象，物理线程每步直接交出，不需要复制；逐件求和与档位混合都不依赖顺序。
-     */
-    private static final List<LegDriveAttr> DRIVE_ATTRS = List.of(
-            new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f),
-            new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f));
-
     @Override
     public int getAvailableLocomotionModes() {
         if (!authoritative) {
             var synced = mechaControl.getSyncedLogicState();
             return synced == null ? 0 : synced.availableModes();
         }
-        if (!hasModeDeclarations) return LocomotionMode.WALK.bit();
-        int modes = 0;
-        modeVisited.clear();
-        modePending.add(corePart.rootSubPart);
-        modeVisited.add(corePart.rootSubPart);
-        while (!modePending.isEmpty()) {
-            var child = modePending.removeFirst();
-            if (child.isDestroyed() || child.part.assembly != this) continue;
-            if (child.part instanceof BodyPart body && !body.isDisposed() && child == body.rootSubPart) {
-                modes |= body.type.locomotionModes(body.variantName);
-            }
-            for (var connector : child.connectors.values()) {
-                var peer = connector.attachedConnector;
-                if (peer != null && connector.joint != null && modeVisited.add(peer.subPart)) {
-                    modePending.addLast(peer.subPart);
-                }
-            }
-        }
-        return modes;
+        return MechaControlHolder.super.getAvailableLocomotionModes();
     }
 
-    @Override
-    public List<LegDriveAttr> getDrivingAttrs() {
-        return DRIVE_ATTRS;
+    /** 即时查询。物理步内直接使用控制层在帧首汇总的质量。 */
+    public float supportedMass() {
+        var locomotion = mechaControl.getLocomotion();
+        locomotion.refresh();
+        return locomotion.supportedMass();
     }
 
     @Override
@@ -1059,7 +1020,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
      * <p><b>为什么只有否决不够</b>：{@code onContactConceived} 只在新接触点产生时被问，上车前已有的
       * 接触点由各算法的 {@code refreshContactPoints()} 继续维持——接触点建立之后再开始否决没有用，
       * 旧点每步仍在派发、机体继续下沉。
-     * 这批旧点由 {@link #neutralizeRideContact} 在同一物理步里取消求解。</p>
+     * 这批旧点由 {@link #neutralizeDisabledContact} 在同一物理步里取消求解。</p>
      *
      * <p><b>为什么是这里</b>：{@code Collide.Pre} 由窄相里的 {@code onContactConceived} 派发
      * （{@code ../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/level/PhysicsWorld.kt} 的
@@ -1069,31 +1030,36 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
      * 的 {@code CollisionHandler.onContactProcessed}）。判据每个接触点现算，与配对何时建立无关，
      * 因此上/下车立即生效。</p>
      *
-     * <p>本方法只拦<b>新</b>接触点。上车之前就已经存在的接触点由
-     * {@link #neutralizeRideContact} 在同一个物理步里取消求解。</p>
+     * <p>本判据同时用于新接触点和缓存点。上车或切回步行之前就已经存在的接触点由
+     * {@link #neutralizeDisabledContact} 在同一个物理步里取消求解。</p>
      *
      * @param event 窄相接触点事件；{@code o1} 是挂着本监听器的刚体，{@code o2} 是对方
      * @return true 表示保留这条接触
      */
-    private boolean vetoRideContact(PhysicsBodyEvent.Collide.Pre event) {
+    private boolean allowContact(PhysicsBodyEvent.Collide event) {
+        // 只在行驶时启用身体声明的地形接触。控制器的支撑和普通挂件的碰撞保持原样。
+        if (event.getO2().getCollisionGroup() == CollisionGroups.TERRAIN
+                && event.getO1().getUserObject() instanceof SubPart child && child.part instanceof BodyPart
+                && child.part.variant.tags.contains(DRIVE_TERRAIN)) {
+            return mechaControl.getCurrentLocomotionMode() == LocomotionMode.DRIVE;
+        }
         IPartAssembly vehicle = riddenAssembly;
-        if (vehicle == null) return true;
-        return !(event.getO2().getUserObject() instanceof SubPart other && other.part.assembly == vehicle);
+        return vehicle == null || !(event.getO2().getUserObject() instanceof SubPart other && other.part.assembly == vehicle);
     }
 
     /**
-     * 为刚体挂上乘坐期的两段窄相处理：拒绝新的接触点（{@link #vetoRideContact}），
-     * 并取消已有接触点的求解（{@link #neutralizeRideContact}）。
+     * 为刚体挂上乘坐与行驶切换共用的两段窄相处理：拒绝新的接触点（{@link #allowContact}），
+     * 并取消已有接触点的求解（{@link #neutralizeDisabledContact}）。
      *
      * <p>两段必须成对：只挂前者，上车前已存在的接触点会一直留在 manifold 里被求解；
      * 只挂后者，新接触点会在被取消之前先求解一步。</p>
      *
      * @param body 本装配体的刚体（控制器或某个 SubPart）
      */
-    private void attachRideContactHandlers(PhysicsCollisionObject body) {
-        PhysicsBodyExtensionKt.onCollidePre(body, this::vetoRideContact);
+    private void attachContactHandlers(PhysicsCollisionObject body) {
+        PhysicsBodyExtensionKt.onCollidePre(body, this::allowContact);
         PhysicsBodyExtensionKt.onCollideProcessed(body, event -> {
-            neutralizeRideContact(event);
+            neutralizeDisabledContact(event);
             return null;
         });
     }
@@ -1101,7 +1067,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     /**
      * 已存在接触点的取消求解：把这一步的距离改成「分离」，让求解器建不出有效约束（物理线程）。
      *
-     * <p><b>为什么需要</b>：{@link #vetoRideContact} 挂在 {@code onContactConceived} 上，只拦新接触点。
+     * <p><b>为什么需要</b>：{@link #allowContact} 挂在 {@code onContactConceived} 上，只拦新接触点。
      * 上车时肢体与载具已经接触的话，那条 manifold 里的旧点不会被删除——各算法的
      * {@code refreshContactPoints()} 只要两个刚体保持接触就持续刷新它们
      * （{@code ../Libbulletjme/src/main/native/bullet3/BulletCollision/NarrowPhaseCollision/btPersistentManifold.cpp}
@@ -1125,10 +1091,8 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
      *
      * @param event 窄相接触点事件；{@code o1} 是挂着本监听器的刚体，{@code o2} 是对方
      */
-    private void neutralizeRideContact(PhysicsBodyEvent.Collide.Processed event) {
-        IPartAssembly vehicle = riddenAssembly;
-        if (vehicle == null) return;
-        if (!(event.getO2().getUserObject() instanceof SubPart other) || other.part.assembly != vehicle) return;
+    private void neutralizeDisabledContact(PhysicsBodyEvent.Collide.Processed event) {
+        if (allowContact(event)) return;
         var point = event.getO1Point();
         point.setDistance(CollisionPostSettlement.DISABLED_DISTANCE);
         point.setAppliedImpulse(0f);

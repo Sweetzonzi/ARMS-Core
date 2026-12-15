@@ -14,6 +14,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
+import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
 import io.github.sweetzonzi.arms_core.util.control.GearResponse;
 import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
@@ -114,6 +115,10 @@ public class MechaControl {
     /** 持有者引用，构造时绑定 */
     @Getter
     private final MechaControlHolder holder;
+    @Getter
+    private final LocomotionAssembly locomotion = new LocomotionAssembly();
+    private final RootBonePose rootPose = new RootBonePose();
+    private float groundCorrectionY;
 
     /**
      * 档位响应的权重状态。
@@ -437,10 +442,34 @@ public class MechaControl {
 
         // —— 4. 动画根位移与控制器物理步（仅权威侧） ——
         if (hasBody()) {
-            pushDriveInput(dt);
+            var driveRoot = getCurrentLocomotionMode() == LocomotionMode.DRIVE ? holder.getRootSubPart() : null;
+            if (driveRoot == null) {
+                pushDriveInput(dt);
+            } else {
+                driveWeights = null;
+                body.clearDriveInput();
+            }
             extractAnimRootDelta();
-            body.prePhysicsTick(dt);
+            body.prePhysicsTick(dt, driveRoot == null ? null : driveRoot.body);
         }
+    }
+
+    /** 各关节写完本步目标后交接根约束。空中保持起跳时的高度修正，保留收腿动画。 */
+    public void updateRootConstraint(MechaRootConstraint constraint) {
+        var pose = rootPose.sample(holder.getRootSubPart());
+        var mode = getCurrentLocomotionMode();
+        if (mode == LocomotionMode.DRIVE) {
+            constraint.setPolicy(MechaRootConstraint.Policy.HORIZONTAL_FREE_Y_SPRING, locomotion.supportedMass());
+        } else {
+            constraint.relock(pose);
+        }
+        var attr = holder.getControlAttr();
+        float animatedY = attr.coreHeightOffset() + pose.getTranslation().y;
+        if (body.isOnGround()) {
+            float offset = locomotion.supportOffsetY(mode, pose.getRotation(), attr.height() * 0.5f);
+            groundCorrectionY = Float.isFinite(offset) ? offset - animatedY : 0f;
+        }
+        constraint.followControllerStep(pose, animatedY + groundCorrectionY);
     }
 
     /**
@@ -677,14 +706,19 @@ public class MechaControl {
     /**
      * 把本步的驱动输入交给控制器：有效驱动源 + 按当前档位递推的权重。
      *
-     * <p>没有驱动源时清空控制器的输入，行走力律回到兜底的 {@code computeDriveForce} 分支；
+     * <p>所有模式失效时提交空驱动列表。未绑定部件且允许步行的独立控制器可使用旧力律。
      * 权重状态同时作废，下次建立出力从零开始。响应只作用于主动地面驱动请求，
      * 重力、碰撞与推进器不经过这层低通。
      *
      * @param dt 物理步长（s）
      */
     private void pushDriveInput(float dt) {
-        List<LegDriveAttr> attrs = variables.get(LOCOMOTION_MODES) == 0 ? List.of() : holder.getDrivingAttrs();
+        if (variables.get(LOCOMOTION_MODES) == 0) {
+            driveWeights = null;
+            body.setDriveInput(List.of(), GearResponse.zeroWeights());
+            return;
+        }
+        List<LegDriveAttr> attrs = holder.getDrivingAttrs();
         if (attrs.isEmpty()) {
             driveWeights = null;
             body.clearDriveInput();

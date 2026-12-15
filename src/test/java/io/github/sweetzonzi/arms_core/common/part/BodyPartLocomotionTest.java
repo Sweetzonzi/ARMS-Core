@@ -67,4 +67,55 @@ class BodyPartLocomotionTest {
         wheel.add("locomotion_modes", JsonParser.parseString("[\"drvie\"]"));
         assertTrue(BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).error().isPresent());
     }
+
+    @Test
+    void sharedSupportAndWalkParametersSurviveRoundTrip() {
+        var part = new JsonObject();
+        var leg = variant();
+        part.add("variants", leg);
+        leg.add("locomotion", JsonParser.parseString("""
+                {"supports":{"foot":{"sub_part":"body","hit_box":"body"}},
+                 "walk":{"supports":["foot"],"max_force":215,"brake_assist":0.4},
+                 "drive":{"supports":["foot"]}}
+                """));
+        var type = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow();
+        var encoded = BodyPartType.CODEC.encodeStart(JsonOps.INSTANCE, type).getOrThrow();
+        var decoded = BodyPartType.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow();
+        var attr = decoded.locomotion("default");
+        assertEquals(3, attr.mask());
+        assertEquals("body", attr.supports().get("foot").hitBox());
+        assertEquals(type.locomotion("default"), attr);
+        assertEquals(215f, attr.walk().orElseThrow().leg().maxForce());
+        assertEquals(0.4f, attr.walk().orElseThrow().leg().brakeAssist());
+        assertEquals(4.317f, attr.walk().orElseThrow().leg().jogSpeed());
+        leg.add("locomotion_modes", JsonParser.parseString("[]"));
+        assertTrue(BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).error().isPresent());
+    }
+
+    @Test
+    void rejectsBadParametersAndAmbiguousSupport() {
+        var part = new JsonObject();
+        var leg = variant();
+        part.add("variants", leg);
+        for (var invalid : List.of("""
+                {"drive":{"supports":["missing"]}}
+                """, """
+                {"walk":{},"supports":{"bad":{"sub_part":"body","locator":"foot"}}}
+                """, """
+                {"walk":{},"supports":{"bad":{"sub_part":"body","locator":"foot","hit_box":"body"}}}
+                """, """
+                {"drive":{},"supports":{"bad":{"sub_part":"body"}}}
+                """, """
+                {"walk":{"sprint_speed":0}}
+                """, """
+                {"walk":{"max_force":-1}}
+                """, """
+                {"walk":{"brake_assist":2}}
+                """, """
+                {"drvie":{}}
+                """)) {
+            leg.add("locomotion", JsonParser.parseString(invalid));
+            assertTrue(BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).error().isPresent(), invalid);
+        }
+    }
 }

@@ -5,26 +5,24 @@ import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
-import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.attr.VariantAttr;
 import net.minecraft.resources.ResourceLocation;
 
-import java.util.Arrays;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /** 身体部件的静态定义；变体、子结构和连接点沿用 MM 的格式。 */
 public final class BodyPartType extends AbstractPartType {
     public static final String KIND = "arms_core:body";
     /** 模式与 MM 的 model、sub_parts 等字段同级，仅在身体变体上解析。 */
-    private record BodyVariant(VariantAttr attributes, List<LocomotionMode> modes) {
+    private record BodyVariant(VariantAttr attributes, LocomotionAttr locomotion) {
         static final Codec<BodyVariant> CODEC = Codec.mapPair(
                 MapCodec.assumeMapUnsafe(VariantAttr.CODEC),
-                LocomotionMode.CODEC.listOf().optionalFieldOf("locomotion_modes", List.of())
+                LocomotionAttr.FIELDS
         ).xmap(pair -> new BodyVariant(pair.getFirst(), pair.getSecond()),
-                variant -> Pair.of(variant.attributes, variant.modes)).codec();
+                variant -> Pair.of(variant.attributes, variant.locomotion)).codec();
     }
 
     public static final Codec<BodyPartType> CODEC = Codec.either(BodyVariant.CODEC,
@@ -35,38 +33,39 @@ public final class BodyPartType extends AbstractPartType {
             .validate(map -> map.isEmpty() ? DataResult.error(() -> "身体部件至少需要一个变体") : DataResult.success(map))
             .fieldOf("variants").codec().xmap(BodyPartType::fromVariants, BodyPartType::encodeVariants);
 
-    private final Map<String, Integer> modeMasks;
+    private final Map<String, LocomotionAttr> movement;
 
     public BodyPartType(Map<String, VariantAttr> variants) {
         this(variants, Map.of());
     }
 
-    private BodyPartType(Map<String, VariantAttr> variants, Map<String, Integer> masks) {
+    private BodyPartType(Map<String, VariantAttr> variants, Map<String, LocomotionAttr> movement) {
         super(ResourceLocation.withDefaultNamespace("missingno"), true, 1, variants);
-        modeMasks = Map.copyOf(masks);
+        this.movement = Map.copyOf(movement);
     }
 
     private static BodyPartType fromVariants(Map<String, BodyVariant> definitions) {
         var attributes = new LinkedHashMap<String, VariantAttr>();
-        var masks = new LinkedHashMap<String, Integer>();
+        var movement = new LinkedHashMap<String, LocomotionAttr>();
         definitions.forEach((name, variant) -> {
             attributes.put(name, variant.attributes);
-            int mask = 0;
-            for (var mode : variant.modes) mask |= mode.bit();
-            masks.put(name, mask);
+            movement.put(name, variant.locomotion);
         });
-        return new BodyPartType(attributes, masks);
+        return new BodyPartType(attributes, movement);
     }
 
     private Map<String, BodyVariant> encodeVariants() {
         var definitions = new LinkedHashMap<String, BodyVariant>();
-        variants.forEach((name, attr) -> definitions.put(name, new BodyVariant(attr,
-                Arrays.stream(LocomotionMode.values()).filter(mode -> mode.availableIn(locomotionModes(name))).toList())));
+        variants.forEach((name, attr) -> definitions.put(name, new BodyVariant(attr, locomotion(name))));
         return definitions;
     }
 
+    public LocomotionAttr locomotion(String variant) {
+        return movement.getOrDefault(variant, LocomotionAttr.NONE);
+    }
+
     public int locomotionModes(String variant) {
-        return modeMasks.getOrDefault(variant, 0);
+        return locomotion(variant).mask();
     }
 
     /** 在定义发布时检查身体专属的刚体和骨骼约束。 */
@@ -75,6 +74,7 @@ public final class BodyPartType extends AbstractPartType {
         super.validate(candidates);
         for (var entry : variants.entrySet()) {
             var variant = entry.getValue();
+            locomotion(entry.getKey()).validate(entry.getKey(), variant);
             float largestMass = 0f;
             int roots = 0;
             for (var child : variant.subParts.entrySet()) {

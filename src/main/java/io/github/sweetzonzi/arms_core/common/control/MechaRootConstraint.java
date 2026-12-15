@@ -20,8 +20,8 @@ import java.util.Objects;
  * 控制器和根刚体均由调用方持有；本类只登记和移除锚点及根关节。
  */
 public final class MechaRootConstraint {
-    /** 约束策略只控制关节限位，控制器的水平位置和驱动力由持有者协调。 */
-    public enum Policy { LOCKED, HORIZONTAL_FREE }
+    /** 持有者按控制模式选择约束策略，水平自由时可单独启用高度弹簧。 */
+    public enum Policy { LOCKED, HORIZONTAL_FREE, HORIZONTAL_FREE_Y_SPRING }
 
     /** 根姿态的误差增益（每秒）和补偿速度上限（弧度每秒）。 */
     private static final float ROOT_ANGULAR_GAIN = 30f;
@@ -31,6 +31,12 @@ public final class MechaRootConstraint {
     private static final float ROOT_MAX_POSITION_SPEED = 6f;
     /** 身体模型的正面是局部 -Z，控制器的前轴是局部 +Z。 */
     private static final Quaternion BODY_FACING = new Quaternion(0f, 1f, 0f, 0f);
+    // ω = 20 rad/s，ζ = 0.8。在名义高度额外下压 0.1 倍机重，限制台阶跳变引起的弹簧力。
+    private static final float OMEGA = 20f;
+    private static final float DAMPING_RATIO = 0.8f;
+    private static final float PRELOAD = 0.1f * 9.81f / (OMEGA * OMEGA);
+    private static final float MAX_TRAVEL = 0.075f;
+    private float springMass = Float.NaN;
     private final PhysicsRigidBody controller;
     private Policy policy;
     /** 给核心约束提供可逐步移动和转向的运动学端点，约束冲量由该端点承担。 */
@@ -72,13 +78,31 @@ public final class MechaRootConstraint {
      * 重新锁定前，持有者应对齐控制器与根刚体的水平位置和速度，避免关节瞬间纠偏。
      */
     public void setPolicy(Policy next) {
+        setPolicy(next, rootJoint.getBodyB().getMass());
+    }
+
+    /** 弹簧按当前由根支承的质量标定，控制器自身不计入。 */
+    public void setPolicy(Policy next, float supportedMass) {
         Objects.requireNonNull(next);
+        boolean spring = next == Policy.HORIZONTAL_FREE_Y_SPRING;
+        if (spring && supportedMass != springMass) {
+            if (!(supportedMass > 0f) || !Float.isFinite(supportedMass)) {
+                throw new IllegalArgumentException("支承质量无效");
+            }
+            // Bullet 自动限刚度只看根刚体质量，会把 73 kg 机体按 16 kg 腹部削弱。
+            // 这里按整机标定刚度，保留求解器对单步阻尼冲量的保护。
+            rootJoint.setStiffness(1, supportedMass * OMEGA * OMEGA, false);
+            rootJoint.setDamping(1, 2f * DAMPING_RATIO * supportedMass * OMEGA, true);
+            rootJoint.setEquilibriumPoint(1, -PRELOAD);
+            springMass = supportedMass;
+        }
         if (next == policy) return;
         for (int axis = 0; axis < 6; axis++) {
-            boolean free = next == Policy.HORIZONTAL_FREE && (axis == 0 || axis == 2);
+            boolean free = next != Policy.LOCKED && (axis == 0 || axis == 2 || spring && axis == 1);
             rootJoint.set(MotorParam.LowerLimit, axis, free ? 1f : 0f);
             rootJoint.set(MotorParam.UpperLimit, axis, 0f);
         }
+        rootJoint.enableSpring(1, spring);
         policy = next;
     }
 
@@ -104,6 +128,34 @@ public final class MechaRootConstraint {
         return (store == null ? new Vector3f() : store).set(anchorAngularVelocity);
     }
 
+    /** 水平自由时在求解后复制躯干运动，保留控制器的高度、垂速和朝向。 */
+    public void followRootHorizontal() {
+        if (policy != Policy.LOCKED) alignHorizontal(0f, 0f);
+    }
+
+    /** 切回步行时扣除本步根动画的水平偏移，避免锁定后再叠加一次。 */
+    public void relock(Transform localPose) {
+        if (policy == Policy.LOCKED) return;
+        bodyTarget(controller.getTransform(targetPose), coreHeightOffset);
+        MyQuaternion.rotate(targetPose.getRotation(), localPose.getTranslation(), positionCorrection);
+        alignHorizontal(positionCorrection.x, positionCorrection.z);
+        setPolicy(Policy.LOCKED);
+    }
+
+    private void alignHorizontal(float offsetX, float offsetZ) {
+        var root = rootJoint.getBodyB();
+        root.getPhysicsLocation(positionCorrection);
+        controller.getPhysicsLocation(targetVelocity);
+        targetVelocity.x = positionCorrection.x - offsetX;
+        targetVelocity.z = positionCorrection.z - offsetZ;
+        controller.setPhysicsLocation(targetVelocity);
+        root.getLinearVelocity(positionCorrection);
+        controller.getLinearVelocity(targetVelocity);
+        targetVelocity.x = positionCorrection.x;
+        targetVelocity.z = positionCorrection.z;
+        controller.setLinearVelocity(targetVelocity);
+    }
+
     /** 在控制器消费本步输入之后、Bullet 求解之前更新约束目标。 */
     public void followControllerStep() {
         followControllerStep(Transform.IDENTITY);
@@ -111,10 +163,22 @@ public final class MechaRootConstraint {
 
     /** 每步从控制器重建目标，根动画只改变身体相对控制器的姿态。 */
     public void followControllerStep(Transform localPose) {
-        bodyTarget(controller.getTransform(targetPose), coreHeightOffset);
+        followControllerStep(localPose, Float.NaN);
+    }
+
+    /** 支撑解给出根相对中心的完整高度（m），步行保留根动画的水平平移。 */
+    public void followControllerStep(Transform localPose, float supportOffsetY) {
+        boolean supported = Float.isFinite(supportOffsetY);
+        bodyTarget(controller.getTransform(targetPose), supported ? supportOffsetY : coreHeightOffset);
         MyQuaternion.rotate(targetPose.getRotation(), localPose.getTranslation(), positionCorrection);
-        if (policy == Policy.HORIZONTAL_FREE) {
+        if (supported) positionCorrection.y = 0f;
+        if (policy != Policy.LOCKED) {
             targetPose.getTranslation().y += positionCorrection.y;
+            if (policy == Policy.HORIZONTAL_FREE_Y_SPRING) {
+                float y = rootJoint.getBodyB().getPhysicsLocation(positionCorrection).y;
+                float error = targetPose.getTranslation().y - y;
+                targetPose.getTranslation().y = y + Math.clamp(error, -MAX_TRAVEL, MAX_TRAVEL);
+            }
             // Bullet 沿锚点局部 Y 约束高度。让锚点保持直立，用关节角限位传递身体倾角。
             anchor.setPhysicsTransform(targetPose);
             localPose.getRotation().toRotationMatrix(relativeRotation);
@@ -129,19 +193,21 @@ public final class MechaRootConstraint {
         targetPose.getRotation().multLocal(localPose.getRotation()).normalizeLocal();
         if (policy == Policy.LOCKED) anchor.setPhysicsTransform(targetPose);
         var root = rootJoint.getBodyB();
-        // 越障等直接位移不会体现在控制器速度里；用限速补偿追上位置误差。
-        root.getPhysicsLocation(positionCorrection);
-        targetPose.getTranslation().subtract(positionCorrection, positionCorrection);
-        if (policy == Policy.HORIZONTAL_FREE) {
-            // 只用竖直误差计算补偿，水平距离不占用限速额度。
-            positionCorrection.x = positionCorrection.z = 0f;
+        // 在 Bullet 的 Pre 回调内每步覆写运动学速度。弹簧只按真实相对速度阻尼，
+        // 台阶抬升和动画高度变化已通过位置进入弹簧，不能再折算成目标速度。
+        controller.getLinearVelocity(targetVelocity);
+        if (policy != Policy.HORIZONTAL_FREE_Y_SPRING) {
+            root.getPhysicsLocation(positionCorrection);
+            targetPose.getTranslation().subtract(positionCorrection, positionCorrection);
+            if (policy == Policy.HORIZONTAL_FREE) positionCorrection.x = positionCorrection.z = 0f;
+            positionCorrection.multLocal(ROOT_POSITION_GAIN);
+            float correctionSpeed = positionCorrection.length();
+            if (correctionSpeed > ROOT_MAX_POSITION_SPEED) {
+                positionCorrection.multLocal(ROOT_MAX_POSITION_SPEED / correctionSpeed);
+            }
+            targetVelocity.addLocal(positionCorrection);
         }
-        positionCorrection.multLocal(ROOT_POSITION_GAIN);
-        float correctionSpeed = positionCorrection.length();
-        if (correctionSpeed > ROOT_MAX_POSITION_SPEED) {
-            positionCorrection.multLocal(ROOT_MAX_POSITION_SPEED / correctionSpeed);
-        }
-        anchor.setLinearVelocity(controller.getLinearVelocity(targetVelocity).addLocal(positionCorrection));
+        anchor.setLinearVelocity(targetVelocity);
         anchorLinearVelocity.set(targetVelocity);
 
         // 世界系最短旋转 target · inverse(actual)，限速作用于整个角速度修正向量。

@@ -7,21 +7,44 @@
       "scale": 0.7,
       "textures": "arms_core:textures/part/regular.png",
       "tags": [
+        "arms_core:drive_terrain",
         "arms_core:regular/leg",
         "arms_core:regular/left",
         "arms_core:regular/wheel_leg"
       ],
-      "locomotion_modes": [
-        "walk",
-        "drive"
-      ],
+      "locomotion": {
+        "supports": {
+          "wheel": {
+            "sub_part": "wheel",
+            "hit_box": "LeftWheelHitBox"
+          }
+        },
+        "walk": {
+          "supports": [
+            "wheel"
+          ],
+          "max_force": 350,
+          "drag_limit": 350,
+          "walk_speed": 1.6,
+          "jog_speed": 4.317,
+          "sprint_speed": 5.612,
+          "brake_assist": 1.0
+        },
+        "drive": {
+          "supports": [
+            "wheel"
+          ]
+        }
+      },
       "sub_parts": {
         "thigh": {
           "start_bone": "ARMS_LeftThigh",
           "end_bones": [
             "LeftLowerLeg"
           ],
-          "block_collision": "false",
+          "block_collision": "ground",
+          "collision_height": 1.25,
+          "climb_assist": true,
           "mass": 7,
           "hit_boxes": {
             "LeftThighHitBox": {
@@ -54,7 +77,9 @@
         },
         "wheel_leg": {
           "start_bone": "ARMS_LeftWheelLeg",
-          "block_collision": "false",
+          "block_collision": "ground",
+          "collision_height": 1.25,
+          "climb_assist": true,
           "mass": 6,
           "hit_boxes": {
             "LeftWheelLegHitBox": {
@@ -79,7 +104,9 @@
         },
         "wheel": {
           "start_bone": "ARMS_LeftWheel",
-          "block_collision": "false",
+          "block_collision": "ground",
+          "collision_height": 1.25,
+          "climb_assist": true,
           "mass": 1,
           "hit_boxes": {
             "LeftWheelHitBox": {
@@ -105,21 +132,44 @@
       "scale": 0.7,
       "textures": "arms_core:textures/part/regular.png",
       "tags": [
+        "arms_core:drive_terrain",
         "arms_core:regular/leg",
         "arms_core:regular/right",
         "arms_core:regular/wheel_leg"
       ],
-      "locomotion_modes": [
-        "walk",
-        "drive"
-      ],
+      "locomotion": {
+        "supports": {
+          "wheel": {
+            "sub_part": "wheel",
+            "hit_box": "RightWheelHitBox"
+          }
+        },
+        "walk": {
+          "supports": [
+            "wheel"
+          ],
+          "max_force": 350,
+          "drag_limit": 350,
+          "walk_speed": 1.6,
+          "jog_speed": 4.317,
+          "sprint_speed": 5.612,
+          "brake_assist": 1.0
+        },
+        "drive": {
+          "supports": [
+            "wheel"
+          ]
+        }
+      },
       "sub_parts": {
         "thigh": {
           "start_bone": "ARMS_RightThigh",
           "end_bones": [
             "RightLowerLeg"
           ],
-          "block_collision": "false",
+          "block_collision": "ground",
+          "collision_height": 1.25,
+          "climb_assist": true,
           "mass": 7,
           "hit_boxes": {
             "RightThighHitBox": {
@@ -152,7 +202,9 @@
         },
         "wheel_leg": {
           "start_bone": "ARMS_RightWheelLeg",
-          "block_collision": "false",
+          "block_collision": "ground",
+          "collision_height": 1.25,
+          "climb_assist": true,
           "mass": 6,
           "hit_boxes": {
             "RightWheelLegHitBox": {
@@ -177,7 +229,9 @@
         },
         "wheel": {
           "start_bone": "ARMS_RightWheel",
-          "block_collision": "false",
+          "block_collision": "ground",
+          "collision_height": 1.25,
+          "climb_assist": true,
           "mass": 1,
           "hit_boxes": {
             "RightWheelHitBox": {

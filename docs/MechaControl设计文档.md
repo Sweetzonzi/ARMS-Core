@@ -30,7 +30,7 @@
 | 物理桥接 | 转发玩家输入给 `MechaCharacter`（KCC），调用 `prePhysicsTick(dt)` |
 | MoLang 集成 | 将 `StateVariableContainer` 注入 `MechaMolangContext`，供 JSON 动画控制器 `ctrl.*` 查询 |
 
-**为什么不是子系统**：MechaControl 是直接操作物理刚体的纯逻辑组件，不依赖信号总线。它作为 `ArmsCore` 私有字段（机娘）或 `MechControllerSubsystem` 持有（可驾驶机甲），不暴露为 UGC 可配置的子系统。
+**为什么不是子系统**：MechaControl 是直接操作物理刚体的纯逻辑组件，不依赖信号总线。它作为 `ArmsCore` 私有字段（机娘）或 `MechaControlSubsystem` 持有（可驾驶机甲），不暴露为 UGC 可配置的子系统。
 
 ---
 
@@ -53,7 +53,7 @@ public interface MechaControlHolder extends PhysicsHost {
 
 | | 机娘/外骨骼 | 可驾驶机甲 |
 |---|---|---|
-| 实现类 | `ArmsCore` | `MechControllerSubsystem` |
+| 实现类 | `ArmsCore` | `MechaControlSubsystem` |
 | MechaControl 归属 | ArmsCore 私有字段 | 子系统持有 |
 | `getRootSubPart()` | 核心部件的根 SubPart | 子系统安装所在的 SubPart |
 | 输入来源 | IArmsHost Capability | SeatSubsystem → 信号总线 |
@@ -64,7 +64,21 @@ public interface MechaControlHolder extends PhysicsHost {
 
 `common/control/MechaRootConstraint.java#enter` 要求根刚体已在目标物理空间，只添加运动学锚点与根关节。`leave` 移除这两个对象，`release` 在离世或物理空间关闭后调用一次，解除刚体与关节的本地引用。人物身体的出生对齐、成员刚体、内部关节与碰撞忽略关系由 `common/part/ArmsBodyPhysics.java#ArmsBodyPhysics` 管理。载具接入时可直接引用已有的根刚体。
 
-`common/control/MechaRootConstraint.java#setPolicy` 默认采用 `LOCKED`，锁定六轴。`HORIZONTAL_FREE` 释放锚点局部 X、Z 平移，保留 Y 和三轴旋转约束，适用于锚点保持直立的情况。水平误差不占用竖直补偿的速度预算。持有者负责协调水平跟随与驱动力，重新锁定前需对齐双方的水平位置和速度。`common/ArmsCore.java#prePhysicsTick` 每步更新锚点，当前所有运动模式均使用 `LOCKED`。
+`common/control/MechaRootConstraint.java#setPolicy` 提供三种约束。步行采用六轴锁定的 `LOCKED`。`HORIZONTAL_FREE` 只释放水平平移，供对照测量。行驶采用 `HORIZONTAL_FREE_Y_SPRING`，X/Z 自由，Y 由弹簧支承。锚点保持直立，身体倾角通过关节角限位传递。
+
+`common/ArmsCore.java#prePhysicsTick` 在骨骼混合和关节伺服写入后调用 `common/control/MechaControl.java#updateRootConstraint`。地面步行和行驶按当前根旋转、安装帧和关节目标求当前模式的 HitBox 相对根的最低高度，用控制器底面减去该高度得到根目标 Y。支撑形状固定在各自的 SubPart 上。空中沿用离地前的高度修正。机娘与载具的职责划分见 [共用运动控制备忘](机娘与载具共用运动控制备忘.md)。
+
+`common/control/LocomotionAssembly.java#refresh` 统计仍通过关节连通的机体质量，包含损坏但挂在机体上的肢体，不计控制器。行驶弹簧按支承质量 m 标定，目标角频率 ω = 20 rad/s，阻尼比 ζ = 0.8，刚度 k = mω²，阻尼系数 c = 2ζmω。Bullet 对阻尼保留单步保护，轻躯干的实际阻尼可能低于目标。名义高度下额外下压 0.1 倍机重，平衡点下偏 2.45 mm。锚点相对躯干的高度误差限于 ±7.5 cm，限制台阶跳变引起的弹簧力。
+
+`common/control/MechaRootConstraint.java#followControllerStep` 在 Bullet 内部 Pre 回调中每步写锚点位姿和速度。行驶直接取控制器线速度，越障和动画位移只改变压缩量。在物理空间更新前写入的运动学速度会被位姿差分覆盖。`common/ArmsCore.java#postPhysicsTick` 在求解后把躯干水平位置和速度写回控制器。回到步行时扣除当步动画水平偏移再锁定。
+
+### 中央接触与整机支撑（待实施）
+
+当前 `common/control/MechaCharacter.java#updateGround` 根据圆柱扫掠和短时保持写入 `grounded`。`common/control/MechaControl.java#writeStateInputs` 通过 `isOnGround()` 写入逻辑树的 `ON_GROUND`。控制器内部的跳跃、越障和步行也直接读取 `grounded`，仅覆盖查询方法不能改变这些分支。
+
+计划让人形、轮足和大型多足共用一套控制器。中央扫掠负责地面间隙和实体越障，实际接触负责摩擦和冲量采集。地面步态、跳跃、落地和空中控制统一读取整机支撑结果。跨沟时有效支撑足可以提供竖直辅助力和牵引预算。没有中央接触时，驻停也需要主动制动。多足的落脚规划和 IK 按需启用，内容包无需配置支撑策略枚举。
+
+实施时先保持仅有中央地面探测的步行行为，再利用通用支撑形状接入远端落脚与受力。质量、目标高度和验收场景见 [共用运动控制备忘](机娘与载具共用运动控制备忘.md#统一支撑设计待实施) 和 [大型多足移动与支撑备忘 §4](大型多足移动与支撑备忘.md#4-身体悬在沟上)。
 
 ---
 
@@ -123,7 +137,7 @@ public enum MechaEvent {
 ### 与 Snapshot 的分工示例
 
 - `TOGGLE_DRIVE` 必须是事件（不能是快照字段）——它在按下那帧触发一次。放快照里需要 Holder 手动记"上一帧"来比较，容易重复触发。
-- `jumpPressed` 仍然是快照字段——它是持续状态（按住保持助推窗口），不是离散触发（按下当步即起跳、松开终止窗口）。
+- 快照字段 `jumpPressed` 表示跳跃键的持续状态，按住保持助推窗口，松开终止窗口。
 - `JUMP_RELEASE` 是事件——`jumpPressed` 只表达"此刻是否按住"，而松键是"发生过一次"的事实。放进快照就会在每个物理步被重复读到，从而把稍后重新按下的那一次助推窗口提前掐断。
 
 ### 事件不经过信号总线
@@ -180,7 +194,7 @@ public void onPhysicsStep(float dt):
      ...
 
   3. 内部采集 KCC 状态
-     variables.set(ON_GROUND,        kcc.onGround())
+     variables.set(ON_GROUND,        kcc.isOnGround())
      variables.set(SPEED,            kcc.getHSpeed())
      ...
 
@@ -262,7 +276,7 @@ Holder 不需要关心坐标转换——它只需提供原始的 `[-1,1]` 前/�
 
 ```mermaid
 flowchart TB
-    subgraph Holder["MechaControlHolder (ArmsCore / MechControllerSubsystem)"]
+    subgraph Holder["MechaControlHolder (ArmsCore / MechaControlSubsystem)"]
         direction LR
         Input[玩家按键 + 视角] --> S1[MechaConditionSnapshot]
         Entity[宿主实体状态<br/>isInWater/isDead/...] --> S1
@@ -330,10 +344,10 @@ ArmsCore.onPhysicsStep(dt):
 - 伤害路径：Part → `ArmsCore.applyDamage()` → `IArmsHost.applyMechDamage()`
 - 渲染：宿主实体 Renderer 遍历 Part → SubPart 模型
 
-### 7.2 可驾驶机甲（MechControllerSubsystem，接入设想）
+### 7.2 可驾驶机甲（MechaControlSubsystem，接入设想）
 
 ```java
-class MechControllerSubsystem extends BasicSubsystem implements MechaControlHolder {
+class MechaControlSubsystem extends BasicSubsystem implements MechaControlHolder {
     MechaControl control;
 
     // MechaControlHolder 实现
@@ -342,13 +356,13 @@ class MechControllerSubsystem extends BasicSubsystem implements MechaControlHold
 }
 
 // 物理步回调
-MechControllerSubsystem.onPhysicsStep(dt):
+MechaControlSubsystem.onPhysicsStep(dt):
     MechaConditionSnapshot snap = collectFromSignalBus();  // SeatSubsystem → 信号总线
     writeConditionSnapshot(snap);
     control.onPhysicsStep(dt);
 ```
 
-- 输入路径：`SeatSubsystem` → 信号总线 → `MechControllerSubsystem.updateMoveInputs()` → `MechaControl.processInput()`
+- 输入路径：`SeatSubsystem` → 信号总线 → `MechaControlSubsystem.updateMoveInputs()` → `MechaControl.processInput()`
 - `handShake()` 自动发现下属轮子/机翼/推进器
 - 渲染走载具代理实体（`MMVehicleEntity`）
 
@@ -356,7 +370,7 @@ MechControllerSubsystem.onPhysicsStep(dt):
 
 | | 机娘/外骨骼 (ArmsCore) | 可驾驶机甲 (VehicleCore 扩展) |
 |---|---|---|
-| MechaControl 归属 | ArmsCore 私有字段 | MechControllerSubsystem 持有 |
+| MechaControl 归属 | ArmsCore 私有字段 | MechaControlSubsystem 持有 |
 | 输入来源 | IArmsHost Capability | SeatSubsystem → 信号总线 |
 | UGC 可见性 | 不可见（MechaControl 非子系统） | 可见（Part JSON 子系统） |
 | 可被载具搭载 | ✓ (外骨骼坐高达) | ✗ (SeatSubsystem 互斥) |
@@ -385,4 +399,4 @@ MechControllerSubsystem.onPhysicsStep(dt):
 
 ### 8.3 子系统合力叠加
 
-当前阶段（WALK 状态）子系统不参与行走力计算。DRIVE 状态下轮子/推进器/机翼通过 `addSubsystemForce` 汇聚，施加到躯干刚体而非 KCC。实现时机待 WALK 行走闭环后再考虑。
+WALK 使用控制器行走力。DRIVE 关闭控制器的水平驱动和制动，轮足暂时被动滚动。闪避事件消费时给躯干一次等值冲量供测试。后续由轮履机构直接对装配体出力。

@@ -1,0 +1,224 @@
+package io.github.sweetzonzi.arms_core.common.control;
+
+import com.jme3.bullet.collision.shapes.BoxCollisionShape;
+import com.jme3.bullet.collision.shapes.CompoundCollisionShape;
+import com.jme3.bullet.collision.shapes.MultiSphere;
+import com.jme3.bullet.collision.shapes.infos.ChildCollisionShape;
+import com.jme3.bullet.joints.New6Dof;
+import com.jme3.math.Quaternion;
+import com.jme3.math.Vector3f;
+import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.part.BodyPart;
+import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
+import jme3utilities.math.MyQuaternion;
+import org.joml.Matrix4f;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 从控制参考根沿关节汇总运动能力。宿主在装配变更时调用 {@link #bind}，
+ * 物理线程在选择模式前调用 {@link #refresh}，混合姿态写入伺服后才求支撑高度。
+ */
+public final class LocomotionAssembly {
+    private static final class Node {
+        final SubPart subPart;
+        final Matrix4f pose = new Matrix4f();
+        Node parent;
+        New6Dof joint;
+        boolean connected;
+        boolean powered;
+        boolean sampled;
+
+        Node(SubPart part) {
+            this.subPart = part;
+        }
+    }
+
+    /** 球心或盒顶点，坐标已转换到 SubPart 质心系。盒顶点只在绑定时展开。 */
+    record SupportShape(Vector3f[] points, float radius) {
+        static SupportShape from(ChildCollisionShape child, float wheelRadius) {
+            var center = child.copyOffset(null);
+            if (wheelRadius > 0f) return new SupportShape(new Vector3f[]{center}, wheelRadius);
+            if (child.getShape() instanceof MultiSphere sphere && sphere.countSpheres() == 1) {
+                // MM 每个 sphere cube 生成一个局部中心为零的单球。
+                return new SupportShape(new Vector3f[]{center}, sphere.getRadius(0));
+            }
+            if (child.getShape() instanceof BoxCollisionShape box) {
+                var half = box.getHalfExtents(null);
+                var rotation = child.copyRotation(null);
+                var corners = new Vector3f[8];
+                for (int i = 0; i < corners.length; i++) {
+                    var point = new Vector3f((i & 1) == 0 ? -half.x : half.x,
+                            (i & 2) == 0 ? -half.y : half.y, (i & 4) == 0 ? -half.z : half.z);
+                    corners[i] = MyQuaternion.rotate(rotation, point, point).addLocal(center);
+                }
+                return new SupportShape(corners, 0f);
+            }
+            throw new IllegalArgumentException("无法采样支撑形状 " + child.getShape());
+        }
+
+        float lowestY(Matrix4f pose) {
+            float low = Float.POSITIVE_INFINITY;
+            for (var v : points) {
+                low = Math.min(low, pose.m01() * v.x + pose.m11() * v.y + pose.m21() * v.z);
+            }
+            return pose.m31() + low - radius;
+        }
+    }
+
+    private record Support(Node node, int modes, SupportShape shape) {}
+
+    private final Map<SubPart, Node> members = new IdentityHashMap<>();
+    private final ArrayDeque<Node> pending = new ArrayDeque<>();
+    private final List<Support> supports = new ArrayList<>();
+    private final List<LegDriveAttr> legs = new ArrayList<>();
+    private final List<LegDriveAttr> view = Collections.unmodifiableList(legs);
+    private final JointTargetPose solver = new JointTargetPose();
+    private Node root;
+    private boolean declared;
+    private List<LegDriveAttr> fallback = List.of();
+    private float mass;
+    private int modes;
+
+    /** 旧机娘可提供兼容参数。载具传空表，普通的底盘和支架只提供连接与质量。 */
+    public void bind(SubPart reference, Collection<? extends AbstractPart<?>> parts, List<LegDriveAttr> legacyLegs) {
+        members.clear();
+        supports.clear();
+        for (var part : parts) {
+            for (var child : part.subParts.values()) members.put(child, new Node(child));
+        }
+        root = members.get(reference);
+        if (root == null) throw new IllegalArgumentException("控制参考根不在装配内");
+        for (var part : parts) {
+            if (!(part instanceof BodyPart body)) continue;
+            var attr = body.type.locomotion(body.variantName);
+            // 曾经依赖实体腿的控制器拆掉最后一条腿后也不能恢复兼容出力。
+            declared |= attr.mask() != 0;
+            attr.supports().forEach((name, support) -> {
+                int mask = 0;
+                if (attr.walk().isPresent() && attr.walk().get().supports().contains(name)) mask |= LocomotionMode.WALK.bit();
+                if (attr.drive().isPresent() && attr.drive().get().supports().contains(name)) mask |= LocomotionMode.DRIVE.bit();
+                if (mask != 0) bindSupport(body, support, mask);
+            });
+        }
+        fallback = declared ? List.of() : List.copyOf(legacyLegs);
+        refresh();
+    }
+
+    private void bindSupport(BodyPart body, LocomotionAttr.Support support, int mask) {
+        var part = body.subParts.get(support.subPart());
+        var node = members.get(part);
+        String name = support.hitBox();
+        boolean wheel = "wheel".equals(part.attr.hitBoxes.get(name).shapeType);
+        var shape = (CompoundCollisionShape) part.body.getCollisionShape();
+        int before = supports.size();
+        for (var child : shape.listChildren()) {
+            long id = child.getShape().nativeId();
+            if (!name.equals(part.attr.getHitBoxName(id))) continue;
+            if (wheel && !part.isWheelSurface(id)) continue;
+            var geometry = SupportShape.from(child, wheel ? part.getWheelRadius(id) : 0f);
+            supports.add(new Support(node, mask, geometry));
+        }
+        if (before == supports.size()) throw new IllegalArgumentException("找不到支撑形状 " + name);
+    }
+
+    /** 关节连通决定质量与几何，完好的路径决定主动能力。环路中一条路径损坏仍可经另一条供能。 */
+    public int refresh() {
+        mass = 0f;
+        modes = 0;
+        legs.clear();
+        for (var node : members.values()) {
+            node.connected = node.powered = false;
+            node.parent = null;
+            node.joint = null;
+        }
+        if (root == null) return 0;
+        root.connected = true;
+        pending.add(root);
+        while (!pending.isEmpty()) {
+            var node = pending.removeFirst();
+            mass += node.subPart.body.getMass();
+            enqueue(node, false);
+        }
+        root.powered = true;
+        pending.add(root);
+        while (!pending.isEmpty()) {
+            var node = pending.removeFirst();
+            var child = node.subPart;
+            if (child.isDestroyed()) continue;
+            if (child.part instanceof BodyPart body && child == body.rootSubPart) {
+                var attr = body.type.locomotion(body.variantName);
+                modes |= attr.mask();
+                if (attr.walk().isPresent()) legs.add(attr.walk().get().leg());
+            }
+            enqueue(node, true);
+        }
+        if (!fallback.isEmpty()) {
+            modes = LocomotionMode.WALK.bit();
+            legs.addAll(fallback);
+        }
+        return modes;
+    }
+
+    private void enqueue(Node node, boolean active) {
+        for (var connector : node.subPart.connectors.values()) {
+            var peer = connector.attachedConnector;
+            if (peer == null || connector.joint == null) continue;
+            var next = members.get(peer.subPart);
+            if (next == null || next.subPart.part.assembly != root.subPart.part.assembly
+                    || next.subPart.part instanceof BodyPart body && body.isDisposed()) continue;
+            if (active) {
+                if (next.powered) continue;
+                next.powered = true;
+            } else {
+                if (next.connected) continue;
+                next.connected = true;
+                next.parent = node;
+                next.joint = connector.joint;
+            }
+            pending.addLast(next);
+        }
+    }
+
+    public boolean isBound() { return root != null; }
+
+    public float supportedMass() { return mass; }
+
+    /** 只读视图，有效至下一次刷新。 */
+    public List<LegDriveAttr> walkingLegs() { return view; }
+
+    /**
+     * 直立控制器中心到根质心的目标 Y 偏移（m）。根偏航不影响高度。
+     * 无连通支撑点时返回 NaN，交由根约束采用装配默认值及根动画。
+     */
+    public float supportOffsetY(LocomotionMode mode, Quaternion rotation, float halfHeight) {
+        if (supports.isEmpty()) return Float.NaN;
+        for (var node : members.values()) node.sampled = false;
+        root.pose.translationRotate(0f, 0f, 0f, rotation.getX(), rotation.getY(), rotation.getZ(), rotation.getW());
+        root.sampled = true;
+        float lowest = Float.POSITIVE_INFINITY;
+        for (var support : supports) {
+            if (!mode.availableIn(support.modes) || !support.node.connected) continue;
+            lowest = Math.min(lowest, support.shape.lowestY(sample(support.node)));
+        }
+        return Float.isFinite(lowest) ? -halfHeight - lowest : Float.NaN;
+    }
+
+    private Matrix4f sample(Node node) {
+        if (!node.sampled) {
+            var parent = node.parent;
+            solver.compose(sample(parent), node.joint, node.joint.getBodyA() == parent.subPart.body, node.pose);
+            node.sampled = true;
+        }
+        return node.pose;
+    }
+}

@@ -28,6 +28,7 @@ import kotlin.Unit;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -430,8 +431,8 @@ public class MechaCharacter extends PhysicsRigidBody {
     /**
      * 本步的驱动输入，由编排层在 {@link #prePhysicsTick} 之前写入。
      * <p>
-     * {@code null} 表示没有任何 Part 提供地面能力，行走力律走旧的那一条
-     * （{@code min(k·computeDriveForce, μ_eff·N)} 加摩擦前馈）。
+     * {@code null} 供独立控制器使用旧力律（{@code min(k·computeDriveForce, μ_eff·N)} 加摩擦前馈）。
+     * 空驱动列表表示装配体已失去主动推进和制动。
      */
     private volatile DriveInput driveInput;
 
@@ -474,7 +475,7 @@ public class MechaCharacter extends PhysicsRigidBody {
      * @param weights 档位权重
      */
     public void setDriveInput(List<LegDriveAttr> attrs, double[] weights) {
-        this.driveInput = attrs.isEmpty() ? null : new DriveInput(attrs, weights);
+        this.driveInput = new DriveInput(attrs, weights);
     }
 
     /** 清空驱动输入：此后行走力律回到旧的那一条，接触系数也不由本控制器写入。 */
@@ -896,6 +897,11 @@ public class MechaCharacter extends PhysicsRigidBody {
      * @param dt 物理步长 (s)，通常 1/100
      */
     public void prePhysicsTick(float dt) {
+        prePhysicsTick(dt, null);
+    }
+
+    /** 有水平接管刚体时，控制器保留竖直运动、越障探测和姿态控制。 */
+    void prePhysicsTick(float dt, @Nullable PhysicsRigidBody driveRoot) {
         // 0. 载荷样本老化一步：Post 写入的样本只在本步有效，没有新样本就回落到静态估算
         supportLoad.advance();
 
@@ -914,10 +920,11 @@ public class MechaCharacter extends PhysicsRigidBody {
         updateJump(dt);
 
         // 4. 越障：抬升 → 前移 → 落位，同一物理步内
-        steppedUpThisStep = tryStepUp(dt);
+        steppedUpThisStep = tryStepUp(dt, driveRoot != null);
 
         // 5. 行走力：地面按力律、空中按 F_max × AIR_CONTROL
-        updateWalk(dt);
+        updateWalk(dt, driveRoot);
+        settleGroundVelocity();
 
         // 6. 无敌计时递减
         updateInvulnerability(dt);
@@ -1244,7 +1251,7 @@ public class MechaCharacter extends PhysicsRigidBody {
      *
      * @param dt 本物理步时长（s）
      */
-    private void updateWalk(float dt) {
+    private void updateWalk(float dt, @Nullable PhysicsRigidBody driveRoot) {
         // ── 快照 volatile 输入与调制量 ──
         boolean hasInput = inputHasMove;
         float dirX = inputDirX;
@@ -1266,6 +1273,8 @@ public class MechaCharacter extends PhysicsRigidBody {
             float iz = dodgeImpulseZ;
             dodgeImpulseX = 0f;
             dodgeImpulseZ = 0f;
+            // 调试行驶时给自由的躯干同一份冲量。控制器本步保留原有闪避，求解后跟随躯干。
+            if (driveRoot != null) driveRoot.applyCentralImpulse(tmp3.set(ix, 0f, iz));
             float mag = (float) Math.sqrt(ix * ix + iz * iz);
             if (mag > EPSILON) {
                 dodgeAxisX = ix / mag;
@@ -1297,6 +1306,11 @@ public class MechaCharacter extends PhysicsRigidBody {
 
         // 本步计划在下面按分支重算；空中、越障与无驱动输入的三条路都不写接触系数
         stepPlan = null;
+        DriveInput pending = driveInput;
+        if (driveRoot != null || pending != null && pending.attrs().isEmpty()) {
+            lastAppliedForce.zero();
+            return;
+        }
 
         // > 0 表示本步在空中，按此速率上限约束控制力
         float airCeiling = 0f;
@@ -1314,7 +1328,6 @@ public class MechaCharacter extends PhysicsRigidBody {
             float relativeZ = vz - deckVelocity.z;
             float relativeSpeed = (float) Math.sqrt(relativeX * relativeX + relativeZ * relativeZ);
 
-            DriveInput pending = this.driveInput;
             if (pending != null) {
                 // 驱动模型：逐 Part 力速曲线 → 合成 → 一次裁剪；主动阶段接触摩擦为 0
                 stepPlan = planDrive(pending, dt, mass, bodyMass, slopeCos, friction,
@@ -1390,7 +1403,9 @@ public class MechaCharacter extends PhysicsRigidBody {
                 setLinearVelocity(tmp3.set(current.x * keep, current.y, current.z * keep));
             }
         }
+    }
 
+    private void settleGroundVelocity() {
         // ── 着地时兜住重力的下向速度 ──
         // 刚体上求解器只约束位置、不回写速度：不清零的话重力每步注入 g·dt，碰撞体以每步约 5 mm
         // 的速度持续下沉，直到接触边距被吃满为止。
@@ -1400,7 +1415,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         // 因此只有 vy ≤ 本值时才动垂直分量，且此时写成 min(vy, 0) + 助推增量：噪声被抹平成 0，
         // 跳跃的起跳速度（> 本值）与助推增量都不受影响
         if (grounded && deckSupport == null) {
-            float vy = getLinearVelocity(tmp1).y;
+            var velocity = getLinearVelocity(tmp1);
+            float vx = velocity.x, vy = velocity.y, vz = velocity.z;
             if (vy <= GROUNDED_VERTICAL_SNAP) {
                 float settledY = (vy > 0f ? 0f : vy) + boostDvY;
                 setLinearVelocity(tmp2.set(vx, settledY, vz));
@@ -1569,20 +1585,21 @@ public class MechaCharacter extends PhysicsRigidBody {
      * @param dt 物理步长 (s)，推进量取 {@code max(本步沿移动方向的速率 × dt, STEP_STAND_ON)}
      * @return 本步是否完成了一次越障
      */
-    private boolean tryStepUp(float dt) {
+    private boolean tryStepUp(float dt, boolean driving) {
         if (!grounded || deckSupport != null || controlAttr.stepHeight() == 0f) return false;
 
         // 方向：优先用本步输入意图，无输入时用当前水平速度的方向
         Vector3f velocity = getLinearVelocity(tmp1);
-        float dirX = inputHasMove ? inputDirX : velocity.x;
-        float dirZ = inputHasMove ? inputDirZ : velocity.z;
+        boolean useIntent = !driving && inputHasMove;
+        float dirX = useIntent ? inputDirX : velocity.x;
+        float dirZ = useIntent ? inputDirZ : velocity.z;
         float len = (float) Math.sqrt(dirX * dirX + dirZ * dirZ);
         if (len < 1.0e-3f) return false;
         dirX /= len;
         dirZ /= len;
         // 沿 dir 的速率：无输入时它是「有没有在走向台阶」的判据，有输入时它是推进量的来源
         float projected = Math.max(velocity.x * dirX + velocity.z * dirZ, 0f);
-        if (!inputHasMove && projected < 0.05f) return false;
+        if (!useIntent && projected < 0.05f) return false;
 
         PhysicsSpace space = resolveSpace();
         if (space == null) return false;
@@ -1613,8 +1630,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         // 1.0 m 完整方块上去了，脚底到 1.0000）。步高是「单级能迈多高」的契约，必须在最外层比
         if (stepTop - feet > controlAttr.stepHeight() + STEP_RISE_TOLERANCE) return false;
 
-        // ④ 落位：脚底对齐落脚面，水平推进 advance
-        stepForwardTo(stepTop, dirX, dirZ, advance);
+        // ④ 行驶只抬高控制器。水平推进量只供落点探测，实际前进距离由躯干决定。
+        stepForwardTo(stepTop, dirX, dirZ, driving ? 0f : advance);
         return true;
     }
 

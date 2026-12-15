@@ -226,7 +226,7 @@ class GroundDriveRefactorMeasurementTest {
         MechaCharacter body = new MechaCharacter(MechaBodyPreset.newBodyShape(), space);
         body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL + 0.02f, 0f));
         space.addCollisionObject(body);
-        // 生产当前的两条腿（ArmsCore#getDrivingAttrs 的硬编码值），常速档权重 1
+        // 内置常规型的两条腿，常速档权重 1
         List<LegDriveAttr> legs = List.of(
                 new LegDriveAttr(350f, 350f, 1.6f, 4.0f, 6.0f),
                 new LegDriveAttr(350f, 350f, 1.6f, 4.0f, 6.0f));
@@ -362,7 +362,7 @@ class GroundDriveRefactorMeasurementTest {
     /** 内置三档参数的长平地标定：末秒位移速率、求解器速度与持续支撑一起核对。 */
     @Test
     void measureBuiltinGroundSpeeds() {
-        // 参数对照 common/ArmsCore.java#DRIVE_ATTRS；这里显式固定标定条件，保留可重复的读数。
+        // 与内置常规型的单腿默认值一致，固定标定条件以便复测。
         List<LegDriveAttr> legs = List.of(
                 new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f),
                 new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f));
