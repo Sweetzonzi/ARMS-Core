@@ -30,7 +30,7 @@
 | 物理桥接 | 转发玩家输入给 `MechaCharacter`（KCC），调用 `prePhysicsTick(dt)` |
 | MoLang 集成 | 将 `StateVariableContainer` 注入 `MechaMolangContext`，供 JSON 动画控制器 `ctrl.*` 查询 |
 
-**为什么不是子系统**：MechaControl 是直接操作物理刚体的纯逻辑组件，不依赖信号总线。它作为 `ArmsCore` 私有字段（机娘）或 `MechaControlSubsystem` 持有（可驾驶机甲），不暴露为 UGC 可配置的子系统。
+**为什么不是子系统**：MechaControl 是直接操作物理刚体的纯逻辑组件，不依赖信号总线。它作为 `ArmsCore` 私有字段（机娘）或 `MechaControllerSubsystem` 持有（可驾驶机甲），不暴露为 UGC 可配置的子系统。
 
 ---
 
@@ -53,7 +53,7 @@ public interface MechaControlHolder extends PhysicsHost {
 
 | | 机娘/外骨骼 | 可驾驶机甲 |
 |---|---|---|
-| 实现类 | `ArmsCore` | `MechaControlSubsystem` |
+| 实现类 | `ArmsCore` | `MechaControllerSubsystem` |
 | MechaControl 归属 | ArmsCore 私有字段 | 子系统持有 |
 | `getRootSubPart()` | 核心部件的根 SubPart | 子系统安装所在的 SubPart |
 | 输入来源 | IArmsHost Capability | SeatSubsystem → 信号总线 |
@@ -276,7 +276,7 @@ Holder 不需要关心坐标转换——它只需提供原始的 `[-1,1]` 前/�
 
 ```mermaid
 flowchart TB
-    subgraph Holder["MechaControlHolder (ArmsCore / MechaControlSubsystem)"]
+    subgraph Holder["MechaControlHolder (ArmsCore / MechaControllerSubsystem)"]
         direction LR
         Input[玩家按键 + 视角] --> S1[MechaConditionSnapshot]
         Entity[宿主实体状态<br/>isInWater/isDead/...] --> S1
@@ -344,10 +344,10 @@ ArmsCore.onPhysicsStep(dt):
 - 伤害路径：Part → `ArmsCore.applyDamage()` → `IArmsHost.applyMechDamage()`
 - 渲染：宿主实体 Renderer 遍历 Part → SubPart 模型
 
-### 7.2 可驾驶机甲（MechaControlSubsystem，接入设想）
+### 7.2 可驾驶机甲（MechaControllerSubsystem，接入设想）
 
 ```java
-class MechaControlSubsystem extends BasicSubsystem implements MechaControlHolder {
+class MechaControllerSubsystem extends BasicSubsystem implements MechaControlHolder {
     MechaControl control;
 
     // MechaControlHolder 实现
@@ -356,13 +356,13 @@ class MechaControlSubsystem extends BasicSubsystem implements MechaControlHolder
 }
 
 // 物理步回调
-MechaControlSubsystem.onPhysicsStep(dt):
+MechaControllerSubsystem.onPhysicsStep(dt):
     MechaConditionSnapshot snap = collectFromSignalBus();  // SeatSubsystem → 信号总线
     writeConditionSnapshot(snap);
     control.onPhysicsStep(dt);
 ```
 
-- 输入路径：`SeatSubsystem` → 信号总线 → `MechaControlSubsystem.updateMoveInputs()` → `MechaControl.processInput()`
+- 输入路径：`SeatSubsystem` → 信号总线 → `MechaControllerSubsystem.updateMoveInputs()` → `MechaControl.processInput()`
 - `handShake()` 自动发现下属轮子/机翼/推进器
 - 渲染走载具代理实体（`MMVehicleEntity`）
 
@@ -370,7 +370,7 @@ MechaControlSubsystem.onPhysicsStep(dt):
 
 | | 机娘/外骨骼 (ArmsCore) | 可驾驶机甲 (VehicleCore 扩展) |
 |---|---|---|
-| MechaControl 归属 | ArmsCore 私有字段 | MechaControlSubsystem 持有 |
+| MechaControl 归属 | ArmsCore 私有字段 | MechaControllerSubsystem 持有 |
 | 输入来源 | IArmsHost Capability | SeatSubsystem → 信号总线 |
 | UGC 可见性 | 不可见（MechaControl 非子系统） | 可见（Part JSON 子系统） |
 | 可被载具搭载 | ✓ (外骨骼坐高达) | ✗ (SeatSubsystem 互斥) |
