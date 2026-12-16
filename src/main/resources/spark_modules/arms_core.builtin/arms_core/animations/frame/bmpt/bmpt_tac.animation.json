@@ -13,7 +13,7 @@
 					"scale": 1
 				},
 				"UpBody": {
-					"rotation": [0, "-query.head_x_rotation/3", 0],
+					"rotation": [0, "-query.head_y_rotation/3", 0],
 					"position": [0, 0, 0]
 				},
 				"LeftArm": {
@@ -66,7 +66,7 @@
 					"position": [0, 0, 0]
 				},
 				"Head": {
-					"rotation": [0, "query.head_x_rotation/3", 0],
+					"rotation": [0, "query.head_y_rotation/3", 0],
 					"position": [0, 0, 0]
 				},
 				"Skirt_ALl": {
@@ -1605,7 +1605,7 @@
 					"position": [0, -0.3, 0]
 				},
 				"Head": {
-					"rotation": ["query.head_y_rotation", "query.head_x_rotation", 0],
+					"rotation": ["query.head_x_rotation", "query.head_y_rotation", 0],
 					"position": [0, 0, 0]
 				},
 				"LeftArm": {

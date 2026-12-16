@@ -49,18 +49,13 @@ public interface IArmsHost {
     /**
      * 把控制器刚体的位姿写进宿主实体。由 {@link ArmsCore} 在服务端主线程调用。
      * <p>
-     * <b>只写位置，不写朝向。</b> 朝向的权威在客户端：视野偏航由客户端上行，服务端把它绝对赋值给
-     * 控制器（{@code MechaControl#applyFacing}），再由控制器每物理步的朝向写入落到刚体姿态上。
-     * 若这里顺手把控制器的朝向写回宿主实体的 {@code yRot}，而下一次上行读的又是这个字段，两点之间
-     * 就构成一个跨网络的滞后反馈环，表现为视角抖动。姿态回写因此只负责位置。
-     * <p>
-     * {@code yRot} / {@code yHeadRot} 两个参数保留在签名里，供将来的非玩家宿主使用（模型朝向与实体
-     * 朝向分离的 Doll 等）；玩家宿主的实现忽略它们。
+     * 玩家宿主只回写位置。玩家的逻辑观察角由眼位射线决定，身体转向和头部回望都不能覆盖该角度。
+     * 其他宿主可以分别使用身体和头部的世界偏航。
      *
      * @param controllerCenter 控制器碰撞体中心的世界坐标（<b>不是</b>包围盒底面；实体位置字段的语义是底面，
      *                      两者相差 {@link io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset#HALF_TOTAL}）
-     * @param yRot          度制偏航；玩家宿主不写，见上
-     * @param yHeadRot      度制头部偏航；玩家宿主不写，见上
+     * @param yRot          身体的世界偏航（度）
+     * @param yHeadRot      头部目标的世界偏航（度）
      */
     void applyPose(Vec3 controllerCenter, float yRot, float yHeadRot);
 

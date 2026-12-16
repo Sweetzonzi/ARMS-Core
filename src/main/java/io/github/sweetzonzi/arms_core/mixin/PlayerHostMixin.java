@@ -118,11 +118,8 @@ public class PlayerHostMixin implements IArmsHost {
      * {@link MechaBodyPreset#HALF_TOTAL}。直接写控制器碰撞体中心会把宿主整体抬高
      * {@code HALF_TOTAL}（当前素体取值下为 {@code 1.2 m}）。
      * <p>
-     * <b>朝向参数被忽略，这是有意的。</b> 朝向的权威在客户端：客户端上行视野偏航，服务端
-     * {@code MechaControl#applyFacing} 把它绝对赋值给 KCC 的 {@code currentYaw}。若在这里把 KCC 的
-     * 朝向写回 {@code yRot}，而客户端下一次上行读的又是这个字段，就构成一个跨网络的滞后反馈环
-     * ——表现是视角持续抖动。位置没有这个问题：客户端上行的位置被服务端采纳后，立即被本轮 KCC 的
-     * 产物覆盖，是单向下行。
+     * 玩家逻辑观察角由眼位指向目标。身体偏航与头部目标角只参与机体姿态，
+     * 回写到玩家会使自由环视和交互方向相互干扰。
      * <p>
      * 位置回写后重置坠落距离：实体被外部搬动时原版会按位置差累计坠落距离，不重置会让玩家持续
      * 受到坠落伤害（与兄弟仓库 Machine-Max 的 {@code SeatSubsystem#onTick} 对乘客所做的处理同形）。

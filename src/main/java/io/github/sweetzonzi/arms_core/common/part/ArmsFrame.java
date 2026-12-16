@@ -19,14 +19,16 @@ import java.util.Map;
 import java.util.Set;
 
 /** 素体的静态装配定义；成员名只在当前定义内寻址。 */
-public record ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections, float coreHeightOffset) {
+public record ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections, float coreHeightOffset,
+                        boolean autoHeadRotation) {
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "名称不能为空") : DataResult.success(name));
     public static final Codec<ArmsFrame> CODEC = RecordCodecBuilder.<ArmsFrame>create(instance -> instance.group(
             NAME.fieldOf("core").forGetter(ArmsFrame::core),
             Codec.unboundedMap(NAME, Member.CODEC).fieldOf("parts").forGetter(ArmsFrame::parts),
             Connection.CODEC.listOf().fieldOf("connections").forGetter(ArmsFrame::connections),
-            Codec.FLOAT.optionalFieldOf("core_height_offset", 0f).forGetter(ArmsFrame::coreHeightOffset)
+            Codec.FLOAT.optionalFieldOf("core_height_offset", 0f).forGetter(ArmsFrame::coreHeightOffset),
+            Codec.BOOL.optionalFieldOf("auto_head_rotation", true).forGetter(ArmsFrame::autoHeadRotation)
     ).apply(instance, ArmsFrame::new)).validate(ArmsFrame::validateTopology);
 
     public ArmsFrame {
@@ -35,7 +37,11 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
     }
 
     public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections) {
-        this(core, parts, connections, 0f);
+        this(core, parts, connections, 0f, true);
+    }
+
+    public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections, float coreHeightOffset) {
+        this(core, parts, connections, coreHeightOffset, true);
     }
 
     /** 一个新建成员引用的部件定义与变体。 */

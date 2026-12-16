@@ -138,7 +138,7 @@ public final class MechaCameraController {
         return core != null;
     }
 
-    /** 将观察角单向同步给原版玩家，防止视角切换时在两个无关的角度之间插值。 */
+    /** 退出接管时还原镜头观察角，避免把眼位视差带入其他视角。 */
     private static void copyViewToPlayer() {
         viewer.yRotO = yaw;
         viewer.xRotO = pitch;
@@ -164,7 +164,6 @@ public final class MechaCameraController {
         if (!bindView(Minecraft.getInstance())) return false;
         yaw += (float) (right * .15);
         pitch = Mth.clamp(pitch + (float) (down * .15), -90, 90);
-        copyViewToPlayer();
         return true;
     }
 

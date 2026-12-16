@@ -13,6 +13,8 @@ import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.jetbrains.annotations.NotNull;
 
+import net.minecraft.world.phys.Vec3;
+
 import java.util.UUID;
 
 /**
@@ -21,6 +23,8 @@ import java.util.UUID;
  * @param coreId 受控装配体
  * @param moveWorld 当前世界水平移动方向，零向量表示无移动
  * @param facingWorld 指定的世界水平朝向，零向量表示自由转身
+ * @param lookWorld 从眼位指向观察点的世界方向
+ * @param glanceWorld 回望候选的世界方向，不提供时为零
  * @param keyFlags 持续按键意图位集
  * @param eventSeq 同一批事件的序号，重发期间保持不变
  * @param eventBits 事件位集，位序取 {@link MechaEvent#ordinal()}
@@ -30,6 +34,8 @@ public record MechaInputPayload(
         UUID coreId,
         WorldDirection moveWorld,
         WorldDirection facingWorld,
+        Vec3 lookWorld,
+        Vec3 glanceWorld,
         int keyFlags,
         int eventSeq,
         int eventBits,
@@ -49,6 +55,9 @@ public record MechaInputPayload(
     /** 蹲伏请求（连续量）：驱动 posture stand ↔ crouch */
     public static final int BIT_TRY_CROUCH = 1 << 3;
 
+    /** 主动交互及其朝向保持期间，允许超限转身。 */
+    public static final int BIT_INTERACT = 1 << 4;
+
     /** 没有闪避的包省略闪避向量。接收方按事件位读取，不依赖本地按键。 */
     public static final StreamCodec<RegistryFriendlyByteBuf, MechaInputPayload> STREAM_CODEC =
             new StreamCodec<>() {
@@ -57,12 +66,14 @@ public record MechaInputPayload(
                     UUID coreId = buffer.readUUID();
                     WorldDirection move = new WorldDirection(buffer.readFloat(), buffer.readFloat());
                     WorldDirection facing = new WorldDirection(buffer.readFloat(), buffer.readFloat());
+                    Vec3 look = new Vec3(buffer.readFloat(), buffer.readFloat(), buffer.readFloat());
+                    Vec3 glance = new Vec3(buffer.readFloat(), buffer.readFloat(), buffer.readFloat());
                     int keyFlags = buffer.readVarInt();
                     int eventSeq = buffer.readVarInt();
                     int eventBits = buffer.readVarInt();
                     WorldDirection dodge = (eventBits & (1 << MechaEvent.DODGE.ordinal())) == 0
                             ? WorldDirection.NONE : new WorldDirection(buffer.readFloat(), buffer.readFloat());
-                    return new MechaInputPayload(coreId, move, facing, keyFlags, eventSeq, eventBits, dodge);
+                    return new MechaInputPayload(coreId, move, facing, look, glance, keyFlags, eventSeq, eventBits, dodge);
                 }
 
                 @Override
@@ -72,6 +83,12 @@ public record MechaInputPayload(
                     buffer.writeFloat(value.moveWorld.z());
                     buffer.writeFloat(value.facingWorld.x());
                     buffer.writeFloat(value.facingWorld.z());
+                    buffer.writeFloat((float) value.lookWorld.x);
+                    buffer.writeFloat((float) value.lookWorld.y);
+                    buffer.writeFloat((float) value.lookWorld.z);
+                    buffer.writeFloat((float) value.glanceWorld.x);
+                    buffer.writeFloat((float) value.glanceWorld.y);
+                    buffer.writeFloat((float) value.glanceWorld.z);
                     buffer.writeVarInt(value.keyFlags());
                     buffer.writeVarInt(value.eventSeq());
                     buffer.writeVarInt(value.eventBits());

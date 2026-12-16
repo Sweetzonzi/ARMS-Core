@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.network;
 
+import net.minecraft.world.phys.Vec3;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
@@ -59,7 +60,8 @@ class ARMSNetworkCodecTest {
     void inputPayloadRoundTripsWorldDirections() {
         MechaInputPayload original = new MechaInputPayload(
                 UUID.randomUUID(), new WorldDirection(3, 4), new WorldDirection(-1, 0),
-                MechaInputPayload.BIT_JUMP | MechaInputPayload.BIT_TRY_SPRINT,
+                new Vec3(0, .5, 1), new Vec3(-.25, .5, -1),
+                MechaInputPayload.BIT_INTERACT | MechaInputPayload.BIT_JUMP | MechaInputPayload.BIT_TRY_SPRINT,
                 7, 1 << MechaEvent.DODGE.ordinal(), new WorldDirection(0, -1));
 
         RegistryFriendlyByteBuf buffer = newBuffer();
@@ -69,6 +71,8 @@ class ARMSNetworkCodecTest {
         assertEquals(original.coreId(), decoded.coreId());
         assertEquals(original.moveWorld(), decoded.moveWorld());
         assertEquals(original.facingWorld(), decoded.facingWorld());
+        assertEquals(original.lookWorld(), decoded.lookWorld());
+        assertEquals(original.glanceWorld(), decoded.glanceWorld());
         assertEquals(original.dodgeWorld(), decoded.dodgeWorld());
         assertEquals(original.keyFlags(), decoded.keyFlags());
         assertEquals(original.eventSeq(), decoded.eventSeq());
@@ -78,7 +82,7 @@ class ARMSNetworkCodecTest {
     @Test
     void inputPayloadEventBitsMapToTheRightEnum() {
         MechaInputPayload payload = new MechaInputPayload(
-                UUID.randomUUID(), WorldDirection.NONE, WorldDirection.NONE, 0, 1,
+                UUID.randomUUID(), WorldDirection.NONE, WorldDirection.NONE, Vec3.ZERO, Vec3.ZERO, 0, 1,
                 (1 << MechaEvent.DODGE.ordinal()) | (1 << MechaEvent.JUMP_RELEASE.ordinal()), new WorldDirection(1, 0));
 
         assertTrue(payload.hasEvent(MechaEvent.DODGE));
@@ -209,7 +213,7 @@ class ARMSNetworkCodecTest {
 
     @Test
     void fieldTableHasContiguousAppendOnlyIds() {
-        // 字段表只允许在末尾追加：id 必须是 [0, 9) 且互不相同。
+        // 字段表只允许在末尾追加：id 必须是 [0, 10) 且互不相同。
         // 中间插入或删除会让其后的 id 全部平移，双端线上格式静默错配
         int[] ids = {
                 ArmsCore.DATA_POS.id(),
@@ -221,6 +225,7 @@ class ARMSNetworkCodecTest {
                 ArmsCore.DATA_ENERGY.id(),
                 ArmsCore.DATA_LOCOMOTION_MODE.id(),
                 ArmsCore.DATA_LOCOMOTION_MODES.id(),
+                ArmsCore.DATA_HEAD.id(),
         };
         for (int expected = 0; expected < ids.length; expected++) {
             assertEquals(expected, ids[expected],
@@ -238,7 +243,7 @@ class ARMSNetworkCodecTest {
     @Test
     void continuousInputOmitsDodgeDirection() {
         var buffer = newBuffer();
-        var input = new MechaInputPayload(UUID.randomUUID(), WorldDirection.NONE, WorldDirection.NONE,
+        var input = new MechaInputPayload(UUID.randomUUID(), WorldDirection.NONE, WorldDirection.NONE, Vec3.ZERO, Vec3.ZERO,
                 0, 0, 0, WorldDirection.NONE);
         MechaInputPayload.STREAM_CODEC.encode(buffer, input);
         buffer.writeInt(42);

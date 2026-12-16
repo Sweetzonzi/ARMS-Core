@@ -1,6 +1,15 @@
 {
   "format_version": "1.8.0",
   "animations": {
+    "head_look": {
+      "loop": true,
+      "animation_length": 1,
+      "bones": {
+        "Head": {
+          "rotation": ["q.head_x_rotation", "q.head_y_rotation", 0]
+        }
+      }
+    },
     "idle": {
       "loop": true,
       "animation_length": 3,

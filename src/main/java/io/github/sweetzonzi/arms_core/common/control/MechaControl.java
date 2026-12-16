@@ -25,6 +25,9 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import lombok.Setter;
+import net.minecraft.core.Rotations;
+import net.minecraft.util.Mth;
+import net.minecraft.world.phys.Vec3;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.*;
 
@@ -201,6 +204,16 @@ public class MechaControl {
     private static final EventBatch EMPTY_BATCH = new EventBatch(NO_EVENTS, WorldDirection.NONE);
     private final AtomicReference<EventBatch> pendingEventBuffer = new AtomicReference<>(EMPTY_BATCH);
     private WorldDirection pendingDodge = WorldDirection.NONE;
+
+    private static final Rotations REST_HEAD = new Rotations(0, 0, 0);
+    /** 头部相对机体的目标姿态（度），X 为低头正俯仰，Y 为向右正偏航。 */
+    @Getter
+    private volatile Rotations headRotation = REST_HEAD;
+    private boolean turningForInteraction;
+    private static final float FOLLOW_YAW = 55;
+    private static final float RETURN_YAW = 85;
+    private static final float GLANCE_START = 145;
+    private static final float GLANCE_FULL = 165;
 
     /**
      * 本帧事件批（物理线程帧内快照，仅物理线程访问）。
@@ -410,6 +423,7 @@ public class MechaControl {
 
     /** 动画与行走力共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
     public void finishPhysicsStep(float dt) {
+        presentation.setHeadRotation(headRotation);
         presentation.progress(dt);
 
         if (hasBody()) {
@@ -576,9 +590,72 @@ public class MechaControl {
      * @param snap 本步的世界方向输入
      */
     private void applyFacing(MechaConditionSnapshot snap) {
-        if (snap.isDead()) return;
+        if (snap.isDead()) {
+            turningForInteraction = false;
+            headRotation = REST_HEAD;
+            return;
+        }
         var facing = snap.facingWorld().present() ? snap.facingWorld() : snap.moveWorld();
-        if (facing.present()) body.setBodyYaw(facing.yawDegrees());
+        float yaw = facing.present() ? facing.yawDegrees() : (float) Math.toDegrees(body.getCurrentYaw());
+        Vec3 look = snap.lookWorld();
+        // 仅水平超限触发协助。持续交互时锁住这一次转身，避免移动方向在相邻物理步抢回控制权。
+        turningForInteraction = snap.interacting() && !snap.facingWorld().present()
+                && (turningForInteraction || Math.abs(relativeYaw(look, yaw)) > FOLLOW_YAW);
+        if (turningForInteraction && look.horizontalDistanceSqr() > 1e-8) yaw += relativeYaw(look, yaw);
+        if (facing.present() || turningForInteraction) body.setBodyYaw(yaw);
+        headRotation = solveHead(yaw, look, snap.interacting() ? Vec3.ZERO : snap.glanceWorld());
+    }
+
+    /** @return 控制源最新指定的世界观察单位方向，未指定时为零，独立于颈部偏转限制 */
+    public Vec3 getLookWorld() {
+        return conditionSnapshot.lookWorld();
+    }
+
+    /** @param rotation 服务端下发的相对头部角（度），客户端主线程发布给物理线程 */
+    public void setSyncedHeadRotation(Rotations rotation) {
+        if (!hasBody()) headRotation = rotation;
+    }
+
+    /**
+     * @param direction 世界观察方向，竖直观察时沿用身体偏航
+     * @param yaw 身体世界偏航（度）
+     * @return 相对身体的最短偏航差（度）
+     */
+    private static float relativeYaw(Vec3 direction, float yaw) {
+        if (direction.horizontalDistanceSqr() < 1e-8) return 0;
+        return Mth.wrapDegrees((float) Math.toDegrees(Math.atan2(-direction.x, direction.z)) - yaw);
+    }
+
+    /**
+     * @param yaw 身体世界偏航（度）
+     * @param look 眼位到观察目标的世界单位方向，零向量表示回正
+     * @param glance 自由回望时可选的世界单位方向，零向量表示禁用
+     * @return 动画使用的相对头部角度，独立于观察射线及物理关节的实际角度
+     */
+    static Rotations solveHead(float yaw, Vec3 look, Vec3 glance) {
+        if (look.lengthSqr() == 0) return REST_HEAD;
+        float relative = relativeYaw(look, yaw);
+        float angle = Math.abs(relative);
+        // 侧后方先回正，再渐入回望。权重只取偏航差的绝对值，跨过正后方也不会翻转。
+        float weight = 1 - fade(angle, FOLLOW_YAW, RETURN_YAW);
+        if (angle > GLANCE_START && glance.lengthSqr() > 0) {
+            look = glance;
+            relative = relativeYaw(look, yaw);
+            weight = fade(angle, GLANCE_START, GLANCE_FULL) * (1 - fade(Math.abs(relative), FOLLOW_YAW, RETURN_YAW));
+        }
+        if (weight == 0) return REST_HEAD;
+        float pitch = (float) Math.toDegrees(Math.atan2(-look.y, look.horizontalDistance()));
+        return new Rotations(Mth.clamp(pitch, -45, 50) * weight, relative * weight, 0);
+    }
+
+    /** @param angle 偏航差绝对值（度）
+     * @param start 过渡起点（度）
+     * @param end 过渡终点（度）
+     * @return 两端斜率为零的混合权重
+     */
+    private static float fade(float angle, float start, float end) {
+        float t = Mth.clamp((angle - start) / (end - start), 0, 1);
+        return t * t * (3 - 2 * t);
     }
 
     /**

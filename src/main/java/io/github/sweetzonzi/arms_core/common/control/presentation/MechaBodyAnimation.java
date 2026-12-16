@@ -72,7 +72,6 @@ public final class MechaBodyAnimation implements IAnimatable<ArmsCore> {
         float yawRate = Float.isNaN(previousYaw) ? 0 : Mth.wrapDegrees(yaw - previousYaw) / dt;
         previousYaw = yaw;
         molangContext.setFacing(yaw, yawRate);
-        molangContext.setHeadRotation(0, 0);
         publishMotion(velocity.x, velocity.y, velocity.z, dt);
     }
 

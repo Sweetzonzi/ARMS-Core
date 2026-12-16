@@ -8910,7 +8910,7 @@
 					"v.right_delta=ysm.first_order('右向速度',q.ground_speed*ysm.input_horizontal+(+ysm.bone_pivot_abs('Root').x/16-v.right_0)*v.fps,0.2);",
 					"v.up_delta=ysm.first_order('垂向速度',q.vertical_speed,0.2)+(ysm.bone_pivot_abs('Root').y/16-v.up_0)*v.fps;",
 					"v.body_yaw_delta=ysm.first_order('身体旋转速度',(q.body_y_rotation-v.body_yaw0>180?q.body_y_rotation-v.body_yaw0-360:(q.body_y_rotation-v.body_yaw0<-180?q.body_y_rotation-v.body_yaw0+360:q.body_y_rotation-v.body_yaw0))*v.fps,0.1);",
-					"v.head_forward_delta=0.96*v.head_forward_delta+0.04*((-2.2*q.position_delta(0)*math.sin(q.body_y_rotation-q.head_x_rotation)+2.2*q.position_delta(2)*math.cos(q.body_y_rotation-q.head_x_rotation)-ysm.bone_pivot_abs('Root').z/16-v.forward_0)*v.fps);",
+					"v.head_forward_delta=0.96*v.head_forward_delta+0.04*((-2.2*q.position_delta(0)*math.sin(q.body_y_rotation-q.head_y_rotation)+2.2*q.position_delta(2)*math.cos(q.body_y_rotation-q.head_y_rotation)-ysm.bone_pivot_abs('Root').z/16-v.forward_0)*v.fps);",
 					"v.head_right_delta=0.95*v.head_right_delta+0.05*((-2.2*q.position_delta(0)*math.cos(q.body_y_rotation-ysm.head_yaw)-2.2*q.position_delta(2)*math.sin(q.body_y_rotation-ysm.head_yaw)+ysm.bone_pivot_abs('Root').x/16-v.right_0)*v.fps);",
 					"v.head_up_delta=q.vertical_speed+(ysm.bone_pivot_abs('Head').y/16-v.head_up_0)*v.fps;",
 					"'头部俯仰角速度计算(弧度/s)';",

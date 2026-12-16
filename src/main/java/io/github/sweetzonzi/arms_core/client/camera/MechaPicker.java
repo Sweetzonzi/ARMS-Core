@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.client.camera;
 
+import net.minecraft.util.Mth;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import org.jetbrains.annotations.Nullable;
@@ -18,6 +19,18 @@ public final class MechaPicker {
     /** 观察射线的搜索下限（格），与交互距离分开。 */
     private static final double VIEW_RANGE = 64;
     private static Vec3 eyeHit;
+    private static Vec3 look = Vec3.ZERO;
+    private static Vec3 glance = Vec3.ZERO;
+
+    /** @return 从玩家眼位到相机观察点的世界方向，无有效机位时为空方向 */
+    public static Vec3 lookWorld() {
+        return MechaCameraController.hasPosition() ? look : Vec3.ZERO;
+    }
+
+    /** @return 从玩家眼位指向实际相机位置的世界方向，供自由回望使用 */
+    public static Vec3 glanceWorld() {
+        return MechaCameraController.hasPosition() ? glance : Vec3.ZERO;
+    }
 
     /** @return 本帧眼位射线的首个世界命中点（格），未命中时为空，独立于交互距离 */
     static @Nullable Vec3 eyeHit() {
@@ -33,6 +46,7 @@ public final class MechaPicker {
      */
     public static boolean pick(Minecraft mc, float partialTick) {
         eyeHit = null;
+        look = glance = Vec3.ZERO;
         if (!MechaCameraController.hasPosition() || MechaCameraController.activeCore(mc) == null) return false;
         LocalPlayer player = mc.player;
         var camera = mc.gameRenderer.getMainCamera();
@@ -48,6 +62,17 @@ public final class MechaPicker {
 
         // 穿过目标表面极小距离，避免恰好停在方块边界时漏选。命中面也取自眼位。
         Vec3 direction = target.subtract(eye).normalize();
+        // 逻辑观察角只跟随眼位射线。机体头部受限或回望不会改变玩家的选取与交互。
+        if (direction.lengthSqr() > 0) {
+            look = direction;
+            glance = start.subtract(eye).normalize();
+            if (direction.horizontalDistanceSqr() > 1e-8) {
+                float yaw = (float) Math.toDegrees(Math.atan2(-direction.x, direction.z));
+                player.setYRot(player.getYRot() + Mth.wrapDegrees(yaw - player.getYRot()));
+            }
+            player.setXRot((float) Math.toDegrees(Math.atan2(-direction.y, direction.horizontalDistance())));
+            player.setYHeadRot(player.getYRot());
+        }
         HitResult hit = trace(player, eye, target.add(direction.scale(1e-5)));
         Vec3 point = hit.getLocation();
         if (hit.getType() != HitResult.Type.MISS) eyeHit = point;

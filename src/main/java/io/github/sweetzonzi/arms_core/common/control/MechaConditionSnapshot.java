@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
+import net.minecraft.world.phys.Vec3;
 import lombok.Builder;
 
 /**
@@ -26,6 +27,12 @@ public record MechaConditionSnapshot(
         WorldDirection moveWorld,
         /** 世界水平指定朝向，零向量表示随移动转身、静止保留朝向。 */
         WorldDirection facingWorld,
+        /** 眼位指向观察目标的世界单位向量，零表示没有观察意图。 */
+        Vec3 lookWorld,
+        /** 自由回望的候选世界方向，零表示不回望。只影响头部姿态。 */
+        Vec3 glanceWorld,
+        /** 交互期间及短暂收尾时允许身体协助转向。 */
+        boolean interacting,
         /** 跳跃键是否按住（持续状态，用于保持跳跃助推窗口） */
         boolean jumpPressed,
         /** 冲刺请求：输入源想要冲刺；能否进入 sprint 由步态图判定 */
@@ -54,6 +61,14 @@ public record MechaConditionSnapshot(
     public MechaConditionSnapshot {
         if (moveWorld == null) moveWorld = WorldDirection.NONE;
         if (facingWorld == null) facingWorld = WorldDirection.NONE;
+        lookWorld = unit(lookWorld);
+        glanceWorld = unit(glanceWorld);
+    }
+
+    /** @param v 输入源提供的世界方向，可空。非有限分量和近零向量按无意图处理。 */
+    private static Vec3 unit(Vec3 v) {
+        if (v == null || !Double.isFinite(v.lengthSqr()) || v.lengthSqr() < 1e-8) return Vec3.ZERO;
+        return v.normalize();
     }
 
     /** 全零/全 false 的空快照（MechaControl 构造初值）。 */

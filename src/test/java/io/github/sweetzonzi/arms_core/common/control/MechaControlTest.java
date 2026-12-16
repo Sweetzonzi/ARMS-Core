@@ -12,6 +12,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import lombok.Getter;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -67,6 +68,49 @@ class MechaControlTest {
         holder = new DummyHolder();
         control = new MechaControl(holder, kcc);
         holder.mechaControl = control;
+    }
+
+    @Test
+    void headTracksInBodySpaceAndClampsVerticalLook() {
+        var head = MechaControl.solveHead(170, new Vec3(1, 0, -1).normalize(), Vec3.ZERO);
+        assertEquals(55, head.getY(), .001);
+        assertEquals(-45, MechaControl.solveHead(120, new Vec3(0, 1, 0), Vec3.ZERO).getX(), .001);
+        assertEquals(50, MechaControl.solveHead(0, new Vec3(0, -1, 0), Vec3.ZERO).getX(), .001);
+        assertEquals(0, MechaControl.solveHead(0, new Vec3(1, 0, 0), Vec3.ZERO).getY(), .001);
+        var back = new Vec3(0, 0, -1);
+        assertEquals(0, MechaControl.solveHead(0, back, Vec3.ZERO).getY(), .001);
+        assertEquals(-45, MechaControl.solveHead(0, back, new Vec3(1, 0, 1).normalize()).getY(), .001);
+    }
+
+    @Test
+    void interactionTurnsOnlyBeyondHeadRangeAndReleasesMovement() {
+        var input = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1))
+                .lookWorld(new Vec3(-1, 0, 0)).build();
+        control.applyConditionSnapshot(input);
+        control.frameLogic(DT);
+        assertEquals(0, kcc.getCurrentYaw(), .001);
+        control.applyConditionSnapshot(input.toBuilder().interacting(true).build());
+        control.frameLogic(DT);
+        assertEquals(90, Math.toDegrees(kcc.getCurrentYaw()), .001);
+        assertEquals(0, control.getHeadRotation().getY(), .001);
+        control.applyConditionSnapshot(input.toBuilder().interacting(true).lookWorld(new Vec3(-1, 0, 1)).build());
+        control.frameLogic(DT);
+        assertEquals(45, Math.toDegrees(kcc.getCurrentYaw()), .001);
+        control.applyConditionSnapshot(input);
+        control.frameLogic(DT);
+        assertEquals(0, kcc.getCurrentYaw(), .001);
+        control.applyConditionSnapshot(input.toBuilder().interacting(true).lookWorld(new Vec3(-1, 0, 1)).build());
+        control.frameLogic(DT);
+        assertEquals(0, kcc.getCurrentYaw(), .001);
+        assertEquals(45, control.getHeadRotation().getY(), .001);
+    }
+
+    @Test
+    void invalidLookNeverReachesAnimation() {
+        var input = MechaConditionSnapshot.builder().lookWorld(new Vec3(Double.NaN, 0, 0))
+                .glanceWorld(new Vec3(0, Double.POSITIVE_INFINITY, 0)).build();
+        assertEquals(Vec3.ZERO, input.lookWorld());
+        assertEquals(Vec3.ZERO, input.glanceWorld());
     }
 
     @Test

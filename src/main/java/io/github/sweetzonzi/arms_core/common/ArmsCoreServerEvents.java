@@ -197,6 +197,7 @@ public final class ArmsCoreServerEvents {
         core.getSyncedData().set(ArmsCore.DATA_VEL, toJoml(velocity));
         core.getSyncedData().set(ArmsCore.DATA_YAW, new Rotations(0f, yawDegrees, 0f));
 
+        core.getSyncedData().set(ArmsCore.DATA_HEAD, control.getHeadRotation());
         applyPoseToHost(core, yawDegrees, position, velocity);
 
         // 逻辑层六项：主线程不得读 StateVariableContainer，只读物理线程发布的不可变快照
@@ -302,7 +303,7 @@ public final class ArmsCoreServerEvents {
         int outerDepth = core.getPositionIntake()
                 .enterScope(HostPositionIntake.SCOPE_RUNTIME_WRITEBACK);
         try {
-            host.applyPose(new Vec3(position.x, position.y, position.z), yRot, yRot);
+            host.applyPose(new Vec3(position.x, position.y, position.z), yRot, yRot + core.getSyncedData().get(ArmsCore.DATA_HEAD).getY());
         } finally {
             core.getPositionIntake().exitScope(outerDepth);
         }

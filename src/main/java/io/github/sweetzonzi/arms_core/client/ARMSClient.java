@@ -1,6 +1,9 @@
 package io.github.sweetzonzi.arms_core.client;
 
 import io.github.sweetzonzi.arms_core.client.camera.MechaCameraController;
+import io.github.sweetzonzi.arms_core.client.camera.MechaPicker;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.HitResult;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
@@ -88,6 +91,11 @@ public final class ARMSClient {
 
     private static WorldDirection lastMove;
     private static WorldDirection lastFacing;
+    private static Vec3 lastLook = Vec3.ZERO;
+    private static Vec3 lastGlance = Vec3.ZERO;
+    /** 交互收尾维持六个游戏刻，正常刻速下约 300 毫秒。 */
+    private static final int INTERACTION_HOLD = 6;
+    private static int interactionTicks;
     private static ArmsCore aimOwner;
     private static int lastKeyFlags;
     private static boolean hasSentOnce;
@@ -143,6 +151,18 @@ public final class ARMSClient {
 
     private static long lastSendMs;
 
+    /**
+     * 接收原版交互动作，过滤空挥、界面输入和被精瞄切换消费的右键。
+     * @param event 通过按键映射触发的交互事件
+     */
+    @SubscribeEvent(priority = net.neoforged.bus.api.EventPriority.LOWEST)
+    public static void onInteraction(InputEvent.InteractionKeyMappingTriggered event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen != null || MechaCameraController.activeCore(mc) == null) return;
+        if (event.isUseItem() || event.isAttack() && mc.hitResult != null
+                && mc.hitResult.getType() != HitResult.Type.MISS) interactionTicks = INTERACTION_HOLD;
+    }
+
     // ==========================================
     // 主线程 tick：采集 + 发送
     // ==========================================
@@ -167,12 +187,13 @@ public final class ARMSClient {
         if (coreId != null) collectAndSend(player, coreId, active);
     }
 
-    /** 清除跨世界    /** 清除跨世界和跨机体不可复用的状态，事件序号继续递增。 */
+    /** 清除跨世界和跨机体不可复用的状态，事件序号继续递增。 */
     private static void resetInput() {
         events.clear();
         aimOwner = null;
         hasSentOnce = wasJumpDown = wasForwardDown = trySprint = false;
         sprintWindowTicks = 0;
+        interactionTicks = 0;
     }
 
     /**
@@ -308,16 +329,28 @@ public final class ARMSClient {
         var front = WorldDirection.relative(yaw, 1, 0);
         trySprint = advanceSprintRequest(mc, move.present(), forwardPressed, sneakDown);
         if (trySprint || active != null && active.isSprintGait()) aimOwner = null;
-        // 非接管视角沿用观察朝向。自由移动时由控制器按移动方向转身。
-        var facing = active == null || isAiming(active) ? front : WorldDirection.NONE;
+        // 移动使用镜头偏航，交互与头部共用眼位到相机观察点的方向。
+        Vec3 look = active == null ? player.getLookAngle() : MechaPicker.lookWorld();
+        if (look.lengthSqr() == 0) look = player.getLookAngle();
+        var aimFacing = new WorldDirection((float) look.x, (float) look.z);
+        var facing = active == null ? front : isAiming(active)
+                ? (aimFacing.present() ? aimFacing : front) : WorldDirection.NONE;
+        if (active == null || mc.screen != null) interactionTicks = 0;
+        else if (player.isUsingItem() || mc.gameMode != null && mc.gameMode.isDestroying()) interactionTicks = INTERACTION_HOLD;
+        boolean interacting = interactionTicks > 0;
+        if (interacting) interactionTicks--;
+        Vec3 glance = active != null && !isAiming(active) && !interacting
+                ? MechaPicker.glanceWorld() : Vec3.ZERO;
 
         int keyFlags = 0;
+        if (interacting) keyFlags |= MechaInputPayload.BIT_INTERACT;
         if (jumpDown) keyFlags |= MechaInputPayload.BIT_JUMP;
         if (trySprint) keyFlags |= MechaInputPayload.BIT_TRY_SPRINT;
         if (sneakDown) keyFlags |= MechaInputPayload.BIT_TRY_CROUCH;
         if (sneakDown) keyFlags |= MechaInputPayload.BIT_TRY_WALK;
 
         boolean changed = !hasSentOnce || !move.equals(lastMove) || !facing.equals(lastFacing)
+                || look.distanceToSqr(lastLook) > 1e-6 || glance.distanceToSqr(lastGlance) > 1e-6
                 || keyFlags != lastKeyFlags;
         lastMove = move;
         lastFacing = facing;
@@ -334,9 +367,11 @@ public final class ARMSClient {
         if (!changed && !forced && !heartbeat) return;
 
         PacketDistributor.sendToServer(new MechaInputPayload(
-                coreId, move, facing,
+                coreId, move, facing, look, glance,
                 keyFlags, events.sequence(), eventBits, events.dodgeWorld()));
 
+        lastLook = look;
+        lastGlance = glance;
         hasSentOnce = true;
         lastSendMs = System.currentTimeMillis();
         events.sent();

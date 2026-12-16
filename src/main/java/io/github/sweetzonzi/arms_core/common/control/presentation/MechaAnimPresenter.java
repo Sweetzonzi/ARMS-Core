@@ -3,6 +3,9 @@ package io.github.sweetzonzi.arms_core.common.control.presentation;
 import cn.solarmoon.spark_core.animation.IAnimatable;
 import cn.solarmoon.spark_core.animation.anim.AnimGroups;
 import cn.solarmoon.spark_core.animation.anim.AnimInstance;
+import cn.solarmoon.spark_core.animation.anim.AnimLayer;
+import cn.solarmoon.spark_core.animation.anim.BlendMode;
+import net.minecraft.core.Rotations;
 import cn.solarmoon.spark_core.animation.anim.AnimState;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimation;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
@@ -201,6 +204,19 @@ public final class MechaAnimPresenter {
     // 建立
     // ==========================================
 
+    private boolean autoHeadRotation = true;
+    private Rotations headRotation = new Rotations(0, 0, 0);
+
+    /** @param enabled 素体是否在基础动画上叠加标准头部观察层，首次绑定前设置 */
+    public void setAutoHeadRotation(boolean enabled) {
+        autoHeadRotation = enabled;
+    }
+
+    /** @param rotation 相对机体的头部目标角（度），每个物理步在动画采样前更新 */
+    public void setHeadRotation(Rotations rotation) {
+        headRotation = rotation;
+    }
+
     private void start(List<IAnimatable<?>> readyTargets, OAnimationSet standard) {
         humanoidAnimations = standard;
         molangContext = readyTargets.get(0).getMolangContext();
@@ -208,8 +224,34 @@ public final class MechaAnimPresenter {
 
         startPersistentLayers(readyTargets, fallbackAnimations);
         startPostureMachines(readyTargets, fallbackAnimations);
+        if (autoHeadRotation) startHeadLayer(readyTargets, standard);
         captureResourceStamps(readyTargets);
         started = true;
+    }
+
+    /**
+     * 在姿态与动作层之后叠加一次头部旋转，强制覆盖层仍可接管。
+     * @param targets 已完成模型绑定的动画目标
+     * @param standard 标准人形动画集，无头部片段时保留内容自身的姿态
+     */
+    private void startHeadLayer(List<IAnimatable<?>> targets, OAnimationSet standard) {
+        OAnimation animation = standard.getAnimation("head_look");
+        if (animation == null) return;
+        int group = AnimGroups.ACTION + 1;
+        for (var target : targets) {
+            if (!(target.getMolangContext() instanceof MechaMolangContext)
+                    || target.getModelController().getModel().getOrigin().getBone("Head") == null) continue;
+            // 使用混合器的独立加法层，LOD 跳帧时不会在已有结果上重复旋转。
+            target.getAnimController().getLayers().computeIfAbsent(group, ignored -> new AnimLayer())
+                    .setBlendMode(BlendMode.ADDITIVE);
+            AnimInstance instance = new AnimInstance(target, animation);
+            instance.setGroup(group);
+            instance.setWeight(1f);
+            instance.setInTransitionTime(0f);
+            instance.setOutTransitionTime(0f);
+            instance.enter();
+            persistentInstances.add(instance);
+        }
     }
 
     /**
@@ -368,6 +410,7 @@ public final class MechaAnimPresenter {
 
     private void syncPartContexts(List<IAnimatable<?>> current) {
         if (!(molangContext instanceof MechaMolangContext source)) return;
+        source.setHeadRotation(headRotation.getX(), headRotation.getY());
         for (IAnimatable<?> target : current) {
             if (target.getMolangContext() instanceof MechaMolangContext context) {
                 context.copyCoreValuesFrom(source);

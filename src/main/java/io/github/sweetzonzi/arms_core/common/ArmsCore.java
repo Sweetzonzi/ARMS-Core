@@ -151,6 +151,10 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     public static final EntityDataAccessor<Integer> DATA_LOCOMOTION_MODES =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.INT);
 
+    /** 相对机体的头部目标角（度），X 俯仰、Y 偏航。 */
+    public static final EntityDataAccessor<Rotations> DATA_HEAD =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.ROTATIONS);
+
     /**
      * 全部 accessor 的标签与默认值，供构造器一次性定义。
      * <p>
@@ -162,6 +166,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         DEFAULT_VALUES.put(DATA_POS, new org.joml.Vector3f());
         DEFAULT_VALUES.put(DATA_VEL, new org.joml.Vector3f());
         DEFAULT_VALUES.put(DATA_YAW, new Rotations(0f, 0f, 0f));
+        DEFAULT_VALUES.put(DATA_HEAD, new Rotations(0, 0, 0));
         DEFAULT_VALUES.put(DATA_POSTURE, "stand");
         DEFAULT_VALUES.put(DATA_GAIT, "idle");
         DEFAULT_VALUES.put(DATA_VERTICAL, "ground");
@@ -373,6 +378,9 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             // 六项由下行通道写入（见 common/control/MechaControl.java 的类注释）。
             this.mechaControl = new MechaControl(this, null);
         }
+        ArmsFrame definition = authoritative ? frame
+                : frameId.map(id -> ArmsFrameModule.INSTANCE.get(true, id)).orElse(null);
+        mechaControl.getPresentation().setAutoHeadRotation(definition == null || definition.autoHeadRotation());
         this.bodyAnimation = DEFAULT_FRAME_ID.equals(frameId.orElse(null)) ? new MechaBodyAnimation(this) : null;
         this.syncedData = buildSyncedData(this);
         // 呈现缓冲只在客户端分配：服务端没有呈现路径，{@code DATA_POS} 在那边就是权威值本身
@@ -663,11 +671,11 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         MechaControl control = this.mechaControl;
         if (control == null || isRemoved || authoritative && !isInLevel()) return;
 
+        control.beginPhysicsStep(dt);
         if (bodyAnimation != null) {
             bodyAnimation.ensureModel();
             if (authoritative) bodyAnimation.updateServerInputs(control, dt);
         }
-        control.beginPhysicsStep(dt);
         subsystemController.prePhysicsTick();
         control.finishPhysicsStep(dt);
         partMap.values().forEach(AbstractPart::onPrePhysicsTick);
@@ -1139,6 +1147,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
     /** 主线程推进身体成员，并发送成员变化产生的完整组成快照。 */
     public void tickBody() {
         if (isRemoved) return;
+        if (!authoritative) mechaControl.setSyncedHeadRotation(syncedData.get(DATA_HEAD));
         if (bodyAnimation != null) {
             if (!authoritative) bodyAnimation.updateClientInputs();
             bodyAnimation.getAnimController().tick();
