@@ -17,6 +17,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaJumpAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.util.control.GroundDrive;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -146,12 +147,24 @@ public class MechaCharacter extends PhysicsRigidBody {
     private boolean enteringStep;
     private boolean supported;
     private float legSpeed;
+    /**
+     * 首次接地时吸收前沿法线的相对接近速率（m/s），只保留一个物理步。
+     */
+    @Getter
     private float landingSpeed;
     private @Nullable IPartAssembly riding;
     private int missedSteps;
     private float mass;
     private float gravity;
+    /**
+     * 髋部竖直辅助力（N），向上为正。
+     */
+    @Getter
     private float lastHipForce;
+    /**
+     * 本步行走附着预算使用的持续法向载荷（N）。
+     */
+    @Getter
     private double lastEffectiveLoad;
 
     /** 与根部件同一物理步的站高偏移（米）、整机质心速度（米/秒）和控制偏航（弧度）。 */
@@ -178,15 +191,6 @@ public class MechaCharacter extends PhysicsRigidBody {
     public SyncState syncState() {
         return syncState;
     }
-
-    /** 首次接地时吸收前沿法线的相对接近速率（m/s），只保留一个物理步。 */
-    public float getLandingSpeed() { return landingSpeed; }
-
-    /** 髋部竖直辅助力（N），向上为正。 */
-    public float getLastHipForce() { return lastHipForce; }
-
-    /** 本步行走附着预算使用的持续法向载荷（N）。 */
-    public double getLastEffectiveLoad() { return lastEffectiveLoad; }
 
     /** 查询空间由宿主提供，离世界探针本身没有所属物理空间。 */
     public MechaCharacter(MechaControlAttr attr, PhysicsSpace physicsSpace) {
@@ -334,7 +338,7 @@ public class MechaCharacter extends PhysicsRigidBody {
      */
     void prePhysicsTick(float dt, AssemblyMotion motion, PhysicsRigidBody root, MechaRootConstraint joint,
                         Transform pose, float rawOffset, boolean canSupport, boolean driving, boolean canDrive,
-                        @Nullable IPartAssembly riding) {
+                        @Nullable IPartAssembly riding, LocomotionMode mode) {
         this.riding = riding;
         mass = motion.mass();
         if (!(mass > 0f)) throw new IllegalStateException("控制根必须连接到动态身体");
@@ -369,7 +373,7 @@ public class MechaCharacter extends PhysicsRigidBody {
             if (supported && deckSupport == null) steppedUpThisStep = tryStepUp(dt, motion, false);
         }
         float minimum = supported && !driving ? groundY + bodyHalfTotal + offsetY : Float.NaN;
-        joint.followControllerStep(pose, minimum, deckVelocity.y);
+        joint.followControllerStep(pose, minimum, deckVelocity.y, mode);
         updateInvulnerability(dt);
         // 只更新物理线程读口，跨线程样本等求解完成后再发布。
         setPhysicsLocation(center);

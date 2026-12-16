@@ -9,6 +9,7 @@ import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 
 import java.util.List;
 
@@ -62,6 +63,7 @@ class VirtualCharacterRig extends MechaCharacter {
     }
 
     void prePhysicsTick(float dt) {
-        prePhysicsTick(dt, motion, root, joint, Transform.IDENTITY, offset, true, driving, true, null);
+        prePhysicsTick(dt, motion, root, joint, Transform.IDENTITY, offset, true, driving, true, null,
+                driving ? LocomotionMode.DRIVE : LocomotionMode.WALK);
     }
 }

@@ -58,7 +58,7 @@ class DriveHandoffMeasurementTest {
         motion.add(root);
         motion.add(rest);
         controller.prePhysicsTick(DT, motion, root, constraint, com.jme3.math.Transform.IDENTITY,
-                0f, true, true, true, null);
+                0f, true, true, true, null, io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.DRIVE);
         float before = root.getLinearVelocity(null).x;
         space.update(DT, 0, 0);
         controller.sampleBody(motion, root);

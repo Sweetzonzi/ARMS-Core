@@ -35,6 +35,9 @@ class ArmsFrameTest {
         assertEquals(0f, decoded.coreHeightOffset());
         assertEquals("default", decoded.parts().get("torso").variant());
         assertEquals("left", decoded.parts().get("leg").variant());
+        assertEquals(500f, decoded.locomotion().walk().steeringTorque());
+        assertEquals(360f, decoded.locomotion().walk().steeringSpeed());
+        assertEquals(500f, decoded.locomotion().drive().steeringTorque());
         assertEquals(decoded, ArmsFrame.CODEC.parse(JsonOps.INSTANCE,
                 ArmsFrame.CODEC.encodeStart(JsonOps.INSTANCE, decoded).getOrThrow()).getOrThrow());
 
@@ -46,6 +49,21 @@ class ArmsFrameTest {
         json.addProperty("core_height_offset", 1e100);
         assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).error().isPresent());
         json.remove("core_height_offset");
+
+        json.add("locomotion", JsonParser.parseString("""
+                {"walk":{"steering_torque":42,"steering_speed":90},
+                 "drive":{"steering_torque":84,"steering_speed":180}}
+                """));
+        var locomotionFrame = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
+        assertEquals(42f, locomotionFrame.locomotion().walk().steeringTorque());
+        assertEquals(90f, locomotionFrame.locomotion().walk().steeringSpeed());
+        assertEquals(84f, locomotionFrame.locomotion().drive().steeringTorque());
+        assertEquals(180f, locomotionFrame.locomotion().drive().steeringSpeed());
+        json.add("locomotion", JsonParser.parseString("{\"walk\":{\"steering_torque\":-1}}"));
+        assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).error().isPresent());
+        json.add("locomotion", JsonParser.parseString("{\"walk\":{\"steering_speed\":-0.1}}"));
+        assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).error().isPresent());
+        json.remove("locomotion");
 
         // 同一部件可有多条边，但端点不能被再次占用。
         var edges = json.getAsJsonArray("connections");

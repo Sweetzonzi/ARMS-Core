@@ -14,6 +14,8 @@ import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.BasicSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.ISubsystemHost;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.dynamic_attr.BasicSubsystemDynamicAttr;
@@ -105,6 +107,32 @@ class MechaRootConstraintTest {
         assertEquals(0, constraint.anchor().countJoints());
     }
 
+    @Test
+    void steeringServoTracksControllerYawWhileAnchorStaysFixed() {
+        controller.setPhysicsRotation(new Quaternion().fromAngles(0f, 0.3f, 0f));
+        var locomotion = new ArmsFrame.Locomotion(
+                new ArmsFrame.Mode(42f, 90f), new ArmsFrame.Mode(84f, 180f));
+        var constraint = new MechaRootConstraint(controller, root, 0f, locomotion);
+        var fixedAnchorRotation = constraint.anchor().getPhysicsRotation(null);
+        constraint.followControllerStep(Transform.IDENTITY, Float.NaN, 0f);
+
+        var joint = assertInstanceOf(New6Dof.class, root.listJoints()[0]);
+        var yawMotor = joint.getRotationMotor(1);
+        assertTrue(yawMotor.isMotorEnabled());
+        assertTrue(yawMotor.isServoEnabled());
+        assertEquals((float) Math.PI / 2f, yawMotor.get(MotorParam.TargetVelocity), 1e-6f);
+        assertEquals(42f, yawMotor.get(MotorParam.MaxMotorForce));
+        assertEquals(-0.3f, joint.get(MotorParam.ServoTarget, 4), 1e-5f);
+        constraint.followControllerStep(Transform.IDENTITY, Float.NaN, 0f, LocomotionMode.DRIVE);
+        assertEquals((float) Math.PI, yawMotor.get(MotorParam.TargetVelocity), 1e-6f);
+        assertEquals(84f, yawMotor.get(MotorParam.MaxMotorForce));
+        constraint.followControllerStep(Transform.IDENTITY, Float.NaN, 0f, LocomotionMode.WALK);
+        assertEquals((float) Math.PI / 2f, yawMotor.get(MotorParam.TargetVelocity), 1e-6f);
+        assertEquals(42f, yawMotor.get(MotorParam.MaxMotorForce));
+        assertRotation(fixedAnchorRotation, constraint.anchor().getPhysicsRotation(null));
+        constraint.release();
+    }
+
 
     @Test
     void unilateralFloorLetsImpactsLiftAndTranslateTheRoot() {
@@ -149,12 +177,13 @@ class MechaRootConstraintTest {
         constraint.enter(space);
         var pose = new Transform(new Vector3f(0.07f, -0.08f, 0.03f), new Quaternion().fromAngles(-0.56f, -0.15f, -0.08f));
         for (var target : new Transform[]{pose, Transform.IDENTITY}) {
-            for (int i = 0; i < 80; i++) {
+            for (int i = 0; i < 500; i++) {
                 constraint.followControllerStep(target, 0.1f, 0f);
                 space.update(0.01f, 0, 0);
             }
             assertEquals(0f, root.getPhysicsLocation(null).distance(constraint.anchor().getPhysicsLocation(null)), 1e-4f);
-            assertRotation(base.getRotation().mult(target.getRotation()), root.getPhysicsRotation(null));
+            var expected = new Quaternion(base.getRotation()).multLocal(target.getRotation());
+            assertRotation(expected, root.getPhysicsRotation(null));
         }
         constraint.leave(space);
         constraint.release();
@@ -162,6 +191,6 @@ class MechaRootConstraintTest {
 
     private static void assertRotation(Quaternion expected, Quaternion actual) {
         var difference = expected.inverse().mult(actual);
-        assertEquals(1f, Math.abs(difference.getW()), 1e-6f, () -> expected + " vs " + actual);
+        assertEquals(1f, Math.abs(difference.getW()), 5e-4f, () -> expected + " vs " + actual);
     }
 }

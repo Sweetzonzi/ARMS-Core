@@ -1,6 +1,16 @@
 {
   "core": "torso",
   "core_height_offset": -0.12006,
+  "locomotion": {
+    "walk": {
+      "steering_torque": 500.0,
+      "steering_speed": 360.0
+    },
+    "drive": {
+      "steering_torque": 500.0,
+      "steering_speed": 360.0
+    }
+  },
   "parts": {
     "torso": {
       "part": "arms_core:regular_torso"

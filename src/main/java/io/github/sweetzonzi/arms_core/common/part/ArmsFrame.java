@@ -20,7 +20,7 @@ import java.util.Set;
 
 /** 素体的静态装配定义；成员名只在当前定义内寻址。 */
 public record ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections, float coreHeightOffset,
-                        boolean autoHeadRotation) {
+                        boolean autoHeadRotation, Locomotion locomotion) {
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "名称不能为空") : DataResult.success(name));
     public static final Codec<ArmsFrame> CODEC = RecordCodecBuilder.<ArmsFrame>create(instance -> instance.group(
@@ -28,20 +28,60 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
             Codec.unboundedMap(NAME, Member.CODEC).fieldOf("parts").forGetter(ArmsFrame::parts),
             Connection.CODEC.listOf().fieldOf("connections").forGetter(ArmsFrame::connections),
             Codec.FLOAT.optionalFieldOf("core_height_offset", 0f).forGetter(ArmsFrame::coreHeightOffset),
-            Codec.BOOL.optionalFieldOf("auto_head_rotation", true).forGetter(ArmsFrame::autoHeadRotation)
+            Codec.BOOL.optionalFieldOf("auto_head_rotation", true).forGetter(ArmsFrame::autoHeadRotation),
+            Locomotion.CODEC.optionalFieldOf("locomotion", Locomotion.DEFAULT).forGetter(ArmsFrame::locomotion)
     ).apply(instance, ArmsFrame::new)).validate(ArmsFrame::validateTopology);
 
     public ArmsFrame {
         parts = Map.copyOf(parts);
         connections = List.copyOf(connections);
+        java.util.Objects.requireNonNull(locomotion, "locomotion");
     }
 
     public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections) {
-        this(core, parts, connections, 0f, true);
+        this(core, parts, connections, 0f, true, Locomotion.DEFAULT);
     }
 
     public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections, float coreHeightOffset) {
-        this(core, parts, connections, coreHeightOffset, true);
+        this(core, parts, connections, coreHeightOffset, true, Locomotion.DEFAULT);
+    }
+
+    public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections,
+                     float coreHeightOffset, boolean autoHeadRotation) {
+        this(core, parts, connections, coreHeightOffset, autoHeadRotation, Locomotion.DEFAULT);
+    }
+
+    /** 按模式组织行动控制参数，便于不同移动方式独立调校。 */
+    public record Locomotion(Mode walk, Mode drive) {
+        public static final Locomotion DEFAULT = new Locomotion(Mode.DEFAULT, Mode.DEFAULT);
+        public static final Codec<Locomotion> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                Mode.CODEC.optionalFieldOf("walk", Mode.DEFAULT).forGetter(Locomotion::walk),
+                Mode.CODEC.optionalFieldOf("drive", Mode.DEFAULT).forGetter(Locomotion::drive)
+        ).apply(instance, Locomotion::new));
+
+        public Locomotion {
+            java.util.Objects.requireNonNull(walk, "walk");
+            java.util.Objects.requireNonNull(drive, "drive");
+        }
+    }
+
+    /** 单种行动模式的转向伺服参数。力矩单位为 N·m，角速度单位为 °/s，与 MM 内容包保持一致。 */
+    public record Mode(float steeringTorque, float steeringSpeed) {
+        public static final Mode DEFAULT = new Mode(500f, 360f);
+        public static final Codec<Mode> CODEC = RecordCodecBuilder.<Mode>create(instance -> instance.group(
+                Codec.FLOAT.optionalFieldOf("steering_torque", DEFAULT.steeringTorque).forGetter(Mode::steeringTorque),
+                Codec.FLOAT.optionalFieldOf("steering_speed", DEFAULT.steeringSpeed).forGetter(Mode::steeringSpeed)
+        ).apply(instance, Mode::new)).validate(value -> value.validate());
+
+        private DataResult<Mode> validate() {
+            if (!Float.isFinite(steeringTorque) || steeringTorque < 0f) {
+                return DataResult.error(() -> "steering_torque 必须是有限的非负力矩");
+            }
+            if (!Float.isFinite(steeringSpeed) || steeringSpeed < 0f) {
+                return DataResult.error(() -> "steering_speed 必须是有限的非负角速度");
+            }
+            return DataResult.success(this);
+        }
     }
 
     /** 一个新建成员引用的部件定义与变体。 */

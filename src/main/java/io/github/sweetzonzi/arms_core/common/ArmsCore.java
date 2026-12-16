@@ -362,7 +362,9 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         this.authoritative = authoritative;
         this.corePart = java.util.Objects.requireNonNull(bodyData.core());
         this.frameId = frameId;
-        this.controlAttr = MechaControlAttr.forCharacter(frame == null ? 0f : frame.coreHeightOffset());
+        this.controlAttr = MechaControlAttr.forCharacter(
+                frame == null ? 0f : frame.coreHeightOffset(),
+                frame == null ? io.github.sweetzonzi.arms_core.common.part.ArmsFrame.Locomotion.DEFAULT : frame.locomotion());
         this.bodyLinks = bodyData.links();
         this.subsystemController = new ArmsSubsystemController(this, level);
         // 先校验核心和成员的归属，再建立控制器，防止无效输入产生半成品装配体。
@@ -711,7 +713,8 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         var space = SparkLevel.getPhysicsLevel(level).getWorld();
         MechaCharacter body = getBody();
         body.warp(controllerCenter);
-        var physicalBody = new ArmsBodyPhysics(corePart, partMap.values(), body, controlAttr.coreHeightOffset());
+        var physicalBody = new ArmsBodyPhysics(corePart, partMap.values(), body, controlAttr.coreHeightOffset(),
+                controlAttr.locomotion());
         try {
             physicalBody.enter(space);
             bodyPhysics = physicalBody;

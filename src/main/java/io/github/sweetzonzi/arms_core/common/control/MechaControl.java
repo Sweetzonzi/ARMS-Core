@@ -450,7 +450,7 @@ public class MechaControl {
         if (!Float.isFinite(offset)) offset = attr.coreHeightOffset() + pose.getTranslation().y;
         body.prePhysicsTick(dt, locomotion.motion, root.body, constraint, pose, offset,
                 canSupport, mode == LocomotionMode.DRIVE, mode.availableIn(variables.get(LOCOMOTION_MODES)),
-                holder.getRiddenAssembly());
+                holder.getRiddenAssembly(), mode);
     }
 
     /** 求解结束后发布身体速度与根位置，禁止把探针的临时位姿写回身体。 */

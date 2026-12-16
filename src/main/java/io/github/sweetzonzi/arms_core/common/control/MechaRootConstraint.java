@@ -11,7 +11,9 @@ import com.jme3.math.Matrix3f;
 import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
-import jme3utilities.math.MyQuaternion;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame.Locomotion;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame.Mode;
 import lombok.Getter;
 
 /**
@@ -22,17 +24,16 @@ public final class MechaRootConstraint {
 
     /** 在常用活动范围内近似无上界，避免无限值进入求解器的误差计算。 */
     private static final float FREE_HEIGHT = 1024f;
-    private static final float ROOT_ANGULAR_GAIN = 30f;
-    private static final float ROOT_MAX_ANGULAR_SPEED = 40f;
     private static final Quaternion BODY_FACING = new Quaternion(0f, 1f, 0f, 0f);
     private final PhysicsRigidBody controller;
     private final PhysicsRigidBody anchor;
     private final New6Dof rootJoint;
     private final float coreHeightOffset;
+    private final Locomotion locomotion;
     private final Transform targetPose = new Transform();
-    private final Vector3f targetVelocity = new Vector3f();
+    private final Vector3f targetAngles = new Vector3f();
     private final Matrix3f relativeRotation = new Matrix3f();
-    private final Quaternion rotationError = new Quaternion();
+    private final Quaternion targetRotation = new Quaternion();
     /**
      * 本步写进锚点的线速度 / 角速度副本。
      * <p>
@@ -42,16 +43,24 @@ public final class MechaRootConstraint {
     private final Vector3f anchorLinearVelocity = new Vector3f();
     private final Vector3f anchorAngularVelocity = new Vector3f();
 
-    /** 建立无接触锚点和自由平移的根关节，入世前先按宿主朝向初始化锚点。 */
     public MechaRootConstraint(PhysicsRigidBody controller, PhysicsRigidBody root, float coreHeightOffset) {
+        this(controller, root, coreHeightOffset, Locomotion.DEFAULT);
+    }
+
+    /** 建立无接触锚点和自由平移的根关节，入世前按宿主位置初始化锚点。 */
+    public MechaRootConstraint(PhysicsRigidBody controller, PhysicsRigidBody root, float coreHeightOffset,
+                               Locomotion locomotion) {
         this.controller = controller;
         this.coreHeightOffset = coreHeightOffset;
+        this.locomotion = java.util.Objects.requireNonNull(locomotion, "locomotion");
         anchor = new PhysicsRigidBody(new BoxCollisionShape(0.01f), 0f);
         anchor.setKinematic(true);
         anchor.setCollisionGroup(CollisionGroups.TRIGGER);
         anchor.setCollideWithGroups(CollisionGroups.NONE);
         anchor.setContactResponse(false);
-        anchor.setPhysicsTransform(bodyTarget(controller.getTransform(targetPose), coreHeightOffset));
+        bodyTarget(controller.getTransform(targetPose), coreHeightOffset);
+        targetPose.getRotation().set(BODY_FACING);
+        anchor.setPhysicsTransform(targetPose);
 
         // Y 不作中间轴，避免快速偏航超过 90° 时被分解成俯仰和侧滚。
         rootJoint = new New6Dof(anchor, root, Vector3f.ZERO, Vector3f.ZERO,
@@ -62,6 +71,17 @@ public final class MechaRootConstraint {
             rootJoint.set(MotorParam.LowerLimit, axis, 1f);
             rootJoint.set(MotorParam.UpperLimit, axis, 0f);
         }
+
+        // 偏航由旋转伺服提供辅助力矩，锚点本身保持不旋转，外部轮组力矩可以直接改变根刚体的实际角速度。
+        rootJoint.set(MotorParam.LowerLimit, 4, 1f);
+        rootJoint.set(MotorParam.UpperLimit, 4, 0f);
+        var yawMotor = rootJoint.getRotationMotor(1);
+        yawMotor.setMotorEnabled(true);
+        yawMotor.setServoEnabled(true);
+        var walk = locomotion.walk();
+        // 内容包使用度每秒，进入 Bullet 时换算为弧度每秒。
+        yawMotor.set(MotorParam.TargetVelocity, (float) Math.toRadians(walk.steeringSpeed()));
+        yawMotor.set(MotorParam.MaxMotorForce, walk.steeringTorque());
     }
 
     /** 调用方先将根刚体加入同一空间。 */
@@ -81,7 +101,7 @@ public final class MechaRootConstraint {
         return (store == null ? new Vector3f() : store).set(anchorLinearVelocity);
     }
 
-    /** 本步写进锚点的角速度副本。 */
+    /** 本步写进锚点的角速度副本，当前锚点保持单位旋转，因此通常为零。 */
     public Vector3f anchorAngularVelocity(Vector3f store) {
         return (store == null ? new Vector3f() : store).set(anchorAngularVelocity);
     }
@@ -101,43 +121,46 @@ public final class MechaRootConstraint {
     }
 
     /**
-     * 物理求解前写入世界朝向和本步支撑面。锚点只绕竖直轴旋转，动画倾角通过关节角限位表达，
-     * 使线性 Y 始终指向世界上方。支撑仅阻止继续下沉，向上的冲量能直接带动身体脱离。
+     * 物理求解前写入世界位置和本步支撑面。锚点保持单位旋转，动画倾角通过关节角限位表达，
+     * 偏航通过根部旋转伺服辅助。支撑仅阻止继续下沉，向上的冲量能直接带动身体脱离。
      *
      * @param localPose 混合后的根姿态，平移部分已在支撑几何中处理
      * @param floorY 根质心的最低允许世界高度（m），无支撑时传 NaN
      * @param surfaceVy 支撑点的竖直速度（m/s），禁止由台阶高度差分取得
      */
-    public void followControllerStep(Transform localPose, float floorY, float surfaceVy) {
+    public void followControllerStep(Transform localPose, float floorY, float surfaceVy, LocomotionMode mode) {
         var root = rootJoint.getBodyB();
         support(Float.isFinite(floorY));
         bodyTarget(controller.getTransform(targetPose), coreHeightOffset);
         root.getPhysicsLocation(targetPose.getTranslation());
         if (supporting) targetPose.getTranslation().y = floorY;
+        BODY_FACING.mult(targetPose.getRotation(), targetRotation);
+        targetRotation.multLocal(localPose.getRotation()).normalizeLocal();
+        targetPose.getRotation().set(BODY_FACING);
         anchor.setPhysicsTransform(targetPose);
         anchorLinearVelocity.set(0f, supporting ? surfaceVy : 0f, 0f);
         anchor.setLinearVelocity(anchorLinearVelocity);
-        localPose.getRotation().toRotationMatrix(relativeRotation);
-        RotationOrder.YXZ.matrixToEuler(relativeRotation, targetVelocity);
-        for (int i = 0; i < 3; i++) {
-            rootJoint.set(MotorParam.LowerLimit, 3 + i, targetVelocity.get(i));
-            rootJoint.set(MotorParam.UpperLimit, 3 + i, targetVelocity.get(i));
+        targetRotation.toRotationMatrix(relativeRotation);
+        RotationOrder.YXZ.matrixToEuler(relativeRotation, targetAngles);
+        for (int axis = 0; axis < 3; axis++) {
+            if (axis == 1) continue;
+            float angle = targetAngles.get(axis);
+            rootJoint.set(MotorParam.LowerLimit, 3 + axis, angle);
+            rootJoint.set(MotorParam.UpperLimit, 3 + axis, angle);
         }
-        targetPose.getRotation().multLocal(localPose.getRotation()).normalizeLocal();
-        // 世界系最短旋转 target · inverse(actual)，限速作用于整个角速度修正向量。
-        root.getPhysicsRotation(rotationError);
-        MyQuaternion.conjugate(rotationError, rotationError);
-        targetPose.getRotation().mult(rotationError, rotationError);
-        float x = rotationError.getX(), y = rotationError.getY(), z = rotationError.getZ(), w = rotationError.getW();
-        float length = (float) Math.sqrt(x * x + y * y + z * z);
-        float angle = 2f * (float) Math.atan2(length, Math.abs(w));
-        float gain = length < 1e-6f ? 2f * ROOT_ANGULAR_GAIN
-                : Math.min(ROOT_MAX_ANGULAR_SPEED, angle * ROOT_ANGULAR_GAIN) / length;
-        if (w < 0f) gain = -gain;
-        targetVelocity.set(x * gain, y * gain, z * gain);
-        anchor.setAngularVelocity(targetVelocity);
-        anchorAngularVelocity.set(targetVelocity);
+        rootJoint.set(MotorParam.ServoTarget, 4, targetAngles.y);
+        Mode profile = mode == LocomotionMode.DRIVE ? locomotion.drive() : locomotion.walk();
+        var yawMotor = rootJoint.getRotationMotor(1);
+        yawMotor.set(MotorParam.TargetVelocity, (float) Math.toRadians(profile.steeringSpeed()));
+        yawMotor.set(MotorParam.MaxMotorForce, profile.steeringTorque());
+        anchor.setAngularVelocity(Vector3f.ZERO);
+        anchorAngularVelocity.zero();
         root.activate();
+    }
+
+    /** 兼容只验证步行控制器行为的调用方。 */
+    public void followControllerStep(Transform localPose, float floorY, float surfaceVy) {
+        followControllerStep(localPose, floorY, surfaceVy, LocomotionMode.WALK);
     }
 
     /** 就地把控制器位姿换算成根刚体目标。高度偏移沿世界 Y，模型前轴与控制器相反。 */

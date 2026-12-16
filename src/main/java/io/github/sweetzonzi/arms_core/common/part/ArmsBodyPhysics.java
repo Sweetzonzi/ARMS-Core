@@ -6,6 +6,7 @@ import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame.Locomotion;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import jme3utilities.math.MyMath;
 
@@ -20,7 +21,7 @@ public final class ArmsBodyPhysics {
     private final MechaRootConstraint rootConstraint;
 
     public ArmsBodyPhysics(BodyPart core, Collection<AbstractPart<?>> parts, PhysicsRigidBody controller,
-                           float coreHeightOffset) {
+                           float coreHeightOffset, Locomotion locomotion) {
         var root = core.rootSubPart;
         var children = parts.stream().flatMap(part -> part.subParts.values().stream()).toList();
         bodies = children.stream().map(child -> child.body).toList();
@@ -35,7 +36,7 @@ public final class ArmsBodyPhysics {
             part.setTransform(MyMath.combine(relative, target, new Transform()));
             part.applyGravity();
         }
-        rootConstraint = new MechaRootConstraint(controller, root.body, coreHeightOffset);
+        rootConstraint = new MechaRootConstraint(controller, root.body, coreHeightOffset, locomotion);
     }
 
     public MechaRootConstraint rootConstraint() {
