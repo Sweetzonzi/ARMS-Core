@@ -192,8 +192,8 @@ class MechaControlTest {
     // ═══════════════════════════════════════════════
 
     @Test
-    void bypassObservationIsDefaultAndPassesRawInputThrough() {
-        assertTrue(control.isBypassObservation());
+    void reverseControlIsDefaultAndPassesGroundedInputThrough() {
+        assertFalse(control.isBypassObservation());
 
         applyInput(1f, 0f);
         control.frameLogic(DT);
@@ -313,12 +313,35 @@ class MechaControlTest {
 
     @Test
     void bypassObservationPassesJumpRawThrough() {
+        control.setBypassObservation(true);
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
                 .jumpPressed(true)
                 .build());
         control.frameLogic(DT);
 
         assertTrue(kcc.isJumpHeld());
+    }
+
+    @Test
+    void reverseControlAllowsGroundedAndCoyoteJumpButNotAfterWindowCloses() {
+        assertFalse(control.isBypassObservation());
+        control.applyConditionSnapshot(MechaConditionSnapshot.builder()
+                .jumpPressed(true)
+                .build());
+        control.frameLogic(DT);
+        assertTrue(control.canJump());
+        assertTrue(kcc.isJumpHeld(), "着地时按住的跳跃输入必须透传");
+
+        kcc.groundForTest = false;
+        kcc.coyoteForTest = true;
+        control.frameLogic(DT);
+        assertTrue(control.canJump(), "air 姿态下土狼宽限应继续放行 CAN_JUMP");
+        assertTrue(kcc.isJumpHeld(), "宽限内按住输入必须继续透传");
+
+        kcc.coyoteForTest = false;
+        control.frameLogic(DT);
+        assertFalse(control.canJump(), "宽限结束且未处于助推时 CAN_JUMP 应关闭");
+        assertFalse(kcc.isJumpHeld());
     }
 
     // ═══════════════════════════════════════════════
@@ -346,6 +369,7 @@ class MechaControlTest {
      */
     @Test
     void jumpReleaseEventLatchesExactlyOnce() {
+        control.setBypassObservation(true);
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
                 .jumpPressed(false)
                 .build());
@@ -539,6 +563,8 @@ class MechaControlTest {
         private boolean boostingForTest;
         /** 覆写 {@code onGround()} 的返回值，用于构造"离地后"的门控场景；默认与原生初值一致（着地） */
         private boolean groundForTest = true;
+        /** 覆写土狼宽限查询，用于隔离状态机门控接线。 */
+        private boolean coyoteForTest;
 
         RecordingMechaCharacter(CollisionShape shape, PhysicsSpace space) {
             super(shape, space);
@@ -561,6 +587,11 @@ class MechaControlTest {
         @Override
         public boolean isOnGround() {
             return groundForTest;
+        }
+
+        @Override
+        public boolean isCoyoteJumpAvailable() {
+            return coyoteForTest;
         }
     }
 

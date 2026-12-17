@@ -93,6 +93,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     @Getter
     private boolean invulnerable;
     private float jumpBoostRemainingS;
+    private float coyoteRemainingS;
     @Getter
     private boolean steppedUpThisStep;
 
@@ -409,6 +410,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         deckSupport = null;
         deckVelocity.zero();
         height.reset();
+        coyoteRemainingS = 0f;
     }
 
     /** 按秒消费无敌窗口，物理频率变化不改变持续时间。 */
@@ -735,7 +737,10 @@ public class MechaCharacter extends PhysicsRigidBody {
     private void updateJump(float dt, AssemblyMotion motion) {
         boolean released = jumpReleased;
         jumpReleased = false;
-        if (jumpBoostRemainingS <= 0f && supported && jumpHeld) {
+        if (supported) {
+            coyoteRemainingS = MechaJumpAttr.COYOTE_TIME;
+        }
+        if (jumpBoostRemainingS <= 0f && (supported || coyoteRemainingS > 0f) && jumpHeld) {
             float dv = Math.min(computeJumpImpulse() / mass, getJumpSpeedCap() + deckVelocity.y - velocity.y);
             if (dv > 0f) {
                 motion.accelerate(0f, dv, 0f);
@@ -744,6 +749,9 @@ public class MechaCharacter extends PhysicsRigidBody {
                 releaseSupport();
                 jumpBoostRemainingS = MechaJumpAttr.T_BOOST_MAX;
             }
+        }
+        if (!supported && coyoteRemainingS > 0f) {
+            coyoteRemainingS = Math.max(0f, coyoteRemainingS - dt);
         }
         if (released || !jumpHeld || velocity.y <= 0f) cancelBoost();
         if (jumpBoostRemainingS > 0f) {
@@ -757,6 +765,11 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 持续助推是否还有可用时间。 */
     public boolean isBoosting() {
         return jumpBoostRemainingS > 0f;
+    }
+
+    /** 离地后是否仍处在可起跳的土狼宽限内；实际起跳还须有按住输入且不在助推中。 */
+    public boolean isCoyoteJumpAvailable() {
+        return coyoteRemainingS > 0f;
     }
 
     /** 松键、耗尽或到达最高点时结束助推。 */

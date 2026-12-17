@@ -194,7 +194,7 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Boolean> CAN_MOVE =
             key("arms_core:can_move", true);
 
-    /** 是否允许开始跳跃输入（综合：stand posture、非 stun） */
+    /** 是否允许开始跳跃输入（综合：stand posture，或 air 姿态且仍在土狼宽限内，且未被 stun 等禁用） */
     public static final StateVariableKey<Boolean> CAN_JUMP =
             key("arms_core:can_jump", true);
 
@@ -229,6 +229,10 @@ public final class MechaStateVariableKeys {
     /** KCC 是否处于跳跃助推窗口；作为 vertical 子机的权威输入，不是表现层产出 */
     public static final StateVariableKey<Boolean> KCC_JUMP_BOOSTING =
             key("arms_core:kcc_jump_boosting", false);
+
+    /** 物理控制器离地后是否仍处在土狼起跳宽限内；由控制器计时器写入 */
+    public static final StateVariableKey<Boolean> COYOTE_JUMP_AVAILABLE =
+            key("arms_core:coyote_jump_available", false);
 
     // ═══════════════════════════════════════════════
     // 事件 latch（由 MechaControl 从 pendingEvents 汇入）

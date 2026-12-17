@@ -109,11 +109,13 @@ public class MechaLogicStateMachine extends StateGraphController {
         StateVariableContainer variables = getVariables();
         Posture posture = variables.get(POSTURE);
         boolean postureAllowsMove = posture != Posture.RIDING && posture != Posture.RAGDOLL;
-        boolean postureAllowsJump = posture == Posture.STAND;
+        // 土狼宽限只在离地后的 air 姿态补位，不放开 crouch / prone / water / ragdoll 等其它姿态。
+        boolean coyoteAllowsJump = variables.get(COYOTE_JUMP_AVAILABLE) && posture == Posture.AIR;
+        boolean postureAllowsJump = posture == Posture.STAND || coyoteAllowsJump;
         boolean hasVerticalMachine = posture == Posture.STAND || posture == Posture.AIR;
 
         boolean verticalAllowsMove = !hasVerticalMachine || variables.get(VERTICAL_CAN_MOVE);
-        boolean verticalAllowsJump = !hasVerticalMachine || variables.get(VERTICAL_CAN_JUMP);
+        boolean verticalAllowsJump = !hasVerticalMachine || variables.get(VERTICAL_CAN_JUMP) || coyoteAllowsJump;
 
         boolean mobile = variables.get(LOCOMOTION_MODES) != 0;
         variables.set(CAN_MOVE,

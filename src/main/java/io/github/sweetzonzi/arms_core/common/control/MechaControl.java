@@ -43,8 +43,8 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  *       连同控制器内部采集的物理状态，汇入统一的 {@code StateVariableContainer}</li>
  *   <li><b>状态机驱动</b> — 管理逻辑层状态机树（posture + gait/vertical 子机），每物理帧推进状态转移</li>
  *   <li>在伺服目标更新后，由中央探针查询支撑面并将控制量交给身体。</li>
- *   <li><b>旁路观测</b> — 默认 {@link #bypassObservation} 开启：状态机照常运行并产出变量，
- *       但暂不应用 CAN_MOVE / CAN_JUMP 门控控制器，保证不接逻辑层时的行为无回归；置 false 后启用反向控制</li>
+ *   <li><b>反向控制</b> — {@link #bypassObservation} 默认关闭：状态机照常运行并产出变量，
+ *       并经 CAN_MOVE / CAN_JUMP 门控控制器；置 true 可旁路门控直通原始输入用于对照调试</li>
  * </ol>
  * <p>
  * 线程模型：
@@ -242,7 +242,7 @@ public class MechaControl {
     /**
      * 旁路观测模式：状态机照常运行并产出变量，但不应用 CAN_MOVE / CAN_JUMP 门控。
      * <p>
-     * 默认开启——先保证逻辑层不介入时的行走/跳跃无回归，观测稳定后再置 false 逐项启用反向控制。
+     * 默认关闭，玩家输入经状态机许可门控；置 true 仅用于对照调试。
      * -- GETTER --
      * 当前是否处于旁路观测模式。
      * -- SETTER --
@@ -250,7 +250,7 @@ public class MechaControl {
      *  <p>
      */
     @Setter
-    private volatile boolean bypassObservation = true;
+    private volatile boolean bypassObservation = false;
 
     /** 调试日志开关（仅状态变化时打印一行，不每帧打印） */
     @Setter
@@ -604,6 +604,7 @@ public class MechaControl {
         variables.set(TRY_CROUCH, snap.tryCrouch());
 
         variables.set(StateVariableKeys.ON_GROUND, body.isOnGround());
+        variables.set(COYOTE_JUMP_AVAILABLE, body.isCoyoteJumpAvailable());
         // 水平速度直接从刚体读：三轴统一为 m/s，没有量纲换算，也没有动画根运动那条位移叠加
         // 通道要扣（刚体上动画位移走标准力 / 冲量通道，不占用物理速度字段）
         // 闪避改写的动量照实出现在这一份读数里——它赋值的就是真实速度
@@ -741,7 +742,7 @@ public class MechaControl {
             body.setMoveIntent(variables.get(CAN_MOVE) ? move : WorldDirection.NONE);
 
             // CAN_JUMP 只限制开始跳跃；已经开始助推后仍须透传 held/released 才能正常终止窗口。
-            // 离地后 posture 切 air、CAN_JUMP 即为假，靠「正在助推」这条旁路让窗口内的 held 继续透传
+            // 离地后的宽限期由 CAN_JUMP 的土狼分支放行；窗口结束或开始助推后靠「正在助推」旁路继续透传 held
             boolean boosting = body.isBoosting();
             boolean jumpHeld = snap.jumpPressed() && (variables.get(CAN_JUMP) || boosting);
             boolean jumpReleased = jumpRelease && boosting;

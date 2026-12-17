@@ -46,6 +46,34 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
     }
 
     @Test
+    void coyoteWindowAllowsAirJumpOnlyWhileAvailable() {
+        setEnvironment(false, false, false);
+        variables.set(COYOTE_JUMP_AVAILABLE, true);
+
+        machine.progress(TEST_DT);
+
+        assertState(Posture.AIR, Gait.IDLE, Vertical.FALL);
+        assertFinalPermissions(true, true);
+
+        variables.set(COYOTE_JUMP_AVAILABLE, false);
+        machine.progress(TEST_DT);
+
+        assertFinalPermissions(true, false);
+    }
+
+    @Test
+    void coyoteWindowDoesNotOverrideStun() {
+        setEnvironment(false, false, false);
+        variables.set(COYOTE_JUMP_AVAILABLE, true);
+        machine.progress(TEST_DT);
+        machine.broadcastEvent("stun");
+        machine.progress(TEST_DT);
+
+        assertState(Posture.AIR, Gait.STUN, Vertical.FALL);
+        assertFinalPermissions(false, false);
+    }
+
+    @Test
     void dodgeBroadcastChangesGaitButNotVertical() {
         machine.broadcastEvent("dodge");
 
