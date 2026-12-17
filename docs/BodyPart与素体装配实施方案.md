@@ -161,7 +161,6 @@
 ```json
 {
   "core": "torso",
-  "core_height_offset": 0.44,
   "parts": {
     "torso": { "part": "arms_core:demo_torso" },
     "left_leg": { "part": "arms_core:demo_leg", "variant": "left" },
@@ -181,14 +180,14 @@
 ```
 
 - `core` 引用本文件中一个 BodyPart 成员，确定装配锚点和分裂时保留身份的部件；部件定义不需要 `core: true`。
-- `core_height_offset` 是从控制器中心到核心质心的竖直高差，单位为米，正值抬高核心、负值降低核心，缺省为 `0`。内置 AllBody 的五个变体按 `scale: 0.7` 发布，身体比 `2.4 m` 高的行走圆柱矮，核心落在控制器中心之下，取 `-0.039`：算法是「素体倍率 × 核心到碰撞脚底的距离 `1.64 m` − 圆柱半高 `1.2 m`」给起点，再按站姿下身体碰撞最低点与控制器脚底的实测收敛。这个值绑定素体与倍率，换任一项都要重测。
+- 核心变体的全部 SubPart 安装属性必须恰好包含一个 `arms_core:mecha_controller`；它由 `common/mech/subsystem/MechaControllerSubsystem.java#requireUnique` 在运行时按类型唯一解析，安装宿主是运动参考根 C。其他成员可以携带同类子系统但不获得运行时。素体不保存任何静态站高字段；站高由装配实际布放姿态与运行时关节 FK 从支撑几何推导，详见[运动控制中枢子系统化实施计划 §6.3](运动控制中枢子系统化实施计划.md#63-删除-core_height_offset统一初始与运行时求高)。
 - `locomotion` 按运动模式组织控制参数，可包含 `walk` 与 `drive`。每种模式的 `steering_torque` 是根部偏航伺服的最大力矩，单位为 N·m。`steering_speed` 是目标角速度上限，单位为 °/s，与 MM 内容包保持一致，仅在进入物理计算时转为弧度每秒。两者缺省为 `500` 和 `360`，可按模式分别覆盖。
 - `parts` 的每项引用一个已发布的 BodyPart 或 RegularPart 定义；`variant` 默认 `default`。普通部件的出厂状态和实例权限继续由它的工厂决定。
 - `connections` 是无向结构边列表，`a`、`b` 两端均写 `member`、`sub_part`、`connector`。顺序不表示驱动方向；创建关节时按 MM 的规则把简单端放到对接侧。单核心素体可以写空列表。
 - 每个成员必须能经结构连接到达核心。允许闭环，也允许同两件部件之间有多条边，只要使用不同端点。拒绝部件间自连、不可达成员、未知型号或变体、引用内部端点、重复占点以及不兼容的连接。模型摆放后的闭合检查见 §4.2。
 - 成员名仅作模板地址，实例化分配新的 UUID。素体可引用同一个部件定义多次，各次产生不同实例。
 
-换腿接入后，腿部零件负责提供站立、蹲伏等姿态的有效支撑高度，即脚底至髋挂点的竖直距离。固定项只记录髋挂点至核心质心的竖直高差，与默认腿长独立。运行时将两项相加，再减去当前控制器中心离脚底的高度。实现接入点见 `common/control/MechaRootConstraint.java#bodyTarget` 的 TODO。
+腿部变体的 `locomotion` 声明各模式实际参与求高的命名支撑点。入世前以每件支撑刚体相对 C 的实际初始位姿求最低点，运行时以关节伺服目标经 FK 求最低点，两处共用 `offsetY = -控制器半高 - 最低点相对 C 的竖直坐标`。完全未声明支撑几何的机体初始偏移为零，运行时只取根动画竖直位移；失去全部有效支撑几何的机体关闭支撑许可并在首次无值时取零。
 
 ### 3.2 加载与失败隔离
 
@@ -235,7 +234,7 @@
 
 | 路径 | 数据来源 | 放置与连接 |
 |---|---|---|
-| 从素体新建 | 已发布的素体及选定变体 | 先分配全部部件，确定核心。以核心根 SubPart 为世界锚点，沿生成树放置每个部件一次；校验所有剩余边的挂点闭合，再建立完整的外部关节集合。 |
+| 从素体新建 | 已发布的素体及选定变体 | 先分配全部部件，确定核心与其中央子系统安装宿主 C。把 C 对齐到目标旋转后在原点附近沿生成树放置每个部件一次；校验所有剩余边的挂点闭合，再按公共平移把整机放到目标位置。 |
 | 从存档恢复 | 可选素体 ID、实际成员、SubPart 状态、实际连接 | 从素体定义读取控制器配置，按 UUID 恢复实际部件与状态，使用保存的关节参考系建立关节。不得以模板或安装时的对齐动作覆盖保存的世界位姿。 |
 
 新建复用 MM 的安装坐标约定，关节位置与朝向来自两端以质心为基准的局部参考系；移动部件时保持该 Part 内各 SubPart 的相对布局。参考 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#calculateExtraTransform`。生成树按成员名与端点名稳定排序。`common/part/ArmsBodyAssembly.java#layout` 在原点附近校验所有边的两端参考系能否以零转角闭合，随后整套平移到目标位置。树外边不会再次移动部件或改写枢轴。恢复读取原安装确定的局部参考系，当前弯曲角仍由保存的刚体位姿决定。
@@ -248,7 +247,7 @@
 
 成员数据按定义种类编码，允许混合 BodyPart 与 RegularPart 的存档。用 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/part/PartFactory.java#encodeData`、`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/part/PartFactory.java#decodeData` 按同一逻辑端已发布的定义选择专用 Codec。网络收包阶段可以先读取 NBT，等待本端定义就绪后才解码成员。恢复校验核心必须是 BodyPart；成员列表不可被窄化为 `BodyPartData`。
 
-缺省 `connections` 可按空集合解码；发布前须验证所有成员能到达核心，只有单核心快照允许没有边。对缺失拓扑的多部件快照报错，不推测原连接。`arms_frame` 是可选的素体资源 ID；`core_height_offset` 归素体定义。服务端恢复若找不到显式引用的素体，会在分配部件前报错。没有素体引用的身体按零偏移处理。
+缺省 `connections` 可按空集合解码；发布前须验证所有成员能到达核心，只有单核心快照允许没有边。对缺失拓扑的多部件快照报错，不推测原连接。`arms_frame` 是可选的素体资源 ID，不携带站高；服务端恢复若找不到显式引用的素体，会在分配部件前报错。没有素体引用的身体使用角色默认转向参数，初始站高按装配支撑几何求得，无支撑声明时为零。
 
 ### 4.4 客户端组成与位姿
 
@@ -258,7 +257,7 @@
 
 ## 5. 被动关节物理闭环
 
-1. **玩家场景**：`/arms spawn arms_core:allbody_joint_test` 走现有玩家绑定流程。控制器负责行走，身体核心锁到无接触响应的运动学锚点上。`common/ArmsCore.java#prePhysicsTick` 每个子步先处理控制器输入和部件动画混合，再由 `src/main/java/io/github/sweetzonzi/arms_core/common/part/ArmsBodyPhysics.java:51 @ cfe38ee` 更新根约束，随后更新内部关节目标并交给 Bullet 求解。`common/control/MechaRootConstraint.java#bodyTarget` 将身体局部 -Z 对齐到控制器局部 +Z，并沿世界 Y 轴加上 `core_height_offset`。跟随过程按位置误差和三轴最短旋转误差补偿速度，线速度与角速度分别限幅。约束反力由锚点承受，自身碰撞过滤仅针对该控制器与其身体。
+1. **玩家场景**：`/arms spawn arms_core:allbody_joint_test` 走现有玩家绑定流程。控制器负责行走，运动参考根 C 由动态刚体经无接触响应的运动学锚点跟随。`common/ArmsCore.java#prePhysicsTick` 每个子步先处理控制器输入、子系统与部件动画，再由 `common/control/MechaControl.java#updateRootConstraint` 调用根约束，随后交给 Bullet 求解。`common/control/MechaRootConstraint.java#bodyTarget` 将根局部 -Z 对齐到控制器局部 +Z；它只做位姿换算，世界 Y 的初始偏移由调用方按实际站高显式传入。锚点保持固定朝向，倾角通过关节角限位表达，偏航由根部旋转伺服辅助；线速度与角速度由约束处理。约束反力由锚点承受，自身碰撞过滤仅针对该控制器与其身体。
 2. **物理线程入世**：`common/MechaCoreRegistry.java#enterPhysicsSpace` 向 Spark 物理空间的 PRE 队列投递一个任务。任务对齐出生位姿、添加控制器、锚点与全部 SubPart，最后添加去重后的内部、外部及核心约束。入世成功后才执行宿主位姿回写，失败时回滚已经入世的对象并注销。宿主外部位移经 `common/HostPositionIntake.java#runWarpTask` 投递到同一物理队列，整套身体和控制器随之平移。
 3. **碰撞规则**：地形碰撞由角色控制器承担，身体所有 SubPart 使用 `"block_collision": "false"` 排除地形碰撞组；内置定义位于 `src/main/resources/spark_modules/arms_core.builtin/arms_core/parts/`。字段与枚举见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/attr/SubPartAttr.java#BlockCollisionType`，碰撞组配置见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/SubPart.java#SubPart`。同装配体自碰撞由 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/SubPart.java#onPreCollision` 过滤，同机体控制器与身体之间的碰撞由 `common/part/ArmsBodyPhysics.java#enter` 排除。身体保留动态质量、重力和关节响应。
 4. **退出与失败**：退出先阻止新的步进／入世任务，再解除关节并移除刚体，清理 owner、装配归属和注册表。释放幂等，涵盖构造失败、命令注销和维度卸载。若测试入口使用 `ArmsCore`，必须明确控制器是否入世，并由同一生命周期负责对称移除。现有注销入口见 `common/MechaCoreRegistry.java#removeServer`。

@@ -6,6 +6,7 @@ import com.jme3.bullet.collision.shapes.MultiSphere;
 import com.jme3.bullet.collision.shapes.infos.ChildCollisionShape;
 import com.jme3.bullet.joints.New6Dof;
 import com.jme3.math.Quaternion;
+import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
@@ -84,6 +85,7 @@ public final class LocomotionAssembly {
     private final List<LegDriveAttr> view = Collections.unmodifiableList(legs);
     private final JointTargetPose solver = new JointTargetPose();
     private Node root;
+    private final Matrix4f initialPose = new Matrix4f();
     private boolean declared;
     /** 拆掉最后一个支撑件后仍记得需要实体腿，避免退回无腿也能站立的默认素体。 */
     private boolean usesFootShapes;
@@ -194,6 +196,9 @@ public final class LocomotionAssembly {
 
     public boolean isBound() { return root != null; }
 
+    /** 当前绑定的运动参考根 C；尚未绑定时为 {@code null}，只读。 */
+    public SubPart reference() { return root == null ? null : root.subPart; }
+
     /** 本步物理连通的总质量（kg），包括损坏但未脱落的部件。 */
     public float supportedMass() { return motion.mass(); }
 
@@ -218,6 +223,32 @@ public final class LocomotionAssembly {
             lowest = Math.min(lowest, support.shape.lowestY(sample(support.node)));
         }
         return Float.isFinite(lowest) ? -halfHeight - lowest : Float.NaN;
+    }
+
+    /**
+     * 按各支撑刚体当前实际位姿求入世前的站高偏移（m），与运行时 FK 共用
+     * {@code -半高 - 最低支撑点相对 C 的竖直坐标}。连通性与逐件能力取自最近一次 {@link #refresh()}。
+     * 供尚未写入任何伺服目标的初始布放使用，不会修改节点的 FK 缓存。
+     *
+     * @param mode       初始有效运动模式
+     * @param halfHeight 控制器半高（m）
+     * @return 根相对控制器中心的竖直偏移；没有声明支撑几何、模式无对应支撑或目标均不连通时为 NaN
+     */
+    public float initialSupportOffsetY(LocomotionMode mode, float halfHeight) {
+        if (root == null || supports.isEmpty()) return Float.NaN;
+        float lowest = Float.POSITIVE_INFINITY;
+        for (var support : supports) {
+            if (!mode.availableIn(support.modes) || !support.node.connected) continue;
+            Transform actual = support.node.subPart.body.getTransform(null);
+            Vector3f translation = actual.getTranslation();
+            Quaternion rotation = actual.getRotation();
+            initialPose.translationRotate(translation.x, translation.y, translation.z,
+                    rotation.getX(), rotation.getY(), rotation.getZ(), rotation.getW());
+            lowest = Math.min(lowest, support.shape.lowestY(initialPose));
+        }
+        if (!Float.isFinite(lowest)) return Float.NaN;
+        float referenceY = root.subPart.body.getTransform(null).getTranslation().y;
+        return -halfHeight - (lowest - referenceY);
     }
 
     private Matrix4f sample(Node node) {

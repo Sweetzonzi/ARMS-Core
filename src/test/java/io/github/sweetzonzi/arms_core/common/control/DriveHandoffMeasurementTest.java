@@ -41,8 +41,8 @@ class DriveHandoffMeasurementTest {
         var controller = new MechaCharacter(MechaControlAttr.DEFAULT, space);
         var root = body(ROOT);
         var rest = body(MASS - ROOT);
-        var constraint = new MechaRootConstraint(controller, root, 0f);
-        root.setPhysicsTransform(constraint.anchor().getTransform(null));
+        root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0f));
+        var constraint = new MechaRootConstraint(controller, root);
         rest.setPhysicsTransform(root.getTransform(null));
         constraint.enter(space);
         var link = new New6Dof(root, rest, Vector3f.ZERO, Vector3f.ZERO,

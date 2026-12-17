@@ -1,17 +1,11 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
-import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
-import com.jme3.bullet.collision.PhysicsCollisionObject;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import org.junit.jupiter.api.Test;
-
-import java.util.HashMap;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,11 +30,9 @@ class MechaControlClientTest {
 
     private static final float DT = 1f / 60f;
 
-    private final MechaControlHolder holder = new DummyHolder();
-
     @Test
     void clientInstanceHasNoBodyAndNoLogicTree() {
-        MechaControl control = new MechaControl(holder, null);
+        MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
 
         assertFalse(control.hasBody());
         assertNull(control.getBody());
@@ -51,7 +43,7 @@ class MechaControlClientTest {
 
     @Test
     void downlinkStateReachesTheContainerOnlyOnTheNextPhysicsStep() {
-        MechaControl control = new MechaControl(holder, null);
+        MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
 
         control.applySyncedLogicState(new MechaControl.LogicStateSnapshot(
                 Posture.CROUCH, Gait.SPRINT, Vertical.FALL, 42f, LocomotionMode.DRIVE, 3));
@@ -78,7 +70,7 @@ class MechaControlClientTest {
      */
     @Test
     void syncedLogicStateIsPublishedForMainThreadReaders() {
-        MechaControl control = new MechaControl(holder, null);
+        MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
         assertNull(control.getSyncedLogicState(), "尚未投影过时为空");
 
         MechaControl.LogicStateSnapshot sprint =
@@ -96,7 +88,7 @@ class MechaControlClientTest {
     /** 客户端物理步不碰角色控制器，因此在没有身体时也必须安全。 */
     @Test
     void clientPhysicsStepSurvivesInputAndEventsWithoutABody() {
-        MechaControl control = new MechaControl(holder, null);
+        MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
         control.applyConditionSnapshot(MechaConditionSnapshot.builder()
                 .moveWorld(WorldDirection.relative(37f, 1f, -1f))
                 .facingWorld(WorldDirection.relative(37f, 1, 0))
@@ -113,43 +105,11 @@ class MechaControlClientTest {
     /** 同一个装配体的表现层编排器在客户端形态下也必须存在（动画推进住在它里面）。 */
     @Test
     void clientInstanceStillHasAPresentationOrchestrator() {
-        MechaControl control = new MechaControl(holder, null);
+        MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
 
         assertFalse(control.getPresentation().isStarted(),
                 "尚未注入动画目标，表现层不应建立");
         assertEquals(0, control.getPresentation().getTargets().size());
         assertDoesNotThrow(() -> control.getPresentation().progress(DT));
-    }
-
-    private static final class DummyHolder implements MechaControlHolder {
-
-        private MechaControl mechaControl;
-
-        @Override
-        public MechaControl getMechaControl() {
-            return mechaControl;
-        }
-
-        @Override
-        public SubPart getRootSubPart() {
-            return null;
-        }
-
-        @Override
-        public MechaControlAttr getControlAttr() {
-            return MechaControlAttr.DEFAULT;
-        }
-
-        @Override
-        public PhysicsLevel getPhysicsLevel() {
-            // 纯逻辑测试桩：客户端测试不构造物理空间，也不会成为控制器刚体的 owner。
-            return null;
-        }
-
-        @Override
-        public Map<String, PhysicsCollisionObject> getAllPhysicsBodies() {
-            // 测试桩不拥有刚体。
-            return new HashMap<>();
-        }
     }
 }

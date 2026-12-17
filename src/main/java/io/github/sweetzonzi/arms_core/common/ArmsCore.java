@@ -5,7 +5,6 @@ import cn.solarmoon.spark_core.animation.IAnimatable;
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent;
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyExtensionKt;
-import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
 import cn.solarmoon.spark_core.util.PPhase;
 import com.jme3.bullet.collision.PhysicsCollisionObject;
 import com.jme3.math.Quaternion;
@@ -13,14 +12,17 @@ import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
+import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
-import io.github.sweetzonzi.arms_core.common.control.MechaControlHolder;
+import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
+import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaBodyAnimation;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
+import io.github.sweetzonzi.arms_core.common.mech.subsystem.MechaControllerSubsystem;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyData;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyAssembly;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyPhysics;
@@ -31,11 +33,13 @@ import io.github.sweetzonzi.arms_core.common.part.BodyPartType;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.PoseDelayBuffer;
+import io.github.sweetzonzi.machine_max.common.entity.MMVehicleEntity;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
 import io.github.sweetzonzi.machine_max.common.mech.signal.ISignalSender;
+import io.github.sweetzonzi.machine_max.common.mech.signal.SignalTopology;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.RegularPartType;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.collision.CollisionPostSettlement;
@@ -52,6 +56,7 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import org.jetbrains.annotations.NotNull;
@@ -102,7 +107,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * @author Sweetzonzi
  */
-public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHolder {
+public class ArmsCore implements IPartAssembly, SyncedDataHolder {
 
     private static final ResourceLocation DRIVE_TERRAIN =
             ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "drive_terrain");
@@ -196,11 +201,18 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
      * <p>
      * 两端持有的是不同形态：服务端有控制器刚体与逻辑状态树，客户端两者都没有、只有表现层
      * （动画层的建立与推进住在编排器里，因此客户端也必须有它）。判据是
-     * {@link MechaControl#hasBody()} 而不是本引用是否为空。读取入口是
-     * {@link MechaControlHolder#getMechaControl()}，本字段生成的 getter 满足该契约。
+     * {@link MechaControl#hasBody()} 而不是本引用是否为空。
      */
     @Getter
-    private final @Nullable MechaControl mechaControl;
+    private final MechaControl mechaControl;
+
+    /** 核心内唯一被选中的运动控制中枢；两端从同一核心定义解析，运行时由它持有。 */
+    @Getter
+    private final MechaControllerSubsystem controllerSubsystem;
+
+    /** 选中中枢的安装 SubPart，即运动参考根 C；根约束、支撑遍历、同步与插值共用。 */
+    @Getter
+    private final SubPart motionReference;
 
     /** 同步数据容器（服务端为唯一写入方，客户端只读） */
     @Getter
@@ -257,14 +269,6 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
 
     /** 是否已加入物理空间（避免重复 addCollisionObject） */
     private final AtomicBoolean inPhysicsSpace = new AtomicBoolean(false);
-
-    /**
-     * 本装配体拥有的物理体：控制器刚体（按稳定名字索引）。
-     * <p>
-     * 只登记控制器；装配体内的 SubPart 各自是 {@code PhysicsHost}，由它们自己登记。
-     * 物理线程写（入世 / 离世），主线程读（调试与查询），因此用并发容器。
-     */
-    private final Map<String, PhysicsCollisionObject> physicsBodies = new ConcurrentHashMap<>();
 
     /**
      * 宿主位置写入的来源分类与位移摄入（作用域栈 + 锚点 + pin）。
@@ -362,26 +366,29 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         this.authoritative = authoritative;
         this.corePart = java.util.Objects.requireNonNull(bodyData.core());
         this.frameId = frameId;
+        // 客户端从已发布的客户端素体配置取行动参数；服务端用本次构造/恢复的素体定义。
+        ArmsFrame definition = authoritative ? frame
+                : frameId.map(id -> ArmsFrameModule.INSTANCE.get(true, id)).orElse(null);
         this.controlAttr = MechaControlAttr.forCharacter(
-                frame == null ? 0f : frame.coreHeightOffset(),
-                frame == null ? io.github.sweetzonzi.arms_core.common.part.ArmsFrame.Locomotion.DEFAULT : frame.locomotion());
+                definition == null ? ArmsFrame.Locomotion.DEFAULT : definition.locomotion());
         this.bodyLinks = bodyData.links();
         this.subsystemController = new ArmsSubsystemController(this, level);
         // 先校验核心和成员的归属，再建立控制器，防止无效输入产生半成品装配体。
         bodyData.parts().forEach(this::validateMember);
+        // 唯一中枢只从核心 Part 的全部 SubPart 按类型解析；失败发生在分配身体与发布之前。
+        this.controllerSubsystem = MechaControllerSubsystem.requireUnique(corePart);
+        this.motionReference = controllerSubsystem.getSubPart();
         if (authoritative) {
             MechaCharacter body = new MechaCharacter(
                     controlAttr,
                     SparkLevel.getPhysicsLevel(level).getWorld());
-            this.mechaControl = new MechaControl(this, body);
+            this.mechaControl = new MechaControl(controlAttr, body);
         } else {
             // 客户端也建编排器，但不给身体：表现层编排（常驻并行动画层、姿态状态机）住在它里面，
             // 客户端必须有一个实例才能推进动画。客户端的那一份不推进逻辑树、不碰刚体，
             // 六项由下行通道写入（见 common/control/MechaControl.java 的类注释）。
-            this.mechaControl = new MechaControl(this, null);
+            this.mechaControl = new MechaControl(controlAttr, null);
         }
-        ArmsFrame definition = authoritative ? frame
-                : frameId.map(id -> ArmsFrameModule.INSTANCE.get(true, id)).orElse(null);
         mechaControl.getPresentation().setAutoHeadRotation(definition == null || definition.autoHeadRotation());
         this.bodyAnimation = DEFAULT_FRAME_ID.equals(frameId.orElse(null)) ? new MechaBodyAnimation(this) : null;
         this.syncedData = buildSyncedData(this);
@@ -393,10 +400,12 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         // 不以字段初始化器写在声明处，那样会在 level 赋值之前构造它
         this.positionIntake = new HostPositionIntake(this);
         bodyData.parts().forEach(this::addPart);
-        subsystemController.initAllSubsystems();
-        subsystemController.onVehicleStructureChanged();
-        subsystemsInitialized = true;
+        // 成员归属已建立：中枢显式绑定唯一运行时，动画目标与支撑装配随后就绪，再触发子系统回调。
+        controllerSubsystem.bindRuntime(mechaControl);
         refreshBodyBindings();
+        subsystemController.initAllSubsystems();
+        rebuildSignalTopology();
+        subsystemsInitialized = true;
         this.assemblyName = bodyData.name();
     }
 
@@ -410,6 +419,13 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         targets.add(corePart);
         for (var part : partMap.values()) if (part != corePart) targets.add(part);
         mechaControl.getPresentation().attach(targets);
+    }
+
+    /** 主线程：先清空全体成员的信号状态与首跳表，再交给子系统控制器做缓存清理与重新发现。 */
+    private void rebuildSignalTopology() {
+        SignalTopology.clearSignalStorage(partMap.values(), subsystemController);
+        SignalTopology.rebuildSignalTargets(partMap.values());
+        subsystemController.onVehicleStructureChanged();
     }
 
     /**
@@ -669,7 +685,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
      */
     public void prePhysicsTick(float dt) {
         // 乘客态每步刷新：窄相否决的判据必须与本步的乘坐状态一致
-        riddenAssembly = isRemoved ? null : getRiddenAssembly();
+        riddenAssembly = isRemoved ? null : resolveRiddenAssembly();
         MechaControl control = this.mechaControl;
         if (control == null || isRemoved || authoritative && !isInLevel()) return;
 
@@ -682,7 +698,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         control.finishPhysicsStep(dt);
         partMap.values().forEach(AbstractPart::onPrePhysicsTick);
         subsystemController.postAnimationPhysicsTick();
-        if (bodyPhysics != null) control.updateRootConstraint(bodyPhysics.rootConstraint(), dt);
+        if (bodyPhysics != null) control.updateRootConstraint(bodyPhysics.rootConstraint(), dt, riddenAssembly);
         // 调试录制：未开启时只是一次 volatile 读，开销可忽略（见 common/debug/MechaTelemetry）
         MechaTelemetry.onPhysicsStep(this, dt);
 
@@ -712,8 +728,11 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         if (!authoritative || isRemoved || isInLevel()) return;
         var space = SparkLevel.getPhysicsLevel(level).getWorld();
         MechaCharacter body = getBody();
+        // 初始站高由连接已建立、支撑已绑定的实际布放姿态求得；同一结果写入探针与根目标。
+        float initialOffset = mechaControl.initialSupportOffsetY();
+        body.initializeSupportOffset(initialOffset);
         body.warp(controllerCenter);
-        var physicalBody = new ArmsBodyPhysics(corePart, partMap.values(), body, controlAttr.coreHeightOffset(),
+        var physicalBody = new ArmsBodyPhysics(getRootSubPart(), partMap.values(), body, initialOffset,
                 controlAttr.locomotion());
         try {
             physicalBody.enter(space);
@@ -836,6 +855,21 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
      *
      * @return 步态为 {@link Gait#SPRINT} 时为 {@code true}；尚未发布过逻辑状态时为 {@code false}
      */
+    /** 外部输入入口的薄委托：物理步开始时由编排器消费。 */
+    public void writeConditionSnapshot(MechaConditionSnapshot snapshot) {
+        mechaControl.applyConditionSnapshot(snapshot);
+    }
+
+    /** 离散事件入口的薄委托：事件锁存到下一物理步消费。 */
+    public void postEvent(MechaEvent event) {
+        mechaControl.postEvent(event);
+    }
+
+    /** 批量投递离散事件。 */
+    public void postEvents(Collection<MechaEvent> events) {
+        for (MechaEvent event : events) mechaControl.postEvent(event);
+    }
+
     public boolean isSprintGait() {
         MechaControl control = this.mechaControl;
         if (control == null) return false;
@@ -843,16 +877,6 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
                 ? this.logicState
                 : control.getSyncedLogicState();
         return state != null && state.gait() == Gait.SPRINT;
-    }
-
-    @Override
-    public PhysicsLevel getPhysicsLevel() {
-        return SparkLevel.getPhysicsLevel(level);
-    }
-
-    @Override
-    public Map<String, PhysicsCollisionObject> getAllPhysicsBodies() {
-        return physicsBodies;
     }
 
     // ==========================================
@@ -897,7 +921,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         subsystemController.addSubsystems(part.getAllSubsystems());
         if (subsystemsInitialized) {
             refreshBodyBindings();
-            subsystemController.onVehicleStructureChanged();
+            rebuildSignalTopology();
         }
         bodyDirty = true;
     }
@@ -929,7 +953,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         part.destroy();
         if (subsystemsInitialized) {
             refreshBodyBindings();
-            subsystemController.onVehicleStructureChanged();
+            rebuildSignalTopology();
         }
         bodyDirty = true;
     }
@@ -959,18 +983,24 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
         if (authoritative) getRootSubPart().body.activate();
     }
 
-    @Override
+    /** 运动参考根 C：选中的运动控制中枢安装所在的 SubPart，不等同于核心件按质量选出的布放根。 */
     public SubPart getRootSubPart() {
-        return corePart.rootSubPart;
+        return motionReference;
     }
 
-    @Override
+    /** 本步运动能力：权威侧读最近发布的逻辑快照，未步进过的实例现刷新一次；客户端读同步结果。 */
     public int getAvailableLocomotionModes() {
         if (!authoritative) {
             var synced = mechaControl.getSyncedLogicState();
             return synced == null ? 0 : synced.availableModes();
         }
-        return MechaControlHolder.super.getAvailableLocomotionModes();
+        var published = logicState;
+        return published != null ? published.availableModes() : mechaControl.refreshAvailableLocomotionModes();
+    }
+
+    /** 最近一次刷新的逐件步行参数；物理线程在刷新后读取，查询与测试只读当前列表视图。 */
+    public List<LegDriveAttr> getDrivingAttrs() {
+        return mechaControl.getLocomotion().walkingLegs();
     }
 
     /** 收起的轮足不参与步行扫掠和地形接触，躯干仍由自身的碰撞配置决定。 */
@@ -998,6 +1028,33 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
      */
     @Nullable
     private volatile IPartAssembly riddenAssembly;
+
+    /**
+     * 宿主当前乘坐的载具装配体。解析链：宿主实体 → {@code getVehicle()} → {@link MMVehicleEntity}
+     * 绑定的核心；客户端代理尚未绑定时按载具 UUID 在 {@code ObjectManager} 反查，并检查根载具以覆盖
+     * 乘坐在中间载具实体上的情形。只有仍在物理步进的载具算数。
+     */
+    public @Nullable IPartAssembly getRiddenAssembly() {
+        return resolveRiddenAssembly();
+    }
+
+    private @Nullable IPartAssembly resolveRiddenAssembly() {
+        IArmsHost host = this.host;
+        if (host == null) return null;
+        LivingEntity entity = host.getHostEntity();
+        if (entity == null) return null;
+        Entity vehicle = entity.getVehicle();
+        if (!(vehicle instanceof MMVehicleEntity) && entity.getRootVehicle() instanceof MMVehicleEntity root) {
+            vehicle = root;
+        }
+        if (!(vehicle instanceof MMVehicleEntity actor)) return null;
+        var core = actor.getVehicleCore();
+        if (core == null && actor.getVehicleUuid() != null) {
+            core = ObjectManager.getVehicle(actor.level(), actor.getVehicleUuid());
+        }
+        // 载具总表也能查到已登记但未参与物理步进的载具。
+        return core != null && ObjectManager.isVehicleActive(core) ? core : null;
+    }
 
     /**
      * 窄相否决：本装配体的刚体与所乘客的载具的 SubPart 之间不产生接触点（物理线程）。
@@ -1140,9 +1197,9 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
             part.destroy();
         });
         next.values().forEach(part -> subsystemController.addSubsystems(part.getAllSubsystems()));
-        subsystemController.onVehicleStructureChanged();
         subsystemsInitialized = true;
         refreshBodyBindings();
+        rebuildSignalTopology();
         if (!authoritative) enterClientBody();
         bodyDirty = true;
     }
@@ -1210,6 +1267,7 @@ public class ArmsCore implements IPartAssembly, MechaControlHolder, SyncedDataHo
 
     private void releaseMembers() {
         if (bodyReleased.isDone()) return;
+        controllerSubsystem.unbindRuntime(mechaControl);
         subsystemController.destroy();
         var previous = new ArrayList<>(partMap.values());
         mutableParts.clear();

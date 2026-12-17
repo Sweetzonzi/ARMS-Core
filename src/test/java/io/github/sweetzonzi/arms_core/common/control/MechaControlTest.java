@@ -53,7 +53,8 @@ class MechaControlTest {
 
     private RecordingMechaCharacter kcc;
     private MechaControl control;
-    private DummyHolder holder;
+    /** 独立逻辑测试注入的当步可用模式。 */
+    private int available;
 
     @BeforeAll
     static void createSharedPhysicsSpace() {
@@ -65,9 +66,8 @@ class MechaControlTest {
     @BeforeEach
     void setUp() {
         kcc = new RecordingMechaCharacter(MechaBodyPreset.newBodyShape(), physicsSpace);
-        holder = new DummyHolder();
-        control = new MechaControl(holder, kcc);
-        holder.mechaControl = control;
+        available = LocomotionMode.WALK.bit();
+        control = new MechaControl(MechaControlAttr.DEFAULT, kcc, () -> available);
     }
 
     @Test
@@ -120,7 +120,7 @@ class MechaControlTest {
         control.postEvent(MechaEvent.TOGGLE_DRIVE);
         control.frameLogic(DT);
         assertSame(initial, control.snapshotLogicStateIfChanged(initial));
-        holder.available = 3;
+        available = 3;
         control.frameLogic(DT);
         var fitted = control.snapshotLogicStateIfChanged(initial);
         assertEquals(3, fitted.availableModes());
@@ -133,18 +133,18 @@ class MechaControlTest {
         assertEquals(fitted.gait(), driving.gait());
         control.frameLogic(DT);
         assertSame(driving, control.snapshotLogicStateIfChanged(driving));
-        holder.available = 1;
+        available = 1;
         control.frameLogic(DT);
         assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
     }
 
     @Test
     void lossOfAllDeclaredModesBlocksMovementEvenInBypass() {
-        holder.available = LocomotionMode.DRIVE.bit();
+        available = LocomotionMode.DRIVE.bit();
         applyInput(1, 0);
         control.frameLogic(DT);
         assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
-        holder.available = 0;
+        available = 0;
         control.postEvent(MechaEvent.DODGE);
         control.frameLogic(DT);
         assertEquals(Gait.IDLE, control.getCurrentGait());
@@ -156,7 +156,7 @@ class MechaControlTest {
 
     @Test
     void stunRejectsModeChangeWithoutResettingGait() {
-        holder.available = 3;
+        available = 3;
         control.postEvent(MechaEvent.STUN);
         control.postEvent(MechaEvent.TOGGLE_DRIVE);
         control.frameLogic(DT);
@@ -561,37 +561,6 @@ class MechaControlTest {
         @Override
         public boolean isOnGround() {
             return groundForTest;
-        }
-    }
-
-    private static final class DummyHolder implements MechaControlHolder {
-        private int available = LocomotionMode.WALK.bit();
-
-        @Override public int getAvailableLocomotionModes() { return available; }
-
-        @Getter
-        private MechaControl mechaControl;
-
-        @Override
-        public SubPart getRootSubPart() {
-            return null;
-        }
-
-        @Override
-        public MechaControlAttr getControlAttr() {
-            return MechaControlAttr.DEFAULT;
-        }
-
-        @Override
-        public PhysicsLevel getPhysicsLevel() {
-            // 纯逻辑测试桩：不进入物理路径，也不会成为控制器刚体的 owner。
-            return null;
-        }
-
-        @Override
-        public Map<String, PhysicsCollisionObject> getAllPhysicsBodies() {
-            // 测试桩不拥有刚体。
-            return new HashMap<>();
         }
     }
 

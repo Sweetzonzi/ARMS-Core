@@ -44,7 +44,7 @@ class VirtualCharacterRig extends MechaCharacter {
         root.setPhysicsTransform(MechaRootConstraint.bodyTarget(getTransform(null), 0f));
         space.addCollisionObject(root);
         motion.add(root);
-        joint = new MechaRootConstraint(this, root, 0f);
+        joint = new MechaRootConstraint(this, root);
         joint.enter(space);
         space.addTickListener(new PhysicsTickListener() {
             @Override public void prePhysicsTick(PhysicsSpace space, float dt) {}

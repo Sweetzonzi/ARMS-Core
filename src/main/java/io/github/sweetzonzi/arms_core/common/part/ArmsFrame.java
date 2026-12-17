@@ -4,14 +4,17 @@ import cn.solarmoon.spark_core.pack.diagnostic.PackContentException;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import io.github.sweetzonzi.arms_core.common.mech.subsystem.MechaControllerSubsystemAttr;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.RegularPartType;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.attr.VariantAttr;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.attr.connector.ConnectorAttr;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -19,7 +22,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** 素体的静态装配定义；成员名只在当前定义内寻址。 */
-public record ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections, float coreHeightOffset,
+public record ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections,
                         boolean autoHeadRotation, Locomotion locomotion) {
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "名称不能为空") : DataResult.success(name));
@@ -27,7 +30,6 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
             NAME.fieldOf("core").forGetter(ArmsFrame::core),
             Codec.unboundedMap(NAME, Member.CODEC).fieldOf("parts").forGetter(ArmsFrame::parts),
             Connection.CODEC.listOf().fieldOf("connections").forGetter(ArmsFrame::connections),
-            Codec.FLOAT.optionalFieldOf("core_height_offset", 0f).forGetter(ArmsFrame::coreHeightOffset),
             Codec.BOOL.optionalFieldOf("auto_head_rotation", true).forGetter(ArmsFrame::autoHeadRotation),
             Locomotion.CODEC.optionalFieldOf("locomotion", Locomotion.DEFAULT).forGetter(ArmsFrame::locomotion)
     ).apply(instance, ArmsFrame::new)).validate(ArmsFrame::validateTopology);
@@ -39,16 +41,11 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
     }
 
     public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections) {
-        this(core, parts, connections, 0f, true, Locomotion.DEFAULT);
+        this(core, parts, connections, true, Locomotion.DEFAULT);
     }
 
-    public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections, float coreHeightOffset) {
-        this(core, parts, connections, coreHeightOffset, true, Locomotion.DEFAULT);
-    }
-
-    public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections,
-                     float coreHeightOffset, boolean autoHeadRotation) {
-        this(core, parts, connections, coreHeightOffset, autoHeadRotation, Locomotion.DEFAULT);
+    public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections, boolean autoHeadRotation) {
+        this(core, parts, connections, autoHeadRotation, Locomotion.DEFAULT);
     }
 
     /** 按模式组织行动控制参数，便于不同移动方式独立调校。 */
@@ -111,9 +108,6 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
 
     /** 检查装配图的成员和占点；可达性允许闭环和使用不同端点的平行边。 */
     private DataResult<ArmsFrame> validateTopology() {
-        if (!Float.isFinite(coreHeightOffset)) {
-            return DataResult.error(() -> "core_height_offset 必须是有限数值");
-        }
         if (!parts.containsKey(core)) return DataResult.error(() -> "core 未引用素体成员：" + core);
         Map<String, Set<String>> neighbors = new HashMap<>();
         parts.keySet().forEach(member -> neighbors.put(member, new HashSet<>()));
@@ -148,6 +142,15 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
 
     /** 部件发布后解析型号、变体与两端连接资格；此过程不构造运行时部件。 */
     public void validateDefinitions(Map<ResourceLocation, AbstractPartType> definitions) {
+        validateDefinitions(definitions, null);
+    }
+
+    /**
+     * 同 {@link #validateDefinitions(Map)}，并在诊断中带上已知的素体 ID。
+     * 核心变体必须恰好安装一个运动控制中枢；其他成员可以自由携带同类子系统。
+     */
+    public void validateDefinitions(Map<ResourceLocation, AbstractPartType> definitions,
+                                    @Nullable ResourceLocation frameId) {
         validateTopology().getOrThrow();
         var variants = new HashMap<String, VariantAttr>();
         for (var entry : parts.entrySet()) {
@@ -177,6 +180,24 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
                     || !b.matchesTags(definitions.get(memberA.part), memberA.variant)) {
                 throw error("两端部件不满足连接标签条件：" + edge);
             }
+        }
+        var coreMember = parts.get(core);
+        var coreVariant = variants.get(core);
+        var candidates = new ArrayList<String>();
+        for (var subPart : coreVariant.subParts.entrySet()) {
+            for (var subsystem : subPart.getValue().subsystems.entrySet()) {
+                if (subsystem.getValue() instanceof MechaControllerSubsystemAttr) {
+                    candidates.add(subPart.getKey() + "/" + subsystem.getKey());
+                }
+            }
+        }
+        if (candidates.size() != 1) {
+            String context = (frameId == null ? "素体" : "素体 " + frameId) + " 的核心成员 " + core
+                    + "（" + coreMember.part() + " 变体 " + coreMember.variant() + "）";
+            String problem = candidates.isEmpty()
+                    ? "缺少运动控制中枢，必须恰好安装一个类型为 arms_core:mecha_controller 的子系统"
+                    : "存在 " + candidates.size() + " 个运动控制中枢，类型 arms_core:mecha_controller 必须唯一";
+            throw error(problem + "：" + context + "；候选 SubPart/安装名 = " + candidates);
         }
     }
 

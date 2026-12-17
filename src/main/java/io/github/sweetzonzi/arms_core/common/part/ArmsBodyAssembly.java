@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.util.SparkMathKt;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import com.mojang.datafixers.util.Pair;
+import io.github.sweetzonzi.arms_core.common.mech.subsystem.MechaControllerSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.part.PartDefinitions;
 import io.github.sweetzonzi.machine_max.common.mech.part.PartFactory;
@@ -72,7 +73,11 @@ public record ArmsBodyAssembly(BodyPart core, List<AbstractPart<?>> parts, List<
             }
             var core = (BodyPart) members.get(frame.core());
             // 在原点附近闭合挂点，避免远离世界原点时单精度坐标吞掉误差。
-            core.setTransform(new Transform(Vector3f.ZERO, rootPose.getRotation()));
+            // 目标位姿定义在运动参考根 C 上；先求公共变换把 C 对齐到原点目标旋转，再整件移动核心。
+            var reference = MechaControllerSubsystem.requireUnique(core).getSubPart();
+            var target = new Transform(Vector3f.ZERO, rootPose.getRotation().clone());
+            var delta = MyMath.combine(reference.body.getTransform(null).invert(), target, new Transform());
+            core.setTransform(MyMath.combine(core.rootSubPart.body.getTransform(null), delta, new Transform()));
             var links = layout(frame, members);
             for (var part : members.values()) {
                 var pose = part.rootSubPart.body.getTransform(null);

@@ -82,14 +82,6 @@ public final class BodyPartGameTest {
         ArmsCore second = null;
         try {
             second = ArmsCore.fromFrame(level, UUID.randomUUID(), id, pose);
-            float lowestBodyY = (float) source.getPartMap().values().stream()
-                    .flatMap(part -> part.subParts.values().stream())
-                    .mapToDouble(child -> child.body.boundingBox(null).getMin(null).y)
-                    .min().orElseThrow();
-            float footGap = lowestBodyY + MechaBodyPreset.HALF_TOTAL
-                    + frame.coreHeightOffset() - pose.getTranslation().y;
-            helper.assertTrue(Math.abs(footGap) < 0.01f,
-                    "默认站姿下，校准后的身体底面应贴合控制器脚底，残差 " + footGap + " m");
             helper.assertTrue(source.getPartMap().size() == 5 && source.getBodyLinks().size() == 4
                             && second.getPartMap().keySet().stream().noneMatch(source.getPartMap()::containsKey),
                     "同一素体的两次构造应产生各自的五个成员和四条边");
@@ -158,9 +150,11 @@ public final class BodyPartGameTest {
                             && rightKneeLocator != null && rightKneeLocator.getBone().getName().equals("RightLowerLeg")
                             && rightKneeLocator.getBone().getParent() == rightThigh.rootSubPart.getBones().get("RightThighBody"),
                     "膝驱动应位于大腿父 SubPart，小腿使用各自的刚体子骨骼并在其上提供简单端");
-            helper.assertTrue(source.getCorePart().rootSubPart.body.getPhysicsLocation(null)
+            var torsoSubParts = source.getRootSubPart();
+            helper.assertTrue(torsoSubParts == source.getCorePart().subParts.get("body")
+                            && torsoSubParts.body.getPhysicsLocation(null)
                             .subtract(pose.getTranslation()).lengthSquared() < 1e-8f,
-                    "核心根应放在调用者指定的锚点");
+                    "运动参考根 C 是核心内选中中枢的宿主，初始位置取调用者给出的 C 目标");
             for (var link : source.getBodyLinks()) {
                 helper.assertTrue(link.advanced().joint != null && link.advanced().joint == link.simple().joint
                                 && link.advanced().joint.getPhysicsSpace() == null
@@ -190,7 +184,7 @@ public final class BodyPartGameTest {
             restored = new ArmsCore(level, UUID.randomUUID(), saved);
             helper.assertTrue(restored.saveBody().frameId().orElseThrow().equals(id)
                             && tag.getString("arms_frame").equals(id.toString()) && !tag.contains("core_height_offset"),
-                    "存档应保留素体 ID，定义中的高度偏移留在素体文件中");
+                    "存档应保留素体 ID，站高由装配与姿态推导而不写入存档");
 
             // 服务端依赖素体定义计算控制器目标。未知引用必须在恢复部件前拒绝。
             var missingFrame = tag.copy();
@@ -261,7 +255,7 @@ public final class BodyPartGameTest {
         var knee = core.getBodyLinks().stream()
                 .filter(link -> link.advanced().name.equals("left_knee_socket")).findFirst().orElseThrow();
         var kneeJoint = knee.advanced().joint;
-        var root = core.getCorePart().rootSubPart.body;
+        var root = core.getRootSubPart().body;
         var members = core.getPartMap().values().stream()
                 .flatMap(part -> part.subParts.values().stream()).toList();
         var joints = new CompletableFuture<List<com.jme3.bullet.joints.PhysicsJoint>>();
@@ -272,7 +266,11 @@ public final class BodyPartGameTest {
         var warpError = new CompletableFuture<Float>();
         physics.submitImmediateTask(PPhase.PRE, () -> {
             joints.complete(List.of(root.listJoints()));
-            float initialHeightError = root.getPhysicsLocation(null).y - spawn.y - frame.coreHeightOffset();
+            // 独立用整机碰撞体最低点与控制器底面比较，不调用求站高的函数生成期望值。
+            float lowestBodyY = (float) members.stream()
+                    .mapToDouble(child -> child.body.boundingBox(null).getMin(null).y).min().orElseThrow();
+            float initialHeightError = lowestBodyY - (core.getBody().getPhysicsLocation(null).y
+                    - core.getControlAttr().height() * 0.5f);
             var axis = kneeJoint.getBodyA().getPhysicsRotation(null).mult(knee.frameA().getRotation())
                     .toRotationMatrix().mult(Vector3f.UNIT_X, new Vector3f());
             kneeJoint.getBodyB().setAngularVelocity(axis.mult(8f));
@@ -283,7 +281,7 @@ public final class BodyPartGameTest {
                 sample.complete(new BodyStep(
                         controller.getPhysicsLocation(null).z - spawn.z, controller.getLinearVelocity(null).z,
                         root.getPhysicsLocation(null).subtract(controller.getPhysicsLocation(null)
-                                .addLocal(0f, frame.coreHeightOffset(), 0f)).length(),
+                                .addLocal(0f, core.getBody().syncState().offsetY(), 0f)).length(),
                         kneeJoint.getAngles(null).x, kneeJoint.get(MotorParam.UpperLimit, 3),
                         a.getTranslation().subtract(b.getTranslation()).length(), controller.countJoints(), initialHeightError));
                 return null;
@@ -330,7 +328,7 @@ public final class BodyPartGameTest {
                         var controller = core.getBody().getPhysicsLocation(null);
                         warpError.complete(Math.max(Math.abs(controller.x - 64f),
                                 root.getPhysicsLocation(null).subtract(controller
-                                        .addLocal(0f, frame.coreHeightOffset(), 0f)).length()));
+                                        .addLocal(0f, core.getBody().syncState().offsetY(), 0f)).length()));
                         return null;
                     });
                 })
@@ -342,8 +340,9 @@ public final class BodyPartGameTest {
                         helper.assertTrue(step.displacement > 0.1f && step.speed > 0.5f
                                         && step.controllerJoints == 0 && step.rootError < 0.15f,
                                 "核心应跟随由玩家输入驱动前进的控制器：" + step);
-                        helper.assertTrue(Math.abs(step.initialHeightError) < 0.001f,
-                                "核心入世时应直接放到带偏移的锚点，误差 " + step.initialHeightError);
+                        // 原始碰撞盒边界含 Bullet 接触边距，独立读数允许约一个边距加斜置小腿的投影误差。
+                        helper.assertTrue(Math.abs(step.initialHeightError) < 0.08f,
+                                "初次布放应让最低足底对齐控制器底面，误差 " + step.initialHeightError);
                         // 下限只验证扰动确实传到关节：残余角随素体倍率与采样时刻变化，不按单一倍率卡时间点。
                         helper.assertTrue(Math.abs(step.kneeAngle) > 0.10f && Math.abs(step.kneeAngle) < step.kneeLimit + 0.10f
                                         && step.pivotError < 0.08f,

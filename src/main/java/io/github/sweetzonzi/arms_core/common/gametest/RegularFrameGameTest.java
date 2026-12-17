@@ -173,7 +173,7 @@ public final class RegularFrameGameTest {
                         try {
                             core.getCorePart().onPrePhysicsTick();
                             var base = MechaRootConstraint.bodyTarget(core.getBody().getTransform(null),
-                                    core.getControlAttr().coreHeightOffset());
+                                    core.getBody().syncState().offsetY());
                             var target = MyMath.combine(new RootBonePose().sample(core.getRootSubPart()), base, new Transform());
                             if (core.getCorePart().getAnimController().isPlayingAnim()
                                     || !(base.getTranslation().distance(target.getTranslation()) < 1e-5f)
@@ -222,7 +222,7 @@ public final class RegularFrameGameTest {
     private static void checkDriveTarget(ArmsCore core, String clip, Vector3f move, Vector3f angles,
                                          double headPitch) {
         var base = MechaRootConstraint.bodyTarget(core.getBody().getTransform(null),
-                core.getControlAttr().coreHeightOffset());
+                core.getBody().syncState().offsetY());
         var target = MyMath.combine(new RootBonePose().sample(core.getRootSubPart()), base, new Transform());
         // BB 的 AllBody 枢轴在模型 Y=23。独立还原枢轴世界位置，检测绕质心旋转或重复缩放。
         float unit = 0.7f / 16f;
@@ -271,6 +271,13 @@ public final class RegularFrameGameTest {
             helper.assertTrue(core.getSubsystemController().getAllSubsystems().stream()
                             .filter(JointDriverSubsystem.class::isInstance).count() == 10,
                     id + " 应有腰、颈、双肩、双肘、双髋和双膝驱动");
+            var controller = core.getControllerSubsystem();
+            var runtime = core.getMechaControl();
+            helper.assertTrue(core.getRootSubPart() == core.getCorePart().subParts.get("abdomen")
+                            && runtime == controller.getRuntime()
+                            && runtime.getLocomotion().reference() == core.getRootSubPart()
+                            && runtime.getAttr() == core.getControlAttr(),
+                    id + " 的运动参考根应是选中中枢的安装宿主，且运行时只由该中枢持有");
             long joints = bodies.stream().flatMap(body -> body.connectors.values().stream())
                     .map(connector -> connector.joint).filter(Objects::nonNull).distinct().count();
             helper.assertTrue(joints == bodies.size() - 1, id + " 身体关节数量与刚体数量不符");
@@ -303,10 +310,6 @@ public final class RegularFrameGameTest {
                             id + " 的 " + clip + " 缺少 " + side + " 腿部轨道");
                 }
             }
-            double bottom = bodies.stream().mapToDouble(body -> body.body.boundingBox(null).getMin(null).y)
-                    .min().orElseThrow();
-            double gap = bottom + MechaBodyPreset.HALF_TOTAL + frame.coreHeightOffset();
-            helper.assertTrue(Math.abs(gap) < 0.01, id + " 站立时脚底高度偏差 " + gap + " m");
             var assembly = core.getMechaControl().getLocomotion();
             var rotation = new com.jme3.math.Quaternion();
             float walkY = assembly.supportOffsetY(LocomotionMode.WALK, rotation, MechaBodyPreset.HALF_TOTAL);
@@ -334,6 +337,15 @@ public final class RegularFrameGameTest {
         physics.submitImmediateTask(PPhase.ALL, () -> {
             try {
                 core.enterPhysicsSpace(new Vector3f(wheeled ? 20f : 24f, 180f, 12f));
+                // 独立量取刚体碰撞盒最低点与控制器底面，核对初次布放按实际支撑几何对齐。
+                double lowest = core.getPartMap().values().stream()
+                        .flatMap(part -> part.subParts.values().stream())
+                        .mapToDouble(sub -> sub.body.boundingBox(null).getMin(null).y).min().orElseThrow();
+                double footGap = lowest - (core.getBody().getPhysicsLocation(null).y - MechaBodyPreset.HALF_TOTAL);
+                // Bullet 碰撞体边界含约 4 cm 的接触边距，独立读数按同一量级留出容差。
+                if (Math.abs(footGap) > 0.05f) {
+                    throw new AssertionError((wheeled ? "轮足" : "普通腿") + " 初次布放足底/轮底高度偏差 " + footGap + " m");
+                }
                 double angle = driveAndRelease(knee, 1)[0];
                 if (wheeled) {
                     // drive_idle 的左髋三轴同时有角度，按 BB 局部 ZYX 驱动，Bullet 读数的 Y 反号。
@@ -467,7 +479,8 @@ public final class RegularFrameGameTest {
         for (String side : List.of("left_leg", "right_leg")) {
             var parts = new HashMap<>(plain.parts());
             parts.put(side, wheels.parts().get(side));
-            var mixed = new ArmsFrame(plain.core(), parts, plain.connections(), wheels.coreHeightOffset());
+            var mixed = new ArmsFrame(plain.core(), parts, plain.connections(), plain.autoHeadRotation(),
+                    plain.locomotion());
             var body = ArmsBodyAssembly.create(helper.getLevel(), mixed, new Transform());
             try {
                 long wheelCount = body.parts().stream().filter(part -> part.subParts.containsKey("wheel")).count();

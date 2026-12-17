@@ -16,22 +16,12 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
-import io.github.sweetzonzi.machine_max.common.mech.subsystem.BasicSubsystem;
-import io.github.sweetzonzi.machine_max.common.mech.subsystem.ISubsystemHost;
-import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.dynamic_attr.BasicSubsystemDynamicAttr;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class MechaRootConstraintTest {
-    /** 编译期验证持有者接口与 MM 子系统的属性访问器能共存。 */
-    private abstract static class SubsystemHolder extends BasicSubsystem implements MechaControlHolder {
-        SubsystemHolder(ISubsystemHost owner, BasicSubsystemDynamicAttr attr) {
-            super(owner, "test", attr);
-        }
-    }
-
     private final PhysicsSpace space = new PhysicsSpace(new Vector3f(-100, -100, -100), new Vector3f(100, 100, 100));
     private final PhysicsRigidBody controller = new PhysicsRigidBody(new BoxCollisionShape(0.2f), 10f);
     private final PhysicsRigidBody root = new PhysicsRigidBody(new BoxCollisionShape(0.3f), 20f);
@@ -80,20 +70,20 @@ class MechaRootConstraintTest {
 
     @Test
     void controllerUsesHolderDimensionsAndMass() {
-        var attr = new MechaControlAttr(0.7f, 3.6f, 180f, 0.8f, -0.2f);
+        var attr = new MechaControlAttr(0.7f, 3.6f, 180f, 0.8f);
         var body = new MechaCharacter(attr, space);
         var shape = assertInstanceOf(CylinderCollisionShape.class, body.getCollisionShape());
         assertEquals(new Vector3f(0.7f, 1.8f, 0.7f), shape.getHalfExtents(null));
         assertEquals(180f, body.getMass());
-        assertThrows(IllegalArgumentException.class, () -> new MechaControlAttr(0.4f, 0, 1, 0, 0));
-        assertThrows(IllegalArgumentException.class, () -> new MechaControlAttr(0.4f, 2, 1, Float.NaN, 0));
+        assertThrows(IllegalArgumentException.class, () -> new MechaControlAttr(0.4f, 0, 1, 0));
+        assertThrows(IllegalArgumentException.class, () -> new MechaControlAttr(0.4f, 2, 1, Float.NaN));
     }
 
     @Test
     void releaseOnlyRemovesOwnedObjects() {
         space.addCollisionObject(controller);
         space.addCollisionObject(root);
-        var constraint = new MechaRootConstraint(controller, root, 0.5f);
+        var constraint = new MechaRootConstraint(controller, root);
         constraint.enter(space);
         assertEquals(3, space.countRigidBodies());
         assertEquals(1, space.countJoints());
@@ -110,9 +100,10 @@ class MechaRootConstraintTest {
     @Test
     void steeringServoTracksControllerYawWhileAnchorStaysFixed() {
         controller.setPhysicsRotation(new Quaternion().fromAngles(0f, 0.3f, 0f));
+        root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0f));
         var locomotion = new ArmsFrame.Locomotion(
                 new ArmsFrame.Mode(42f, 90f), new ArmsFrame.Mode(84f, 180f));
-        var constraint = new MechaRootConstraint(controller, root, 0f, locomotion);
+        var constraint = new MechaRootConstraint(controller, root, locomotion);
         var fixedAnchorRotation = constraint.anchor().getPhysicsRotation(null);
         constraint.followControllerStep(Transform.IDENTITY, Float.NaN, 0f);
 
@@ -139,7 +130,7 @@ class MechaRootConstraintTest {
         space.setGravity(Vector3f.ZERO);
         root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0f));
         space.addCollisionObject(root);
-        var constraint = new MechaRootConstraint(controller, root, 0f);
+        var constraint = new MechaRootConstraint(controller, root);
         constraint.enter(space);
         var pose = new Transform(new Vector3f(), new Quaternion().fromAngles(-0.4f, 0f, 0.3f));
         root.setLinearVelocity(new Vector3f(2f, 3f, -4f));
@@ -157,7 +148,7 @@ class MechaRootConstraintTest {
 
     @Test
     void warpMovesOnlyAnchorAndDropsStaleSupport() {
-        var constraint = new MechaRootConstraint(controller, root, 0f);
+        var constraint = new MechaRootConstraint(controller, root);
         constraint.followControllerStep(Transform.IDENTITY, 3f, 2f);
         assertEquals(2f, constraint.anchorLinearVelocity(null).y);
         constraint.warp(new Vector3f(10, 2, -1));
@@ -170,9 +161,9 @@ class MechaRootConstraintTest {
 
     @Test
     void supportedRootConvergesToAnimatedPoseAndReturnsToRestUnderGravity() {
-        var constraint = new MechaRootConstraint(controller, root, 0.1f);
+        root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0.1f));
+        var constraint = new MechaRootConstraint(controller, root);
         var base = constraint.anchor().getTransform(null);
-        root.setPhysicsTransform(base);
         space.addCollisionObject(root);
         constraint.enter(space);
         var pose = new Transform(new Vector3f(0.07f, -0.08f, 0.03f), new Quaternion().fromAngles(-0.56f, -0.15f, -0.08f));
@@ -190,7 +181,7 @@ class MechaRootConstraintTest {
     }
 
     private static void assertRotation(Quaternion expected, Quaternion actual) {
-        var difference = expected.inverse().mult(actual);
+        var difference = expected.clone().inverse().mult(actual);
         assertEquals(1f, Math.abs(difference.getW()), 5e-4f, () -> expected + " vs " + actual);
     }
 }

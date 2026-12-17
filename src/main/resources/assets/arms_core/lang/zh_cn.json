@@ -1,4 +1,5 @@
 {
   "key.arms_core.swap_shoulder": "切换机体镜头肩侧",
-  "key.arms_core.cycle_locomotion": "切换运动模式"
+  "key.arms_core.cycle_locomotion": "切换运动模式",
+  "subsystem.arms_core.motion_control": "运动控制中枢"
 }

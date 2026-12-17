@@ -4,22 +4,27 @@ import com.jme3.bullet.PhysicsSpace;
 import com.jme3.bullet.collision.shapes.CylinderCollisionShape;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 
-/** 控制器圆柱的半径与全高、刚体质量、最大步高、根刚体相对控制器中心的竖直偏移。单位为 m 和 kg。 */
-public record MechaControlAttr(float radius, float height, float mass, float stepHeight, float coreHeightOffset,
+/**
+ * 控制器圆柱的半径与全高、刚体质量、最大步高和根关节的偏航伺服参数。单位为 m、kg、N·m 与 °/s。
+ * 站高由装配支撑几何与姿态推导，不在这里保存静态偏移。
+ */
+public record MechaControlAttr(float radius, float height, float mass, float stepHeight,
                                ArmsFrame.Locomotion locomotion) {
-    public static final MechaControlAttr DEFAULT = forCharacter(0f);
+    public static final MechaControlAttr DEFAULT = forCharacter();
 
-    public static MechaControlAttr forCharacter(float coreHeightOffset) {
-        return forCharacter(coreHeightOffset, ArmsFrame.Locomotion.DEFAULT);
+    /** 无素体配置时的角色默认参数。 */
+    public static MechaControlAttr forCharacter() {
+        return forCharacter(ArmsFrame.Locomotion.DEFAULT);
     }
 
-    public static MechaControlAttr forCharacter(float coreHeightOffset, ArmsFrame.Locomotion locomotion) {
+    /** 以素体配置的行动参数构造角色控制器属性。 */
+    public static MechaControlAttr forCharacter(ArmsFrame.Locomotion locomotion) {
         return new MechaControlAttr(MechaBodyPreset.RADIUS, MechaBodyPreset.BODY_HEIGHT,
-                MechaWalkingAttr.MASS, MechaWalkingAttr.STEP_HEIGHT_BASE, coreHeightOffset, locomotion);
+                MechaWalkingAttr.MASS, MechaWalkingAttr.STEP_HEIGHT_BASE, locomotion);
     }
 
-    public MechaControlAttr(float radius, float height, float mass, float stepHeight, float coreHeightOffset) {
-        this(radius, height, mass, stepHeight, coreHeightOffset, ArmsFrame.Locomotion.DEFAULT);
+    public MechaControlAttr(float radius, float height, float mass, float stepHeight) {
+        this(radius, height, mass, stepHeight, ArmsFrame.Locomotion.DEFAULT);
     }
 
     public MechaControlAttr {
@@ -27,7 +32,6 @@ public record MechaControlAttr(float radius, float height, float mass, float ste
         if (!Float.isFinite(height) || height < MechaBodyPreset.MIN_BODY_HEIGHT) throw new IllegalArgumentException("height");
         if (!Float.isFinite(mass) || mass <= 0f) throw new IllegalArgumentException("mass");
         if (!Float.isFinite(stepHeight) || stepHeight < 0f) throw new IllegalArgumentException("stepHeight");
-        if (!Float.isFinite(coreHeightOffset)) throw new IllegalArgumentException("coreHeightOffset");
         java.util.Objects.requireNonNull(locomotion, "locomotion");
     }
 

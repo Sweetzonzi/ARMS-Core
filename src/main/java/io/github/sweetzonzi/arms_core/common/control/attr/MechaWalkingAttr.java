@@ -87,7 +87,7 @@ public final class MechaWalkingAttr {
       * 素体裸足越障高度 (m)，{@code step_height_base}。
       * <p>
       * 0.6 的语义是「能上 0.5 m 半砖 / 地毯，上不了 1.0 m 完整方块」。控制器侧的
-      * {@link MechaControlAttr#forCharacter(float)} 取本值作为人物的步高。
+      * {@link MechaControlAttr#forCharacter()} 取本值作为人物的步高。
       */
     public static final float STEP_HEIGHT_BASE = 0.6f;
 

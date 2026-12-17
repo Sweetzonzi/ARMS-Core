@@ -32,7 +32,6 @@ class ArmsFrameTest {
                 """).getAsJsonObject();
         var decoded = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
         assertEquals(4, decoded.connections().size());
-        assertEquals(0f, decoded.coreHeightOffset());
         assertEquals("default", decoded.parts().get("torso").variant());
         assertEquals("left", decoded.parts().get("leg").variant());
         assertEquals(500f, decoded.locomotion().walk().steeringTorque());
@@ -43,11 +42,9 @@ class ArmsFrameTest {
 
         json.addProperty("core_height_offset", -0.25f);
         var offsetFrame = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
-        assertEquals(-0.25f, offsetFrame.coreHeightOffset());
-        assertEquals(offsetFrame, ArmsFrame.CODEC.parse(JsonOps.INSTANCE,
-                ArmsFrame.CODEC.encodeStart(JsonOps.INSTANCE, offsetFrame).getOrThrow()).getOrThrow());
-        json.addProperty("core_height_offset", 1e100);
-        assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).error().isPresent());
+        assertEquals(decoded, offsetFrame, "旧素体残留的静态站高字段不参与解码，也不改变控制参数");
+        var reencoded = ArmsFrame.CODEC.encodeStart(JsonOps.INSTANCE, offsetFrame).getOrThrow().getAsJsonObject();
+        assertFalse(reencoded.has("core_height_offset"), "重新编码不再写出已删除的静态站高字段");
         json.remove("core_height_offset");
 
         json.add("locomotion", JsonParser.parseString("""

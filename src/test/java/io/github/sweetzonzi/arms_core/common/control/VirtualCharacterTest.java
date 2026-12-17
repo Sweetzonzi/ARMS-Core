@@ -16,7 +16,7 @@ class VirtualCharacterTest {
     private static final float DT = 0.01f;
     private static final float H = 1.2f;
     private final PhysicsSpace space = new PhysicsSpace(new Vector3f(-50, -50, -50), new Vector3f(50, 50, 50));
-    private final VirtualCharacterRig rig = new VirtualCharacterRig(new MechaControlAttr(0.4f, 2 * H, 73f, 1.1f, 0f), space);
+    private final VirtualCharacterRig rig = new VirtualCharacterRig(new MechaControlAttr(0.4f, 2 * H, 73f, 1.1f), space);
 
     @AfterEach
     void close() {

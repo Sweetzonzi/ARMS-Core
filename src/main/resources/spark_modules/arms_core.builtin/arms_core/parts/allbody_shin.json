@@ -9,6 +9,19 @@
         "arms_core:allbody/shin",
         "arms_core:allbody/left"
       ],
+      "locomotion": {
+        "supports": {
+          "sole": {
+            "sub_part": "body",
+            "hit_box": "left_shin_hit_foot"
+          }
+        },
+        "walk": {
+          "supports": [
+            "sole"
+          ]
+        }
+      },
       "sub_parts": {
         "body": {
           "start_bone": "LeftShinBody",
@@ -39,6 +52,19 @@
         "arms_core:allbody/shin",
         "arms_core:allbody/right"
       ],
+      "locomotion": {
+        "supports": {
+          "sole": {
+            "sub_part": "body",
+            "hit_box": "right_shin_hit_foot"
+          }
+        },
+        "walk": {
+          "supports": [
+            "sole"
+          ]
+        }
+      },
       "sub_parts": {
         "body": {
           "start_bone": "RightShinBody",

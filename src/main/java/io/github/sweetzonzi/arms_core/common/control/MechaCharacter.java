@@ -210,7 +210,6 @@ public class MechaCharacter extends PhysicsRigidBody {
         this.bodyHalfTotal = attr.height() / 2f;
         this.stepLandingProbe = attr.stepHeight() + STEP_LANDING_MARGIN;
 
-        offsetY = attr.coreHeightOffset();
         captureSyncState();
         setContactResponse(false);
         setCollisionGroup(CollisionGroups.PAWN);
@@ -307,6 +306,19 @@ public class MechaCharacter extends PhysicsRigidBody {
         releaseSupport();
         jumpBoostRemainingS = 0f;
         publish();
+    }
+
+    /**
+     * 入世前写入由装配支撑几何求得的初始站高偏移（m）。
+     * <p>偏移表示根刚体相对控制器中心的高度，同步时中心由根位置减去它得到。仅用于尚未入世、
+     * 未发布过探针状态的探针；运行时由每步的支撑高度更新接管。</p>
+     *
+     * @param offset 根相对控制器中心的初始竖直偏移，必须为有限数
+     */
+    public void initializeSupportOffset(float offset) {
+        if (!Float.isFinite(offset)) throw new IllegalArgumentException("offset");
+        offsetY = offset;
+        captureSyncState();
     }
 
     /** 从求解后的根重建圆柱，保留本步使用的动画站高。 */

@@ -8,35 +8,51 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame.Locomotion;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import jme3utilities.math.MyMath;
 
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 
-/** 服务端身体的物理入世批次。运动学锚点叠加控制器位姿与核心父链动画。 */
+/** 服务端身体的物理入世批次。运动学锚点叠加控制器位姿与运动参考根父链动画。 */
 public final class ArmsBodyPhysics {
     private final List<PhysicsRigidBody> bodies;
     private final List<New6Dof> joints;
     private final MechaRootConstraint rootConstraint;
 
-    public ArmsBodyPhysics(BodyPart core, Collection<AbstractPart<?>> parts, PhysicsRigidBody controller,
-                           float coreHeightOffset, Locomotion locomotion) {
-        var root = core.rootSubPart;
+    /**
+     * 以显式传入的运动参考根 C 布放整机。每件的布放根 B 按自身相对 C 的实际变换一起移动到
+     * 目标位置，C 的目标位姿由控制器中心加本次求得的初始站高偏移得到。
+     *
+     * @param reference      运动参考根 C
+     * @param parts          装配体全部成员
+     * @param controller     控制器探针刚体，已定位到出生中心
+     * @param initialOffsetY 根相对控制器中心的初始竖直偏移（m）
+     * @param locomotion     根关节偏航伺服参数
+     */
+    public ArmsBodyPhysics(SubPart reference, Collection<AbstractPart<?>> parts, PhysicsRigidBody controller,
+                           float initialOffsetY, Locomotion locomotion) {
+        var root = Objects.requireNonNull(reference, "reference");
         var children = parts.stream().flatMap(part -> part.subParts.values().stream()).toList();
         bodies = children.stream().map(child -> child.body).toList();
         joints = children.stream().flatMap(child -> child.connectors.values().stream())
                 .map(connector -> connector.joint).filter(Objects::nonNull).distinct().toList();
 
-        // 以核心根对齐出生位姿，保留身体各关节当前的相对姿态。
-        var target = MechaRootConstraint.bodyTarget(controller.getTransform(null), coreHeightOffset);
-        var fromRoot = root.body.getTransform(null).invert();
+        // 公共变换 Δ = T_C_target · inverse(T_C)：先一次拍下各件相对 C 的位姿，再逐件移动，避免处理顺序影响结果。
+        var target = MechaRootConstraint.bodyTarget(controller.getTransform(null), initialOffsetY);
+        var fromReference = root.body.getTransform(null).invert();
+        var relative = new Transform[parts.size()];
+        int index = 0;
         for (var part : parts) {
-            var relative = MyMath.combine(part.rootSubPart.body.getTransform(null), fromRoot, new Transform());
-            part.setTransform(MyMath.combine(relative, target, new Transform()));
+            relative[index++] = MyMath.combine(part.rootSubPart.body.getTransform(null), fromReference, new Transform());
+        }
+        index = 0;
+        for (var part : parts) {
+            part.setTransform(MyMath.combine(relative[index++], target, new Transform()));
             part.applyGravity();
         }
-        rootConstraint = new MechaRootConstraint(controller, root.body, coreHeightOffset, locomotion);
+        rootConstraint = new MechaRootConstraint(controller, root.body, locomotion);
     }
 
     public MechaRootConstraint rootConstraint() {

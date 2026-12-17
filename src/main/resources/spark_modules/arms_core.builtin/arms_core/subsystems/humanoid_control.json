@@ -1,0 +1,7 @@
+{
+  "type": "arms_core:mecha_controller",
+  "basic_durability": 20.0,
+  "pass_damage": true,
+  "limit_damage": false,
+  "hidden": false
+}

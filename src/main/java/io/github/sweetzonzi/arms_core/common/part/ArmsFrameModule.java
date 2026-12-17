@@ -60,7 +60,7 @@ public final class ArmsFrameModule implements SparkPackModule {
         for (var entry : side.candidates.entrySet()) {
             Candidate candidate = entry.getValue();
             try {
-                candidate.frame.validateDefinitions(definitions);
+                candidate.frame.validateDefinitions(definitions, entry.getKey());
                 next.put(entry.getKey(), candidate.frame);
             } catch (PackContentException error) {
                 SparkPackIssues.report(ID, candidate.location, PackSeverity.ERROR, error.getUserMessage(), null, context);

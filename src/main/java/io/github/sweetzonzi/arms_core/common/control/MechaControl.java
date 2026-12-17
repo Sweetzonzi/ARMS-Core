@@ -6,6 +6,7 @@ import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaLogicStateMachine;
@@ -16,6 +17,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
 import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
 import io.github.sweetzonzi.arms_core.util.control.GearResponse;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
 import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
 
@@ -23,6 +25,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntSupplier;
 
 import lombok.Setter;
 import net.minecraft.core.Rotations;
@@ -36,7 +39,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  * <p>
  * MechaControl 是 ARMS-Core 角色运动系统的唯一编排器，聚合以下职责：
  * <ol>
- *   <li><b>输入消费</b> — 接收 Holder 写入的 {@link MechaConditionSnapshot} 和 {@link MechaEvent}，
+ *   <li><b>输入消费</b> — 接收外部写入的 {@link MechaConditionSnapshot} 和 {@link MechaEvent}，
  *       连同控制器内部采集的物理状态，汇入统一的 {@code StateVariableContainer}</li>
  *   <li><b>状态机驱动</b> — 管理逻辑层状态机树（posture + gait/vertical 子机），每物理帧推进状态转移</li>
  *   <li>在伺服目标更新后，由中央探针查询支撑面并将控制量交给身体。</li>
@@ -46,13 +49,13 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  * <p>
  * 线程模型：
  * <ul>
- *   <li>主线程（或 Holder 采集线程）：{@link #applyConditionSnapshot} 发布不可变快照（volatile 引用）、
+ *   <li>主线程（或输入采集线程）：{@link #applyConditionSnapshot} 发布不可变快照（volatile 引用）、
  *       {@link #postEvent} 追加离散事件（原子 copy-on-write）</li>
  *   <li>物理线程：{@link #onPhysicsStep} 帧首原子取走整批事件（{@code pendingEvents}），
  *       之后的所有状态机读写均在物理线程内完成，无需再加锁</li>
  * </ul>
  * <p>
- * 不依赖 Machine-Max 信号总线（ISignalBus）。输入由 Holder 直接传入。
+ * 不依赖 Machine-Max 信号总线（ISignalBus）。输入由装配体直接传入。
  * 各推进子系统直接作用于所依附的真实部件，以保留局部施力带来的力矩。
  *
  * <h3>双端权威不变量</h3>
@@ -100,12 +103,18 @@ public class MechaControl {
     // 持有关系
     // ==========================================
 
-    /** 持有者引用，构造时绑定 */
+    /** 静态控制参数：圆柱尺寸、质量、步高与根关节偏航伺服。 */
     @Getter
-    private final MechaControlHolder holder;
+    private final MechaControlAttr attr;
     @Getter
     private final LocomotionAssembly locomotion = new LocomotionAssembly();
     private final RootBonePose rootPose = new RootBonePose();
+
+    /** 独立逻辑单测注入的当步可用运动模式；生产路径为 {@code null}，由装配连通性刷新给出。 */
+    private final @Nullable IntSupplier availableModesOverride;
+
+    /** 最近一次由连通支撑几何求得的有效站高偏移（m）；没有有效样本时为 NaN。 */
+    private float lastValidOffsetY = Float.NaN;
 
 
     /**
@@ -257,11 +266,17 @@ public class MechaControl {
     // ==========================================
 
     /**
-     * @param holder 持有者（ArmsCore 或 MechControllerSubsystem），不可为 null
-     * @param body   已入物理空间的动力学角色控制器；客户端传 {@code null}（见类注释的不变量 1）
+     * @param attr 控制器的静态参数，不可为 null
+     * @param body 权威侧的动力学角色控制器；客户端传 {@code null}（见类注释的不变量 1）
      */
-    public MechaControl(MechaControlHolder holder, @Nullable MechaCharacter body) {
-        this.holder = holder;
+    public MechaControl(MechaControlAttr attr, @Nullable MechaCharacter body) {
+        this(attr, body, null);
+    }
+
+    /** 独立逻辑测试可注入当步可用模式，不构造装配或世界。 */
+    MechaControl(MechaControlAttr attr, @Nullable MechaCharacter body, @Nullable IntSupplier availableModes) {
+        this.attr = java.util.Objects.requireNonNull(attr, "attr");
+        this.availableModesOverride = availableModes;
         this.body = body;
         this.conditionSnapshot = MechaConditionSnapshot.EMPTY;
         this.variables = new StateVariableContainer();
@@ -292,16 +307,15 @@ public class MechaControl {
     }
 
     // ==========================================
-    // 输入 API（Holder 通过接口 default 方法调用）
+    // 输入 API
     // ==========================================
 
     /**
      * 写入本帧条件快照（每帧覆盖）。
      * <p>
-     * 由 {@link MechaControlHolder#writeConditionSnapshot(MechaConditionSnapshot)} 委托调用。
      * 快照必须为不可变对象（本实现使用 record）；调用方不得在发布后继续修改。
      *
-     * @param snapshot 本帧由 Holder 采集的条件快照
+     * @param snapshot 本帧由装配体采集的条件快照
      */
     public void applyConditionSnapshot(MechaConditionSnapshot snapshot) {
         this.conditionSnapshot = snapshot;
@@ -365,7 +379,6 @@ public class MechaControl {
     /**
      * 投递离散事件（latch 到下一物理帧消费）。
      * <p>
-     * 由 {@link MechaControlHolder#postEvent(MechaEvent)} 委托调用。
      * 线程安全：copy-on-write 追加，重复投递同一事件仅保留一个（Set 去重）。
      *
      * @param event 事件类型
@@ -439,23 +452,71 @@ public class MechaControl {
     /**
      * 各部件已经写入本步关节目标，此时才可计算腿长。损坏但连通的腿保留被动支撑，
      * 已脱落的腿不能用默认高度隔空托住身体。
+     *
+     * @param constraint 绑定运动参考根的根约束
+     * @param dt         物理步长（s）
+     * @param riddenAssembly 本步宿主乘坐的载具装配体，没有则为 {@code null}；由宿主每步解析一次
      */
-    public void updateRootConstraint(MechaRootConstraint constraint, float dt) {
-        var root = holder.getRootSubPart();
+    public void updateRootConstraint(MechaRootConstraint constraint, float dt,
+                                     @Nullable IPartAssembly riddenAssembly) {
+        var root = locomotion.reference();
+        if (root == null) throw new IllegalStateException("运动参考根尚未绑定");
         var pose = rootPose.sample(root);
         var mode = getCurrentLocomotionMode();
-        var attr = holder.getControlAttr();
-        float offset = locomotion.supportOffsetY(mode, pose.getRotation(), attr.height() * 0.5f);
+        float halfHeight = attr.height() * 0.5f;
+        float offset = locomotion.supportOffsetY(mode, pose.getRotation(), halfHeight);
         boolean canSupport = Float.isFinite(offset) || !locomotion.requiresFootShape();
-        if (!Float.isFinite(offset)) offset = attr.coreHeightOffset() + pose.getTranslation().y;
-        body.prePhysicsTick(dt, locomotion.motion, root.body, constraint, pose, offset,
+        float rawOffset;
+        if (Float.isFinite(offset)) {
+            lastValidOffsetY = offset;
+            rawOffset = offset;
+        } else if (!locomotion.requiresFootShape()) {
+            // 完全未声明支撑几何：根动画的竖直位移提供站高，初始偏移为零。
+            rawOffset = pose.getTranslation().y;
+        } else {
+            // 声明过实体支撑但当前模式没有连通几何：沿用最近有效偏移，首次无值取零。
+            rawOffset = Float.isFinite(lastValidOffsetY) ? lastValidOffsetY : 0f;
+        }
+        body.prePhysicsTick(dt, locomotion.motion, root.body, constraint, pose, rawOffset,
                 canSupport, mode == LocomotionMode.DRIVE, mode.availableIn(variables.get(LOCOMOTION_MODES)),
-                holder.getRiddenAssembly(), mode);
+                riddenAssembly, mode);
+    }
+
+    /**
+     * 入世前按实际布放姿态和初始有效模式求根相对控制器中心的站高偏移（m）。
+     * 无有效几何或模式时取零，并把有效结果记为运行时最近有效偏移。
+     */
+    public float initialSupportOffsetY() {
+        if (!locomotion.isBound()) {
+            lastValidOffsetY = Float.NaN;
+            return 0f;
+        }
+        int modes = refreshAvailableLocomotionModes();
+        LocomotionMode initial = LocomotionMode.WALK.select(modes, false);
+        float offset = initial.availableIn(modes)
+                ? locomotion.initialSupportOffsetY(initial, attr.height() * 0.5f) : Float.NaN;
+        if (!Float.isFinite(offset)) {
+            lastValidOffsetY = Float.NaN;
+            return 0f;
+        }
+        lastValidOffsetY = offset;
+        return offset;
     }
 
     /** 求解结束后发布身体速度与根位置，禁止把探针的临时位姿写回身体。 */
     public void sampleBody() {
-        body.sampleBody(locomotion.motion, holder.getRootSubPart().body);
+        var root = locomotion.reference();
+        if (root == null) throw new IllegalStateException("运动参考根尚未绑定");
+        body.sampleBody(locomotion.motion, root.body);
+    }
+
+    /**
+     * 物理线程每步刷新整机可用运动模式。已绑定装配时由连通性与动力路径决定；
+     * 未绑定的独立控制器保留兼容步行，独立逻辑测试可注入当步结果。
+     */
+    public int refreshAvailableLocomotionModes() {
+        if (availableModesOverride != null) return availableModesOverride.getAsInt();
+        return locomotion.isBound() ? locomotion.refresh() : LocomotionMode.WALK.bit();
     }
 
     /**
@@ -475,7 +536,7 @@ public class MechaControl {
 
         // —— 1. 汇入快照与步进前的控制器状态 ——
         float safeDt = Math.max(dt, 1.0e-6f);
-        int available = holder.getAvailableLocomotionModes();
+        int available = refreshAvailableLocomotionModes();
         variables.set(LOCOMOTION_MODES, available);
         // 同一步只读一次连续快照，先确定朝向再投影机体局部量。
         applyFacing(snap);
@@ -703,7 +764,7 @@ public class MechaControl {
             body.setDriveInput(List.of(), GearResponse.zeroWeights());
             return;
         }
-        List<LegDriveAttr> attrs = holder.getDrivingAttrs();
+        List<LegDriveAttr> attrs = locomotion.walkingLegs();
         if (attrs.isEmpty()) {
             driveWeights = null;
             body.clearDriveInput();

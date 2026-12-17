@@ -1,6 +1,5 @@
 {
   "core": "torso",
-  "core_height_offset": 0.10836,
   "locomotion": {
     "walk": {
       "steering_torque": 500.0,

@@ -9,8 +9,8 @@ package io.github.sweetzonzi.arms_core.common.control;
  *   <li>Event 是"发生过的事件"（写入后 latch，直到 MechaControl 消费完一帧后清除）</li>
  * </ul>
  * <p>
- * 事件不经过 Machine-Max 信号总线（ISignalBus）。Holder 通过
- * {@link MechaControlHolder#postEvent(MechaEvent)} 写入，
+ * 事件不经过 Machine-Max 信号总线（ISignalBus）。装配体通过
+ * {@link MechaControl#postEvent(MechaEvent)} 写入，
  * MechaControl 在每物理帧驱动状态机前消费，消费后自动清除。
  * <p>
  * 当前实现：ATTACK_PRIMARY、ATTACK_SECONDARY、USE_ITEM、INTERACT、TOGGLE_DRIVE、

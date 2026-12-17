@@ -4,14 +4,14 @@ import net.minecraft.world.phys.Vec3;
 import lombok.Builder;
 
 /**
- * 每物理帧由 {@link MechaControlHolder} 采集的条件快照。
+ * 每物理帧由装配体采集的条件快照。
  * <p>
  * 包含外部输入（世界移动与朝向）和宿主环境条件（水中、死亡、睡觉等）。
  * 不包括 KCC 推导状态（onGround、speed 等）—— 这些由 MechaControl 内部
  * 从 {@link MechaCharacter} 直接采集，与快照一同汇入 StateVariableContainer。
  * <p>
- * 线程模型：不可变 record。Holder 在主线程（或物理线程）采集后，通过
- * {@link MechaControlHolder#writeConditionSnapshot(MechaConditionSnapshot)} 发布；
+ * 线程模型：不可变 record。装配体在主线程（或物理线程）采集后，通过
+ * {@link MechaControl#applyConditionSnapshot(MechaConditionSnapshot)} 发布；
  * MechaControl 以 volatile 引用持有，物理线程帧首读取。final 字段 + volatile
  * 引用保证安全发布，不会出现字段撕裂。
  * <p>

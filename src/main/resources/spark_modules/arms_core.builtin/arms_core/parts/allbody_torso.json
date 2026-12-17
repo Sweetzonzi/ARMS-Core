@@ -20,7 +20,8 @@
             "type": "box"
           },
           "torso_hit_head": {
-            "type": "box"
+            "type": "box",
+            "subsystem": "subsystem.arms_core.motion_control"
           }
         },
         "subsystems": {
@@ -33,6 +34,10 @@
             "type": "machine_max:joint_driver",
             "definition": "arms_core:allbody_hip_driver",
             "connector": "right_hip_socket"
+          },
+          "subsystem.arms_core.motion_control": {
+            "type": "arms_core:mecha_controller",
+            "definition": "arms_core:humanoid_control"
           }
         },
         "connectors": {

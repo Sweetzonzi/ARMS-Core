@@ -6,5 +6,6 @@
   "key.categories.arms_core.gameplay": "ARMS Core",
   "key.arms_core.dodge": "Dodge",
   "key.arms_core.toggle_prone": "Toggle Prone",
-  "key.arms_core.cycle_locomotion": "Cycle Locomotion Mode"
+  "key.arms_core.cycle_locomotion": "Cycle Locomotion Mode",
+  "subsystem.arms_core.motion_control": "Motion Control Core"
 }

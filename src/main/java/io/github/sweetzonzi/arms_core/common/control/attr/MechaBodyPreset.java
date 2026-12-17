@@ -15,7 +15,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
  * +Y 旋转不变：朝向写入每物理步都在改刚体姿态，扫掠与探针若依赖朝向就得跟着转，而长方体在
  * 斜向接近台阶角时会卡住。
  * <p>
- * 人物的服务端出生点、客户端锚点与 {@link MechaControlAttr#forCharacter(float)} 共用这组尺寸。
+ * 人物的服务端出生点、客户端锚点与 {@link MechaControlAttr#forCharacter()} 共用这组尺寸。
  * <p>
  * 全部采用国际单位制，单位 m。
  *

@@ -116,7 +116,7 @@ class SteeringServoPhysicsTest {
             space.setGravity(Vector3f.ZERO);
             root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0f));
             space.addCollisionObject(root);
-            constraint = new MechaRootConstraint(controller, root, 0f, locomotion);
+            constraint = new MechaRootConstraint(controller, root, locomotion);
             constraint.enter(space);
         }
 

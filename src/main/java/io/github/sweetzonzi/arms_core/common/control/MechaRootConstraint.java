@@ -28,7 +28,6 @@ public final class MechaRootConstraint {
     private final PhysicsRigidBody controller;
     private final PhysicsRigidBody anchor;
     private final New6Dof rootJoint;
-    private final float coreHeightOffset;
     private final Locomotion locomotion;
     private final Transform targetPose = new Transform();
     private final Vector3f targetAngles = new Vector3f();
@@ -43,23 +42,27 @@ public final class MechaRootConstraint {
     private final Vector3f anchorLinearVelocity = new Vector3f();
     private final Vector3f anchorAngularVelocity = new Vector3f();
 
-    public MechaRootConstraint(PhysicsRigidBody controller, PhysicsRigidBody root, float coreHeightOffset) {
-        this(controller, root, coreHeightOffset, Locomotion.DEFAULT);
+    public MechaRootConstraint(PhysicsRigidBody controller, PhysicsRigidBody root) {
+        this(controller, root, Locomotion.DEFAULT);
     }
 
-    /** 建立无接触锚点和自由平移的根关节，入世前按宿主位置初始化锚点。 */
-    public MechaRootConstraint(PhysicsRigidBody controller, PhysicsRigidBody root, float coreHeightOffset,
-                               Locomotion locomotion) {
+    /**
+     * 建立无接触锚点和自由平移的根关节。调用方先把运动参考根摆到初始目标位姿，锚点从该位姿起步，
+     * 此后每步由 {@link #followControllerStep} 写入本步目标。
+     */
+    public MechaRootConstraint(PhysicsRigidBody controller, PhysicsRigidBody root, Locomotion locomotion) {
         this.controller = controller;
-        this.coreHeightOffset = coreHeightOffset;
         this.locomotion = java.util.Objects.requireNonNull(locomotion, "locomotion");
         anchor = new PhysicsRigidBody(new BoxCollisionShape(0.01f), 0f);
         anchor.setKinematic(true);
         anchor.setCollisionGroup(CollisionGroups.TRIGGER);
         anchor.setCollideWithGroups(CollisionGroups.NONE);
         anchor.setContactResponse(false);
-        bodyTarget(controller.getTransform(targetPose), coreHeightOffset);
+        // 位置取运动参考根的实际初始目标（控制器中心加本次站高偏移）；锚点自身保持固定朝向，
+        // 与每步 followControllerStep 写回的朝向一致。
+        root.getPhysicsLocation(targetPose.getTranslation());
         targetPose.getRotation().set(BODY_FACING);
+        targetPose.setScale(Vector3f.UNIT_XYZ);
         anchor.setPhysicsTransform(targetPose);
 
         // Y 不作中间轴，避免快速偏航超过 90° 时被分解成俯仰和侧滚。
@@ -131,7 +134,8 @@ public final class MechaRootConstraint {
     public void followControllerStep(Transform localPose, float floorY, float surfaceVy, LocomotionMode mode) {
         var root = rootJoint.getBodyB();
         support(Float.isFinite(floorY));
-        bodyTarget(controller.getTransform(targetPose), coreHeightOffset);
+        controller.getTransform(targetPose);
+        targetPose.getRotation().multLocal(BODY_FACING);
         root.getPhysicsLocation(targetPose.getTranslation());
         if (supporting) targetPose.getTranslation().y = floorY;
         BODY_FACING.mult(targetPose.getRotation(), targetRotation);
@@ -163,10 +167,13 @@ public final class MechaRootConstraint {
         followControllerStep(localPose, floorY, surfaceVy, LocomotionMode.WALK);
     }
 
-    /** 就地把控制器位姿换算成根刚体目标。高度偏移沿世界 Y，模型前轴与控制器相反。 */
-    public static Transform bodyTarget(Transform pose, float coreHeightOffset) {
+    /**
+     * 就地把控制器中心位姿换算成运动参考根的目标位姿。高度偏移沿世界 Y，模型前轴与控制器相反。
+     * 偏移由调用方按当次实际站高给出，本约束不保存固定值。
+     */
+    public static Transform bodyTarget(Transform pose, float offsetY) {
         pose.getRotation().multLocal(BODY_FACING);
-        pose.getTranslation().y += coreHeightOffset;
+        pose.getTranslation().y += offsetY;
         return pose;
     }
 
