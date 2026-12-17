@@ -21,6 +21,8 @@ import lombok.Getter;
  * 控制器和根刚体均由调用方持有；本类只登记和移除锚点及根关节。
  */
 public final class MechaRootConstraint {
+    /** 单向限位每步修正的高度误差比例，供承重指令限制最大纠偏速度。 */
+    static final float FLOOR_ERP = 0.2f;
 
     /** 在常用活动范围内近似无上界，避免无限值进入求解器的误差计算。 */
     private static final float FREE_HEIGHT = 1024f;
@@ -74,6 +76,8 @@ public final class MechaRootConstraint {
             rootJoint.set(MotorParam.LowerLimit, axis, 1f);
             rootJoint.set(MotorParam.UpperLimit, axis, 0f);
         }
+
+        rootJoint.set(MotorParam.StopErp, 1, FLOOR_ERP);
 
         // 偏航由旋转伺服提供辅助力矩，锚点本身保持不旋转，外部轮组力矩可以直接改变根刚体的实际角速度。
         rootJoint.set(MotorParam.LowerLimit, 4, 1f);

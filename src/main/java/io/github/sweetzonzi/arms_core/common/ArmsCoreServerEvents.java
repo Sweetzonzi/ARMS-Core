@@ -7,6 +7,7 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
@@ -110,6 +111,7 @@ public final class ArmsCoreServerEvents {
         Level level = event.getPhysicsLevel().getMcLevel();
         if (level.isClientSide()) return;
         for (ArmsCore core : MechaCoreRegistry.all(level)) {
+            core.updateTerrainHold();
             if (!core.isInLevel()) continue;
             core.getBody().captureSyncState();
             // 此时已执行的传送会体现在本轮根位姿里。下一轮才执行的传送仍需保护当前 tick。
@@ -189,7 +191,7 @@ public final class ArmsCoreServerEvents {
         // 根位姿在入世时已按出生点初始化，随后与 MM 发给客户端的子部件位姿一起推进。
         HostPositionIntake.PinView pin = core.getPositionIntake().getPin();
         Vector3f position = pin == null
-                ? stateForSync.centerAt(core.getRootSubPart().transform.getTranslation())
+                ? stateForSync.bottomCenterAt(core.getRootSubPart().transform.getTranslation(), MechaBodyPreset.HALF_TOTAL)
                 : new Vector3f(pin.x(), pin.y(), pin.z());
         Vector3f velocity = stateForSync.velocity();
         float yawDegrees = (float) Math.toDegrees(stateForSync.yaw());

@@ -37,6 +37,27 @@ final class AssemblyMotion {
     /** 所有连通动态部件的总质量（kg），包括仍挂在身体上的损坏件。 */
     float mass() { return mass; }
 
+    /**
+     * 同一组成员的质量加权位置。相对首个成员的位置用 double 累加，避免世界大坐标下损失位移精度；
+     * 成员在步初、步末必须是同一批刚体，断开的部件不能凭权重变化制造位移。
+     */
+    Vector3f position(Vector3f result) {
+        result.zero();
+        if (bodies.isEmpty() || !(mass > 0f)) return result;
+        bodies.get(0).getPhysicsLocation(tmp);
+        double ox = tmp.x, oy = tmp.y, oz = tmp.z;
+        double x = 0d, y = 0d, z = 0d;
+        for (var body : bodies) {
+            body.getPhysicsLocation(tmp);
+            double m = body.getMass();
+            x += (tmp.x - ox) * m;
+            y += (tmp.y - oy) * m;
+            z += (tmp.z - oz) * m;
+        }
+        result.set((float) (ox + x / mass), (float) (oy + y / mass), (float) (oz + z / mass));
+        return result;
+    }
+
     /** 由各段线动量求质心速度，避免装配成员变化和摆腿被解释为额外位移。 */
     Vector3f velocity(Vector3f result) {
         result.zero();

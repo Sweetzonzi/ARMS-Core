@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.HostPositionIntake;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
@@ -16,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * 宿主实体位置写入的判定点与作用域。
  * <p>
- * <b>本类做两件事</b>：
+ * <b>位置写入的判定和作用域</b>：
  * <ol>
  *   <li>{@code net.minecraft.world.entity.Entity#setPos(double, double, double)} 的 {@code HEAD} 注入是
  *       <b>判定点</b>：栈空的那一次写入就是外部位移候选，当场把它的三个入参交给摄入层 —— 目标就是这次
@@ -29,6 +30,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  *       ——{@code Player#tick} 的首行是 {@code noPhysics = isSpectator()}，绑定期间 {@code PlayerHostEvents}
  *       要到该方法末行才把它重新置真，因此 tick 内走的是碰撞求解分支，漏掉的后果是每 tick 误判一次
  *       外部位移、KCC 被反复拖回。</li>
+ *   <li>刷新尺寸会在自身运动结束后原地重写坐标，沿用自身运动的分类，不推进锚点。</li>
  * </ol>
  * <p>
  * <b>为什么用 {@code @WrapMethod} 而不是 {@code HEAD} / {@code RETURN} 两次 {@code @Inject}。</b>
@@ -76,6 +78,24 @@ public abstract class EntityPositionWriteMixin {
             return;
         }
         core.applyExternalDisplacement(x, y, z);
+    }
+
+    /** 只包住尺寸刷新中的原地重写，传送路径也会调用 reapplyPosition，必须允许其正常摄入。 */
+    @WrapOperation(method = "refreshDimensions", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/entity/Entity;reapplyPosition()V"))
+    private void armsCore$refreshBounds(Entity entity, Operation<Void> original) {
+        ArmsCore core = entity instanceof IArmsHost host ? host.getControlledArmsCore() : null;
+        if (core == null) {
+            original.call(entity);
+            return;
+        }
+        var intake = core.getPositionIntake();
+        int depth = intake.enterScope(HostPositionIntake.SCOPE_SELF_MOTION);
+        try {
+            original.call(entity);
+        } finally {
+            intake.exitScope(depth);
+        }
     }
 
     /**

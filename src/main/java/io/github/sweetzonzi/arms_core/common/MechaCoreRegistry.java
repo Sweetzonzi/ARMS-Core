@@ -348,18 +348,15 @@ public final class MechaCoreRegistry {
     // 物理入世
     // ==========================================
 
-    /**
-     * 向物理线程提交控制器和身体的入世任务。
-     * <p>
-     * 出生点参数是**控制器碰撞体中心**坐标，不是脚底坐标。任务体本身只允许在
-     * 物理线程执行，因此直接提交到物理空间的 PRE 队列。
-     *
-     * @param core          目标实例（服务端实例）
-     * @param controllerCenter 控制器碰撞体中心的世界坐标
-     */
+    /** 服务端主线程为已注册机体申请出生地形，坐标取控制器圆柱中心。 */
     public static void enterPhysicsSpace(ArmsCore core, Vector3f controllerCenter) {
+        core.requestPhysicsEntry(controllerCenter);
+    }
+
+    /** 主线程在地形就绪后提交一次入场任务，创建包与首次位姿同步共用出生中心。 */
+    static void submitPhysicsEntry(ArmsCore core, Vector3f target) {
         ServerLevel level = (ServerLevel) core.getLevel();
-        Vector3f target = controllerCenter.clone();
+        core.getSyncedData().set(ArmsCore.DATA_POS, new org.joml.Vector3f(target.x, target.y, target.z));
         SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.PRE, () -> {
             try {
                 core.enterPhysicsSpace(target);

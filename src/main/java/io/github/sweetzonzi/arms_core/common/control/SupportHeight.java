@@ -1,38 +1,19 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
-/**
- * 平滑接地姿态的离散跳变。输入是根相对圆柱中心的高度（m），不含台阶或移动平台的位移。
- * 连续动画直接通过，只有突变量在有限时间内消退，避免每帧重新开始插值。
- */
+/** 步行根约束的高度轨迹，所有高度均相对当前支撑面（m）。 */
 final class SupportHeight {
-    private float previous = Float.NaN;
-    private float residual;
-    private float elapsed;
-    private float duration;
+    private static final float MAX_SPEED = 3f;
 
-    /** 离地或传送后不能把上个支撑面的高度差带到新位置。 */
-    void reset() {
-        previous = Float.NaN;
-        residual = elapsed = duration = 0f;
-    }
+    private SupportHeight() {}
 
-    /** 单向约束只能向上推，较大的高度差需留出更长的重力减速时间。 */
-    float update(float target, boolean continuous, float dt) {
-        if (!continuous) reset();
-        if (Float.isFinite(previous) && Math.abs(target - previous) > Math.max(0.04f, 3f * dt)) {
-            residual = previous + remainder() - target;
-            elapsed = 0f;
-            duration = (float) Math.sqrt(Math.abs(residual) / 0.2f) * 0.25f;
-        }
-        previous = target;
-        elapsed = Math.min(duration, elapsed + dt);
-        return target + remainder();
-    }
-
-    /** 两端斜率为零，避免插值结束时再给下限一个速度突变。 */
-    private float remainder() {
-        if (elapsed >= duration) return 0f;
-        float t = elapsed / duration;
-        return residual * (1f - t * t * (3f - 2f * t));
+    /**
+     * 从上步指令继续追踪动画。单向限位无法向下拉，起身末段按半个重力加速度预留制动距离。
+     * 低顶压住髋部时还要限制指令领先实测高度的距离，避免解除遮挡后一次释放积累的误差。
+     */
+    static float advance(float command, float target, float measured, float gravity, float dt) {
+        float error = target - command;
+        float speed = error > 0f ? Math.min(MAX_SPEED, (float) Math.sqrt(gravity * error)) : MAX_SPEED;
+        float next = command + Math.clamp(error, -speed * dt, speed * dt);
+        return Math.min(next, measured + MAX_SPEED * dt / MechaRootConstraint.FLOOR_ERP);
     }
 }

@@ -269,6 +269,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
 
     /** 是否已加入物理空间（避免重复 addCollisionObject） */
     private final AtomicBoolean inPhysicsSpace = new AtomicBoolean(false);
+    /** 仅服务端主线程持有，覆盖从申请入场到注销的整个生命周期。 */
+    private @Nullable ArmsTerrain terrainHold;
 
     /**
      * 宿主位置写入的来源分类与位移摄入（作用域栈 + 锚点 + pin）。
@@ -689,6 +691,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         MechaControl control = this.mechaControl;
         if (control == null || isRemoved || authoritative && !isInLevel()) return;
 
+        boolean warped = authoritative && positionIntake.applyPendingWarp();
         control.beginPhysicsStep(dt);
         if (bodyAnimation != null) {
             bodyAnimation.ensureModel();
@@ -700,7 +703,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         subsystemController.postAnimationPhysicsTick();
         if (bodyPhysics != null) control.updateRootConstraint(bodyPhysics.rootConstraint(), dt, riddenAssembly);
         // 调试录制：未开启时只是一次 volatile 读，开销可忽略（见 common/debug/MechaTelemetry）
-        MechaTelemetry.onPhysicsStep(this, dt);
+        MechaTelemetry.onPhysicsStep(this, dt, warped);
 
         // ③ 发布逻辑状态到主线程（位姿由主线程直接读控制器刚体）。
         // 仅权威侧：客户端不从容器反推状态——它的六项是下行通道送来的，发布它们没有消费者，
@@ -723,6 +726,16 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         partMap.values().forEach(AbstractPart::onPostPhysicsTick);
     }
 
+    /** 主线程申请出生地形。身体入场前没有动态刚体参与求解。 */
+    void requestPhysicsEntry(Vector3f target) {
+        if (!authoritative || isRemoved || isInLevel() || terrainHold != null) return;
+        terrainHold = new ArmsTerrain(SparkLevel.getPhysicsLevel(level).getTerrainManager(), assemblyId, target);
+    }
+
+    void updateTerrainHold() {
+        if (terrainHold != null) terrainHold.update(this);
+    }
+
     /** 在物理线程一次性定位身体。探针保留在空间外，避免额外质量和重复的碰撞响应。 */
     public synchronized void enterPhysicsSpace(Vector3f controllerCenter) {
         if (!authoritative || isRemoved || isInLevel()) return;
@@ -730,8 +743,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         MechaCharacter body = getBody();
         // 初始站高由连接已建立、支撑已绑定的实际布放姿态求得；同一结果写入探针与根目标。
         float initialOffset = mechaControl.initialSupportOffsetY();
-        body.initializeSupportOffset(initialOffset);
         body.warp(controllerCenter);
+        body.initializeSupportOffset(initialOffset);
         var physicalBody = new ArmsBodyPhysics(getRootSubPart(), partMap.values(), body, initialOffset,
                 controlAttr.locomotion());
         try {
@@ -749,6 +762,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     void warpController(Vector3f target) {
         if (isRemoved) return;
         var controller = getBody();
+        // 两端都以脚底加固定半高为中心，姿态请求和髋部跟随误差不能参与整体平移。
         var delta = target.subtract(controller.getPhysicsLocation(null));
         controller.warp(target);
         if (bodyPhysics != null) bodyPhysics.warp(delta);
@@ -759,7 +773,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     // ==========================================
 
     /**
-     * 采纳一次外部位移：改写 {@code DATA_POS} 的来源并提交任务改写控制器刚体的物理位置。
+     * 采纳一次外部位移：暂时钉住 {@code DATA_POS}，下一物理步开始时整体传送。
      * <p>
      * 由 {@code mixin/EntityPositionWriteMixin} 在 {@code Entity#setPos(double,double,double)} 的 {@code HEAD}
      * 处、且作用域栈为空时调用。分类判据（栈空不空、目标是否等于锚点）在
@@ -776,10 +790,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * <ol>
      *   <li><b>pin</b> —— 在 warp 真正落地之前，{@code ArmsCoreServerEvents#syncToClients} 用目标填
      *       {@code DATA_POS}，客户端因此不会被旧的刚体位置拉回旧处；</li>
-     *   <li><b>warp</b> —— 经 {@code SparkLevel#submitImmediateTask} 投递
-     *       {@link MechaCharacter#warp}，位置落到目标（保留水平动量、清垂直分量）；</li>
-     *   <li><b>待投递落点</b> —— 落点先写进 {@code HostPositionIntake} 的字段，同一 tick 内多次摄入按最后
-     *       写入者生效。</li>
+     *   <li><b>warp</b> —— 在步初调用 {@link MechaCharacter#warp}，保留水平动量、清垂直分量；</li>
+     *   <li><b>落点合并</b> —— 两次物理步之间只采纳最后一次传送目标。</li>
      * </ol>
      * 客户端实例同样走这条路径：它没有控制器刚体，只武装 pin，客户端手里的
      * {@code DATA_POS} 因此与实体位置一致。
@@ -1233,6 +1245,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public synchronized CompletableFuture<Void> disposeBody() {
         if (isRemoved) return bodyReleased;
         isRemoved = true;
+        if (terrainHold != null) {
+            terrainHold.release();
+            terrainHold = null;
+        }
         collectSubParts(partMap.values()).forEach(ObjectManager::removeDestroyableObject);
         if (authoritative && isInLevel()) {
             var physicsLevel = SparkLevel.getPhysicsLevel(level);
@@ -1256,6 +1272,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     /** Spark 先关闭维度物理空间，此处只完成尚未执行的主线程清理。 */
     synchronized void disposeBodyAfterWorldClosed() {
         isRemoved = true;
+        terrainHold = null; // Spark 在关闭地形管理器时统一释放区块票。
         collectSubParts(partMap.values()).forEach(ObjectManager::removeDestroyableObject);
         inPhysicsSpace.set(false);
         if (bodyPhysics != null) {

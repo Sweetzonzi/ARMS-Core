@@ -86,6 +86,10 @@ public final class LocomotionGameTest {
                 var control = core.getMechaControl();
                 var root = core.getRootSubPart().body;
                 var controller = core.getBody();
+                float feet = 180f - core.getControlAttr().height() * 0.5f;
+                if (Math.abs(controller.syncState().bottomY() - feet) > 0.0001f) {
+                    throw new AssertionError("入场初始快照应包含出生脚底高度 " + controller.syncState().bottomY());
+                }
 
                 // 出生偏移和本帧动画腿长并不相等。此处没有步进世界，令测试平面贴住采样后的足底。
                 core.prePhysicsTick(0.01f);

@@ -22,16 +22,22 @@ import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsyst
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.RegularPart;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import jme3utilities.math.MyMath;
+import kotlin.ranges.IntRange;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -222,12 +228,109 @@ public final class BodyPartGameTest {
         helper.succeed();
     }
 
+    /** 在靠近原点的空置区块搭出横跨四个区块的地板，脚底恰在 section 分界面。 */
+    @GameTest(template = "empty_platform", batch = "armsSpawn", timeoutTicks = 2000)
+    public static void spawnWaitsForTerrainAcrossChunkBoundaries(GameTestHelper helper) {
+        checkGroundedSpawn(helper, new BlockPos(-192, 159, 160), false);
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsSpawn", timeoutTicks = 2000)
+    public static void teleportDuringSpawnUsesDestinationTerrain(GameTestHelper helper) {
+        checkGroundedSpawn(helper, new BlockPos(192, 159, -160), true);
+    }
+
+    private static void checkGroundedSpawn(GameTestHelper helper, BlockPos support, boolean redirect) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var terrain = physics.getTerrainManager();
+        var previous = new HashMap<BlockPos, BlockState>();
+        for (int dx = -1; dx <= 0; dx++) {
+            for (int dz = -1; dz <= 0; dz++) {
+                var block = support.offset(dx, 0, dz);
+                previous.put(block, level.getBlockState(block));
+                level.setBlockAndUpdate(block, Blocks.STONE.defaultBlockState());
+            }
+        }
+        var host = helper.makeMockPlayer(GameType.CREATIVE);
+        float feet = support.getY() + 1f;
+        var center = new Vector3f(support.getX() - 0.1f, feet + MechaBodyPreset.HALF_TOTAL, support.getZ() + 0.1f);
+        var sections = new IntRange(support.getY() >> 4, (support.getY() + 1) >> 4);
+        var start = redirect ? new Vector3f(12f, 180f, 12f) : center;
+        host.setPos(start.x, start.y - MechaBodyPreset.HALF_TOTAL, start.z);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(), ArmsCore.DEFAULT_FRAME_ID, new Transform());
+        ArmsCore.bindHostOf(host, core);
+        MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+        MechaCoreRegistry.enterPhysicsSpace(core, start);
+        if (redirect) host.setPos(center.x, feet, center.z);
+        var firstStep = new CompletableFuture<Boolean>();
+        physics.submitImmediateTask(PPhase.PRE, () -> {
+            firstStep.complete(core.isInLevel());
+            return null;
+        });
+        var stable = new CompletableFuture<Boolean>();
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(firstStep.isDone(), "等待首次物理步"))
+                .thenExecute(() -> helper.assertTrue(!firstStep.join(), "物理地板未就绪，不能提前入场"))
+                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待地形和身体入场"))
+                .thenExecute(() -> {
+                    for (var block : previous.keySet()) {
+                        helper.assertTrue(terrain.isTerrainReady(new ChunkPos(block), sections),
+                                "出生范围内的物理地形应当全部就绪 " + block);
+                    }
+                    physics.submitDelayedTask(PPhase.POST, 30, () -> {
+                        var body = core.getBody();
+                        stable.complete(body.isSupported() && Math.abs(body.getBottomY() - feet) < 0.001f
+                                && Math.abs(body.getLinearVelocity(null).y) < 0.1f);
+                        return null;
+                    });
+                })
+                .thenWaitUntil(() -> helper.assertTrue(stable.isDone(), "等待身体稳定承重"))
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(stable.join(), "出生后应在顶面稳定承重");
+                        helper.assertTrue(Math.abs(host.getY() - feet) < 0.001, "宿主脚底应与台面齐平 " + host.getY());
+                        helper.assertTrue(Math.abs(core.getSyncedData().get(ArmsCore.DATA_POS).y - center.y) < 0.001f,
+                                "同步中心应保持出生高度");
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                    }
+                })
+                .thenWaitUntil(() -> {
+                    helper.assertTrue(core.disposeBody().isDone(), "等待机体注销");
+                    for (var block : previous.keySet()) {
+                        helper.assertTrue(!terrain.isTerrainReady(new ChunkPos(block), sections),
+                                "注销后应释放独占的地形保活 " + block);
+                    }
+                })
+                .thenExecute(() -> previous.forEach(level::setBlockAndUpdate))
+                .thenSucceed();
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsSpawn", timeoutTicks = 500)
+    public static void cancelledSpawnCannotAddBodies(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(), ArmsCore.DEFAULT_FRAME_ID, new Transform());
+        var root = core.getRootSubPart().body;
+        MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+        MechaCoreRegistry.enterPhysicsSpace(core, new Vector3f(12f, 180f, 12f));
+        MechaCoreRegistry.removeServer(core);
+        var removed = new CompletableFuture<Boolean>();
+        SparkLevel.getPhysicsLevel(level).submitDelayedTask(PPhase.POST, 10, () -> {
+            removed.complete(!core.isInLevel() && !root.isInWorld());
+            return null;
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(removed.isDone(), "等待物理队列处理完毕"))
+                .thenExecute(() -> helper.assertTrue(removed.join() && core.disposeBody().isDone(), "入场前注销应释放身体"))
+                .thenSucceed();
+    }
+
     /**
      * 走正常宿主入世路径，验证核心跟随、被动膝关节和完整注销。
      * <p>
      * 超时按游戏 tick 计，而这条用例等的是物理步：无头测试服的 tick 循环比物理线程快一个数量级，
-     * 物理一 tick 只能推进不到一步，`400` tick 的预算仅够约 `50` 个物理步，而本用例累计要等
-     * `57` 步（`35`、`6`、`6`、`5`、`5`），余量不足时最后的等待先撞上超时。这里按五倍余量取。
+     * 为转向伺服按素体配置完成两次转向预留物理步数。
      */
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 2000)
     public static void allBodyRunsAlongsidePlayerController(GameTestHelper helper) {
@@ -264,7 +367,7 @@ public final class BodyPartGameTest {
         var rapidTurn = new CompletableFuture<TurnStep>();
         var stepError = new CompletableFuture<Float>();
         var warpError = new CompletableFuture<Float>();
-        physics.submitImmediateTask(PPhase.PRE, () -> {
+        Runnable sampleAfterEntry = () -> physics.submitImmediateTask(PPhase.PRE, () -> {
             joints.complete(List.of(root.listJoints()));
             // 独立用整机碰撞体最低点与控制器底面比较，不调用求站高的函数生成期望值。
             float lowestBodyY = (float) members.stream()
@@ -289,6 +392,8 @@ public final class BodyPartGameTest {
             return null;
         });
         helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待机体实际入场"))
+                .thenExecute(sampleAfterEntry)
                 .thenWaitUntil(() -> helper.assertTrue(sample.isDone(), "等待控制器和身体完成物理步" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> {
                     helper.assertTrue(core.getPositionIntake().getIntakeCount() == 0, "普通前进不应触发外部位移摄入");
@@ -300,10 +405,10 @@ public final class BodyPartGameTest {
                                     && host.getX() == published.x && host.getZ() == published.z,
                             "同步中心与宿主应取同一个根部件水平位置，根=" + published
                                     + "，同步=" + synced + "，宿主=" + host.position());
-                    sampleTurn(core, 60f, turn);
+                    sampleTurn(core, 0f, 60f, turn);
                 })
                 .thenWaitUntil(() -> helper.assertTrue(turn.isDone(), "等待核心跟随偏航" + physicsWaitDetail(level, physics)))
-                .thenExecute(() -> sampleTurn(core, -90f, rapidTurn))
+                .thenExecute(() -> sampleTurn(core, 60f, -90f, rapidTurn))
                 .thenWaitUntil(() -> helper.assertTrue(rapidTurn.isDone(), "等待核心跟随 150° 急转" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> physics.submitImmediateTask(PPhase.PRE, () -> {
                     // 只推真实身体，验证探针在求解后能读到外力造成的位移。
@@ -324,11 +429,13 @@ public final class BodyPartGameTest {
                 .thenExecute(() -> {
                     host.setPos(64, 180, 12);
                     physics.submitImmediateTask(PPhase.PRE, () -> {
-                        // 和宿主摄入任务共用 PRE 队列，随后读取控制器与核心的新位置。
+                        // 角色在步初消费传送，随后检查 PRE 阶段的逻辑脚底和实际根位置。
                         var controller = core.getBody().getPhysicsLocation(null);
-                        warpError.complete(Math.max(Math.abs(controller.x - 64f),
-                                root.getPhysicsLocation(null).subtract(controller
-                                        .addLocal(0f, core.getBody().syncState().offsetY(), 0f)).length()));
+                        var position = root.getPhysicsLocation(null);
+                        float error = Math.max(Math.abs(core.getBody().getBottomY() - 180f),
+                                Math.max(Math.abs(controller.x - 64f), Math.abs(controller.z - 12f)));
+                        var expected = controller.add(0f, core.getBody().getOffsetY(), 0f);
+                        warpError.complete(Math.max(error, position.distance(expected)));
                         return null;
                     });
                 })
@@ -351,6 +458,7 @@ public final class BodyPartGameTest {
                                 "宿主传送时身体与控制器应整体移动，误差 " + warpError.join());
                         var warpedRoot = core.getRootSubPart().getPosition();
                         helper.assertTrue(Math.abs(warpedRoot.x - 64f) < 1f && host.getX() == warpedRoot.x
+                                        && Math.abs(host.getY() - 180.0) < 1.0
                                         && core.getSyncedData().get(ArmsCore.DATA_POS).x == warpedRoot.x,
                                 "传送保护解除后宿主和同步中心应跟随新位置，根=" + warpedRoot + "，宿主=" + host.position());
                         var facing = turn.join();
@@ -359,7 +467,7 @@ public final class BodyPartGameTest {
                                 facing, fastFacing, stepError.join(), step.kneeAngle(), step.pivotError());
                         helper.assertTrue(Math.abs(facing.controllerYaw - 60f) < 1f
                                         && Math.abs(Mth.wrapDegrees(facing.bodyForwardYaw - facing.controllerYaw)) < 8f,
-                                "正偏航应转向西，核心应在六个子步内跟上：" + facing);
+                                "正偏航应转向西，核心应按素体转速跟上：" + facing);
                         helper.assertTrue(Math.abs(fastFacing.controllerYaw + 90f) < 1f
                                         && Math.abs(Mth.wrapDegrees(fastFacing.bodyForwardYaw - fastFacing.controllerYaw)) < 8f,
                                 "急转后核心仍应跟随偏航：" + fastFacing);
@@ -389,12 +497,16 @@ public final class BodyPartGameTest {
 
     private record TurnStep(float controllerYaw, float bodyForwardYaw) {}
 
-    /** 写入玩家视野朝向，并在同一物理线程观察接下来的六步。 */
-    private static void sampleTurn(ArmsCore core, float yaw, CompletableFuture<TurnStep> result) {
+    /** 写入玩家视野朝向，在物理线程检查伺服跟随结果。 */
+    private static void sampleTurn(ArmsCore core, float from, float yaw, CompletableFuture<TurnStep> result) {
         var physics = SparkLevel.getPhysicsLevel(core.getLevel());
         core.writeConditionSnapshot(MechaConditionSnapshot.builder().facingWorld(WorldDirection.relative(yaw, 1, 0)).build());
+        // 伺服受素体转速限制，按转过目标角所需步数另留加减速时间。
+        float speed = core.getControlAttr().locomotion().walk().steeringSpeed();
+        if (!(speed > 0f)) throw new AssertionError("转向测试素体必须具备主动转向能力");
+        int steps = (int) Math.ceil(Math.abs(Mth.wrapDegrees(yaw - from)) * physics.getTps() / speed) + 12;
         physics.submitImmediateTask(PPhase.POST, () -> {
-            physics.submitDelayedTask(PPhase.POST, 6, () -> {
+            physics.submitDelayedTask(PPhase.POST, steps, () -> {
                 // 身体以前轴 -Z 读数，控制器以前轴 +Z 读数。
                 result.complete(new TurnStep(bodyYaw(core.getBody()),
                         Mth.wrapDegrees(bodyYaw(core.getRootSubPart().body) + 180f)));

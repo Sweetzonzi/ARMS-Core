@@ -61,7 +61,8 @@ class VirtualCharacterTest {
         var state = rig.syncState();
         assertEquals(0.25f, state.offsetY(), 1e-5f);
         assertEquals(center, state.centerAt(publishedRoot));
-        assertEquals(center.y + state.offsetY(), publishedRoot.y, 1e-5f);
+        assertEquals(center.y, state.bottomY() + H, 1e-5f);
+        assertEquals(publishedRoot.y, center.y, 1e-5f, "悬空时改变站高请求不能移动脚底");
         assertEquals(velocity, state.velocity());
         assertEquals(Math.toRadians(30), state.yaw(), 1e-5);
     }

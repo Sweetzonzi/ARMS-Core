@@ -1,7 +1,5 @@
 package io.github.sweetzonzi.arms_core.common;
 
-import cn.solarmoon.spark_core.api.SparkLevel;
-import cn.solarmoon.spark_core.util.PPhase;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
@@ -9,6 +7,7 @@ import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 外部位移的摄入。
@@ -17,7 +16,7 @@ import java.util.Locale;
  * 以及采纳之后要把 KCC 搬到哪、在它落地之前 {@code DATA_POS} 取什么。
  * <p>
  * <b>分类靠「作用域栈 + 锚点」两个量。</b> 位置写入有四类已知来源，其中三类是镜像：实体自身运动
- * （{@code Entity#move}）、客户端上报与回声（{@code ServerGamePacketListenerImpl#handleMovePlayer}）、
+ * （{@code Entity#move} 和尺寸刷新时的原地重写）、客户端上报与回声（{@code ServerGamePacketListenerImpl#handleMovePlayer}）、
  * 以及本模组自己的运行时回写（服务端 {@code ArmsCoreServerEvents#applyPoseToHost}、客户端
  * {@code client/ClientHostPoseEvents.java#applySyncedPose}）。三者各被一个作用域包住，栈非空就不摄入；
  * 栈空（栈顶类别读作 {@link #SCOPE_EXTERNAL}）才是外部位移候选，再与锚点比较——目标等于锚点表示这次
@@ -52,10 +51,8 @@ import java.util.Locale;
  * <b>不承担生命周期。</b> 跨维度的搬迁由装配体重建承担——换维度（非重生）走的就是重建，
  * 因此本类不做维度守卫，也不保存任何等级引用。
  * <p>
- * <b>线程模型</b>：作用域栈、锚点、pin 的目标与剩余 tick 都是主线程的普通字段（位置写入、包处理、
- * 同步写包都在主线程）。跨线程的只有两项：待投递的落点（{@link #intake} 在主线程写，
- * {@link #runWarpTask} 在物理线程读）与 pin 的落地标志（物理线程写、主线程读）。落点走「先写字段、再投递只读字段的任务」，与既有的
- * {@code common/MechaCoreRegistry.java#enterPhysicsSpace} 同形。
+ * <b>线程模型。</b> 主线程维护作用域、锚点和当前 pin。物理线程在步初取走最新的传送请求，
+ * 完成标志只属于该次请求，避免旧任务解除新的 pin。
  * <p>
  * <b>状态归谁所有。</b> 作用域栈、锚点与 pin 都是「一个装配体一份」的状态，与 {@code ArmsCore} 的
  * 生命周期完全一致：本类由 {@link ArmsCore} 在自己的构造末尾持有，作用域与 pin 都跟着装配体生灭，
@@ -155,36 +152,22 @@ public final class HostPositionIntake {
     // pin：warp 落地前 DATA_POS 暂取的值
     // ═══════════════════════════════════════════════
 
-    /** 是否有生效的 pin；读取入口是 {@link #isPinActive()} 与 {@link #getPin()}。 */
-    @Getter
-    private boolean pinActive;
+    private static final class Warp {
+        final Vector3f target;
+        volatile boolean landed;
 
-    /** pin 的目标（胶囊中心），仅在 {@link #pinActive} 为真时有效 */
-    private final Vector3f pinTarget = new Vector3f();
+        Warp(float x, float y, float z) {
+            target = new Vector3f(x, y, z);
+        }
+    }
 
-    /** pin 的剩余 tick 预算 */
+    private final AtomicReference<Warp> pending = new AtomicReference<>();
+    private @Nullable Warp pin;
     private int pinTicksLeft;
 
-    /** 物理线程已执行 KCC 侧 warp；由 {@link #markPinLanded()} 写、{@link #getPin()} 读 */
-    private volatile boolean pinLanded;
-
-    // ═══════════════════════════════════════════════
-    // 待投递的 warp 落点
-    // ═══════════════════════════════════════════════
-
-    /** 是否有待执行的 warp */
-    private volatile boolean warpPending;
-
-    /**
-     * 待执行的 warp 落点（胶囊中心，世界坐标）。
-     * <p>
-     * 落点先写字段、再投递一个只读字段的任务，与 {@code MechaCoreRegistry#enterPhysicsSpace} 同形。
-     * 同一 tick 内的多次摄入按<b>最后写入者</b>生效：先投递的任务取到的是最终值，后投递的任务读到
-     * {@link #warpPending} 已为假而直接返回。
-     */
-    private volatile float warpX;
-    private volatile float warpY;
-    private volatile float warpZ;
+    public boolean isPinActive() {
+        return pin != null;
+    }
 
     // ═══════════════════════════════════════════════
     // 统计
@@ -305,7 +288,6 @@ public final class HostPositionIntake {
     public void reset() {
         depth = 0;
         anchorValid = false;
-        warpPending = false;
         clearPin();
     }
 
@@ -369,9 +351,7 @@ public final class HostPositionIntake {
      *       {@code connection.teleport(当前位置)}，目标都取自锚点本身，在这里被吞掉；</li>
      *   <li><b>幂等</b> —— 目标与当前 pin 的落点相同则不重复采纳（实体正在追平一个已在途的目标）。</li>
      * </ol>
-     * 通过则钉住 {@code DATA_POS}、推进锚点，并提交到 Spark 物理空间的 PRE 队列。
-     * 投递与判据同处一个调用栈：落点先写进 {@link #warpPending} 与三个落点
-     * 字段，任务只取它们，因此同一 tick 内的多次摄入按最后写入者生效。
+     * 通过则钉住 {@code DATA_POS}、推进锚点。两次物理步之间的多次摄入只保留最后一个完整落点。
      *
      * @param feetX 这次写入的目标 X（包围盒底面基准）
      * @param feetY 这次写入的目标 Y
@@ -390,7 +370,7 @@ public final class HostPositionIntake {
         float targetZ = (float) feetZ;
 
         // 幂等：目标与当前 pin 的落点相同。此时实体正在追平一个已在途的目标，不重复投递
-        if (pinActive && samePosition(pinTarget.x, pinTarget.y, pinTarget.z,
+        if (pin != null && samePosition(pin.target.x, pin.target.y, pin.target.z,
                 targetX, targetY, targetZ)) {
             return null;
         }
@@ -398,22 +378,9 @@ public final class HostPositionIntake {
         // 采纳生效：锚点跟着走到新位置，同一目标的重复写入此后由「无变化」守卫拦下
         advanceAnchor(feetX, feetY, feetZ);
 
-        pinActive = true;
-        pinTarget.set(targetX, targetY, targetZ);
+        pin = new Warp(targetX, targetY, targetZ);
         pinTicksLeft = PIN_TICK_BUDGET;
-        // 先清落地标志再武装：上一次的残留会让新 pin 在第一次 syncToClients 就被误判为已落地
-        pinLanded = false;
-
-        warpX = targetX;
-        warpY = targetY;
-        warpZ = targetZ;
-        warpPending = true;
-        if (core.isAuthoritative()) {
-            SparkLevel.getPhysicsLevel(core.getLevel()).submitImmediateTask(PPhase.PRE, () -> {
-                runWarpTask();
-                return null;
-            });
-        }
+        if (core.isAuthoritative()) pending.set(pin);
 
         intakeCount++;
         String report = "栈空、目标 ≠ 锚点（不在自身运动 / 客户端上报 / 本模组运行时回写三类作用域内）";
@@ -454,13 +421,13 @@ public final class HostPositionIntake {
      * 当前 pin；没有生效的 pin 时返回 {@code null}。
      * <p>
      * {@code syncToClients} 用它的目标填 {@code DATA_POS}，直到物理交接确认根位姿已包含传送。物理线程完成
-     * warp 后经 {@link #markPinLanded()} 把 {@code landed} 翻起来。
+     * warp 后只标记其取走的请求。
      *
      * @return pin 的只读视图；无 pin 时为 {@code null}
      */
     public @Nullable PinView getPin() {
-        if (!pinActive) return null;
-        return new PinView(pinTarget.x, pinTarget.y, pinTarget.z, pinLanded, pinTicksLeft);
+        if (pin == null) return null;
+        return new PinView(pin.target.x, pin.target.y, pin.target.z, pin.landed, pinTicksLeft);
     }
 
     /**
@@ -470,26 +437,19 @@ public final class HostPositionIntake {
      * 就直接解除，避免钉在一个永不生效的目标上。
      */
     public void tickPinBudget() {
-        if (!pinActive) return;
+        if (pin == null) return;
         if (--pinTicksLeft <= 0) {
             ARMS.LOGGER.warn("[ARMS-Core] {} 的位移 pin 超过 {} tick 未落地，按兜底解除；目标=({}, {}, {})",
                     core.getAssemblyId(), PIN_TICK_BUDGET,
-                    fmt(pinTarget.x), fmt(pinTarget.y), fmt(pinTarget.z));
+                    fmt(pin.target.x), fmt(pin.target.y), fmt(pin.target.z));
             clearPin();
         }
     }
 
-    /** 物理线程已整体传送身体，主线程须等到下一次物理交接再解除 pin。 */
-    public void markPinLanded() {
-        if (pinActive) {
-            pinLanded = true;
-        }
-    }
-
-    /** 解除 pin（落地、超预算、解绑）。 */
+    /** 解绑或超时也要取消尚未取走的请求。 */
     public void clearPin() {
-        pinActive = false;
-        pinLanded = false;
+        if (pin != null) pending.compareAndSet(pin, null);
+        pin = null;
         pinTicksLeft = 0;
     }
 
@@ -497,23 +457,14 @@ public final class HostPositionIntake {
     // 动作层：执行 warp
     // ═══════════════════════════════════════════════
 
-    /**
-     * 物理线程在 PRE 阶段传送控制器与身体。
-     * <p>
-     * 控制器、身体刚体与锚点在同一任务中移动，见 {@link ArmsCore#warpController(Vector3f)}。
-     * <p>
-     * 落点是<b>这次摄入的目标</b>，而移动一个已入世的刚体收成两项：位置写入与速度处理（清垂直分量、
-     * 保留水平动量），见 {@code common/control/MechaCharacter.java#warp}。
-     * <p>
-     * 只对权威实例生效：客户端实例不持有控制器、没有物理空间。非权威实例仍然武装 pin，因为客户端那一侧的
-     * {@code DATA_POS} 由同一条写入产生。
-     */
-    private void runWarpTask() {
-        if (!warpPending) return;
-        warpPending = false;
-        if (!core.isAuthoritative()) return;
-        core.warpController(new Vector3f(warpX, warpY, warpZ));
-        markPinLanded();
+    /** 必须先移动整机，再采集本步初始质心。Spark 的 PRE 队列晚于角色的步初采样。 */
+    boolean applyPendingWarp() {
+        if (pending.get() == null) return false;
+        Warp request = pending.getAndSet(null);
+        if (request == null) return false;
+        core.warpController(request.target);
+        request.landed = true;
+        return true;
     }
 
     // ═══════════════════════════════════════════════
@@ -537,9 +488,9 @@ public final class HostPositionIntake {
                 + ", anchor=" + (anchorValid
                         ? "(" + fmt(anchorX) + ", " + fmt(anchorY) + ", " + fmt(anchorZ) + ")"
                         : "未建立")
-                + ", pin=" + (pinActive
-                        ? "(" + fmt(pinTarget.x) + ", " + fmt(pinTarget.y) + ", " + fmt(pinTarget.z) + ")"
-                                + (pinLanded ? "/已落地" : "/在途")
+                + ", pin=" + (pin != null
+                        ? "(" + fmt(pin.target.x) + ", " + fmt(pin.target.y) + ", " + fmt(pin.target.z) + ")"
+                                + (pin.landed ? "/已落地" : "/在途")
                         : "无")
                 + ", intake=" + intakeCount + "]";
     }

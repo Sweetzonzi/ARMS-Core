@@ -54,8 +54,9 @@ class VirtualCharacterRig extends MechaCharacter {
 
     /** 模拟宿主传送，清除上一段运动的竖直速度。 */
     @Override public void warp(Vector3f location) {
-        joint.warp(location.subtract(getPhysicsLocation(null)));
-        root.setPhysicsLocation(location);
+        var delta = location.subtract(getPhysicsLocation(null));
+        joint.warp(delta);
+        root.setPhysicsLocation(root.getPhysicsLocation(null).addLocal(delta));
         var v = root.getLinearVelocity(null);
         v.y = 0f;
         root.setLinearVelocity(v);

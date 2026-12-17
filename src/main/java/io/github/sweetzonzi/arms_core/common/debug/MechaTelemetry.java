@@ -162,10 +162,11 @@ public final class MechaTelemetry {
      * 物理线程：每个物理步一次。服务端记控制器刚体、锚点刚体与核心 subPart 刚体；
      * 客户端只记核心 subPart 刚体（它没有控制器刚体与锚点刚体）。
      *
-     * @param core 刚步进完的装配体
+     * @param core 本步已经写入根约束的装配体
      * @param dt   本物理步的时长 (s)
+     * @param warped 步初是否消费了宿主传送
      */
-    public static void onPhysicsStep(ArmsCore core, float dt) {
+    public static void onPhysicsStep(ArmsCore core, float dt, boolean warped) {
         Session session = core.isAuthoritative() ? serverSession : clientSession;
         if (session == null) return;
 
@@ -181,6 +182,8 @@ public final class MechaTelemetry {
             if (controller != null) {
                 appendRigid(session.physics, wall, nanos, tick, seq, session.side, "physics",
                         core.getAssemblyId(), "controller", "body", controller, dtText);
+                appendSupport(session.physics, wall, nanos, tick, seq, session.side,
+                        core.getAssemblyId(), controller, dtText, warped);
             }
             var physics = core.getBodyPhysics();
             if (physics != null) {
@@ -286,6 +289,23 @@ public final class MechaTelemetry {
                 anchor.getPhysicsLocation(null), anchor.getPhysicsRotation(null),
                 physics.anchorLinearVelocity(null), physics.anchorAngularVelocity(null),
                 extra1, "", "", "kinematic");
+    }
+
+    /**
+     * 支撑诊断行（PRE、求解前）：x/y/z 分别是逻辑底部高度 bottomY、支撑面 groundY、承重指令高度 loadHeight；
+     * vx 是本步将写入根约束的绝对下限 lastFloorY，vy 是底部间隙 groundGap，vz 是姿态请求偏移 offsetY。
+     * extra1 依次为 supported/grounded/loadHeightValid，extra2 为运动模式，extra3 为物理步长，extra4 依次为 warped/steppedUp。
+     */
+    private static void appendSupport(QueuedCsvWriter out, long wall, long nanos, long tick, long seq,
+                                      String side, UUID assembly, MechaCharacter controller, String dtText, boolean warped) {
+        append(out, wall, nanos, tick, seq, side, "physics", assembly, "support", "state",
+                new Vector3f(controller.getBottomY(), controller.getGroundY(), controller.getLoadHeight()),
+                null,
+                new Vector3f(controller.getLastFloorY(), controller.getGroundGap(), controller.getOffsetY()),
+                null,
+                controller.isSupported() + "/" + controller.isOnGround() + "/" + controller.isLoadHeightValid(),
+                controller.isLastDriving() ? "DRIVE" : "WALK",
+                dtText, warped + "/" + controller.isSteppedUpThisStep());
     }
 
     private static void appendSyncedController(Session session, ArmsCore core, long wall, long nanos,

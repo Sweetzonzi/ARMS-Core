@@ -7,6 +7,7 @@ import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.GameType;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -144,6 +145,13 @@ public class ArmsCoreGameTest {
                 "第 1 类自身运动不应被摄入，实际采纳 " + intake.getIntakeCount() + " 次");
         helper.assertFalse(intake.isAtAnchor(3.0, 64.0, 3.0),
                 "第 1 类自身运动不得推进锚点：那个位置下一步会被基准复位抹掉");
+
+        // 自走结束后实体位置已经偏离锚点，蹲起触发的尺寸刷新仍属于原地重写。
+        host.setPose(Pose.CROUCHING);
+        host.setPose(Pose.STANDING);
+        helper.assertTrue(intake.getIntakeCount() == 0 && !intake.isPinActive()
+                        && intake.isAtAnchor(0.5, 64.0, 0.5) && !intake.isInScope(),
+                "移动中蹲起不能摄入传送、推进锚点或遗留作用域");
 
         // ④ 第 2 类：客户端上报与回声。不摄入，推进锚点
         depth = intake.enterScope(HostPositionIntake.SCOPE_CLIENT_REPORT);
