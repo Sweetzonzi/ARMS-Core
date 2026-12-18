@@ -5,6 +5,8 @@ import cn.solarmoon.spark_core.state_machine.graph.StateCondition;
 import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateTransition;
+import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
+import io.github.sweetzonzi.arms_core.common.control.DriveMotion;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition;
@@ -33,9 +35,9 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  * <p>
  * 节点名取自它要播的动画语义，不取 gait 名：动画数量少于 gait 数量，两者不是一一对应。
  * <p>
- * <b>条件的互斥性</b>：除 STAND 的兜底边之外，各表条件两两互斥（都源自同一步写入的枚举 one-hot
- * 组合），因此同一节点内多条出边的排列顺序不影响结果。兜底边与同表其它边不互斥，靠排在最后保证
- * 只在没有更具体的分支成立时才命中。
+ * <b>条件优先级</b>：STAND 优先选择 DRIVE 落地收腿，着地和残余滑行同帧成立时
+ * 先播放收腿动作。其余地面选片由模式和 gait one-hot 决定；待机边在活跃节点上还要求 gait 回到 IDLE。
+ * AIR / WATER / CROUCH 的活跃态条件覆盖各自姿态的状态。
  *
  * <h3>未映射的 gait</h3>
  * {@code DODGE} / {@code STUN} / {@code HARD_LAND} 不设节点、也不设出边。它们期间 gait 的其余
@@ -63,7 +65,7 @@ public final class MechaPresentationGraphs {
     /** STAND 机器按运动模式和地面步态选片。 */
     public static final StateMachineGraph STAND = stand();
 
-    /** AIR 机器：{@code inactive} + {@code fall} / {@code glide} / {@code fly}。 */
+    /** AIR 机器：WALK 使用 {@code fall}，DRIVE 使用 {@code drive_jump_start} / {@code drive_jump_loop}。 */
     public static final StateMachineGraph AIR = air();
 
     /** WATER 机器：{@code inactive} + {@code float} / {@code swim}。 */
@@ -91,10 +93,15 @@ public final class MechaPresentationGraphs {
     // 四台机器
     // ═══════════════════════════════════════════════
 
-    /**
-     * 每个地面模式包含静止、移动、冲刺三个节点。模式和步态在同一步变化时直接进入目标节点。
-     * 滑行、闪避和硬直保持当前动作。进入站立姿态或切到另一模式时，未映射的步态使用静止节点。
-     */
+    /** 物理失地的确认窗口保留地面动作，滑翔与飞行有独立的空中动作。 */
+    private static boolean showGround(StateVariableContainer v) {
+        if (v.get(LOCOMOTION_MODE) != LocomotionMode.DRIVE) return v.get(IS_STANDING);
+        return (v.get(IS_STANDING) || v.get(IS_AIRBORNE)
+                && !v.get(IS_GLIDING) && !v.get(IS_HOVERING) && !v.get(IS_FLYING))
+                && !v.get(DRIVE_MOTION).airborne();
+    }
+
+    /** 地面动作按模式和步态选片，DRIVE 的滑行与着地动作有独立节点。 */
     private static StateMachineGraph stand() {
         var moving = any(isTrue(IS_CREEPING), isTrue(IS_JOGGING));
         var sprinting = isTrue(IS_SPRINTING_G);
@@ -102,26 +109,35 @@ public final class MechaPresentationGraphs {
         var entry = new ArrayList<StateTransition>();
         for (var mode : LocomotionMode.values()) {
             String prefix = MechaAnimPreset.groundPrefix(mode);
-            StateCondition active = new SimpleVariableCondition(v -> v.get(IS_STANDING) && v.get(LOCOMOTION_MODE) == mode);
+            StateCondition active = new SimpleVariableCondition(v -> showGround(v) && v.get(LOCOMOTION_MODE) == mode);
+            if (mode == LocomotionMode.DRIVE) {
+                entry.add(new StateTransition(null, "drive_jump_end",
+                        all(active, new SimpleVariableCondition(v -> v.get(DRIVE_MOTION).phase() == DriveMotion.Phase.RECOVERY))));
+                // 短时失地时逻辑步态可能已回到 IDLE，暂缓重选地面片段。
+                active = all(active, isTrue(IS_STANDING),
+                        new SimpleVariableCondition(v -> v.get(DRIVE_MOTION).phase() == DriveMotion.Phase.GROUND));
+                entry.add(new StateTransition(null, "drive_coast", all(active, isTrue(IS_DRIFTING))));
+            }
             entry.add(new StateTransition(null, prefix + "sprint", all(active, sprinting)));
             entry.add(new StateTransition(null, prefix + "move", all(active, moving)));
             entry.add(new StateTransition(null, prefix + "idle", active));
         }
+
         for (var mode : LocomotionMode.values()) {
             String prefix = MechaAnimPreset.groundPrefix(mode);
-            for (String action : List.of("idle", "move", "sprint")) {
-                String name = prefix + action;
+            var stateNames = new ArrayList<>(List.of(prefix + "idle", prefix + "move", prefix + "sprint"));
+            if (mode == LocomotionMode.DRIVE) stateNames.addAll(List.of("drive_coast", "drive_jump_end"));
+            for (String name : stateNames) {
                 var edges = new ArrayList<StateTransition>();
-                edges.add(new StateTransition(null, INACTIVE, isFalse(IS_STANDING)));
+                edges.add(new StateTransition(null, INACTIVE, new SimpleVariableCondition(v -> !showGround(v))));
                 for (var transition : entry) {
                     String target = transition.getTarget();
                     if (target.equals(name)) continue;
-                    // 同一模式内等到逻辑步态真正回到 idle 才结束滑行动画。
-                    if (target.equals(prefix + "idle")) {
-                        edges.add(new StateTransition(null, target, all(transition.getCondition(), isTrue(IS_IDLE))));
-                    } else {
-                        edges.add(transition);
+                    StateCondition condition = transition.getCondition();
+                    if (!name.equals("drive_jump_end") && (target.endsWith("_idle") || target.equals("idle"))) {
+                        condition = all(condition, isTrue(IS_IDLE));
                     }
+                    edges.add(new StateTransition(null, target, condition));
                 }
                 nodes.add(animated(Posture.STAND, name, edges));
             }
@@ -129,16 +145,22 @@ public final class MechaPresentationGraphs {
         return new StateMachineGraph(new StateNode(INACTIVE, entry, NO_ACTIONS, NO_ACTIONS, NO_SUBGRAPHS), nodes);
     }
 
-    /**
-     * AIR 机器。{@code IS_JUMP_BOOSTING} 与 {@code IS_FALLING} 合并进 {@code fall}：资源里只有一个
-     * jump 动画，没有上升 / 下落两套，细分段要等按同步速度做表现层判定之后才成立。
-     */
+    /** DRIVE 使用起跳、空中和着地动作，WALK 继续沿用通用空中动画。 */
     private static StateMachineGraph air() {
         Map<String, StateCondition> states = new LinkedHashMap<>();
-        states.put("fall", any(isTrue(IS_FALLING), isTrue(IS_JUMP_BOOSTING)));
-        states.put("glide", isTrue(IS_GLIDING));
-        states.put("fly", any(isTrue(IS_HOVERING), isTrue(IS_FLYING)));
-        return compact(Posture.AIR, states, isFalse(IS_AIRBORNE));
+        StateCondition airborne = new SimpleVariableCondition(v -> v.get(IS_AIRBORNE) && !showGround(v));
+        StateCondition drive = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.DRIVE);
+        StateCondition walk = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.WALK);
+        StateCondition fallOrBoost = any(isTrue(IS_FALLING), isTrue(IS_JUMP_BOOSTING));
+        states.put("drive_jump_start", all(airborne, drive, fallOrBoost,
+                new SimpleVariableCondition(v -> v.get(DRIVE_MOTION).phase() == DriveMotion.Phase.TAKEOFF)));
+        states.put("drive_jump_loop", all(airborne, drive, fallOrBoost,
+                new SimpleVariableCondition(v -> v.get(DRIVE_MOTION).phase() == DriveMotion.Phase.AIR)));
+        states.put("fall", all(airborne, walk, fallOrBoost));
+        states.put("glide", all(airborne, isTrue(IS_GLIDING)));
+        states.put("fly", all(airborne, any(isTrue(IS_HOVERING), isTrue(IS_FLYING))));
+
+        return compact(Posture.AIR, states, new SimpleVariableCondition(v -> !v.get(IS_AIRBORNE) || showGround(v)));
     }
 
     /**
@@ -167,13 +189,13 @@ public final class MechaPresentationGraphs {
     // ═══════════════════════════════════════════════
 
     /**
-     * 生成 AIR / WATER / CROUCH 三台共用的紧凑图。
+     * 生成 AIR / WATER / CROUCH 共用的紧凑图。
      * <p>
-     * 这三台的活跃态进入条件已经覆盖所在姿态的全部取值且两两互斥，因此「按节点给的进入条件」与
+     * 这些图的活跃态进入条件已经覆盖所在姿态的全部取值且两两互斥，因此「按节点给的进入条件」与
      * 「按边给的出边条件」等价：每个活跃态从 {@code inactive} 与其它活跃态各有一条指向它的边，
      * 条件都是它自己的进入条件；每个活跃态另有一条回 {@code inactive} 的边，条件是不在该姿态。
      * <p>
-     * STAND 不用这个生成器：它有三条互不覆盖的活跃态条件，外加一条不互斥的兜底边，边表必须手写。
+     * STAND 不用这个生成器：它按模式、步态和落地时序选择动作，包含有优先级的边与地面兜底边。
      *
      * @param posture          所属姿态，用于查动画名映射
      * @param entryConditions  活跃态名 → 进入条件，保持插入顺序

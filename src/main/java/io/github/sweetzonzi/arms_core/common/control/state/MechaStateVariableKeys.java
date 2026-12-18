@@ -5,6 +5,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
+import io.github.sweetzonzi.arms_core.common.control.DriveMotion;
 import kotlin.jvm.JvmClassMappingKt;
 import kotlin.reflect.KClass;
 import net.minecraft.resources.ResourceLocation;
@@ -85,6 +86,10 @@ public final class MechaStateVariableKeys {
             key("arms_core:is_standing", true);
     public static final StateVariableKey<Boolean> IS_AIRBORNE =
             key("arms_core:is_airborne", false);
+
+    /** 行驶跳跃阶段及一次性动作的播放位置。 */
+    public static final StateVariableKey<DriveMotion.Sample> DRIVE_MOTION =
+            key("arms_core:drive_motion", DriveMotion.Sample.GROUND);
     public static final StateVariableKey<Boolean> IN_WATER_POSTURE =
             key("arms_core:in_water_posture", false);
     public static final StateVariableKey<Boolean> IS_CROUCHING =

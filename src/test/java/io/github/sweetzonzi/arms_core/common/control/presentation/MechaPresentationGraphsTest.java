@@ -21,6 +21,8 @@ import java.util.List;
 import java.util.Map;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODE;
+import io.github.sweetzonzi.arms_core.common.control.DriveMotion;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.DRIVE_MOTION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -139,7 +141,8 @@ class MechaPresentationGraphsTest {
         assertEquals("drive_run", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
         setGait(Gait.DRIFT);
         machine.progress(DT);
-        assertEquals("drive_sprint", nodeOf(machine));
+        assertEquals("drive_coast", nodeOf(machine));
+        assertEquals("drive_idle", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
         variables.set(LOCOMOTION_MODE, LocomotionMode.WALK);
         setGait(Gait.JOG);
         machine.progress(DT);
@@ -173,28 +176,37 @@ class MechaPresentationGraphsTest {
         assertEquals("idle", nodeOf(machine));
     }
 
-    /**
-     * 冲刺松手后 run 继续播：DRIFT 期间 sprint 节点没有出边。
-     * <p>
-     * 减速收尾由 gait 子机的滞回结束（DRIFT 在速度降到 STOP_SPEED_THRESHOLD 以下时回 IDLE），
-     * 表现层只跟着新的 gait 走。
-     */
     @Test
-    void standKeepsSprintAnimationDuringDrift() {
+    void driveSelectsCoastingPoseAsSoonAsInputIsReleased() {
         MultiAnimStateMachine machine = start(MechaPresentationGraphs.STAND);
         setPosture(Posture.STAND);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
 
-        setGait(Gait.SPRINT);
+        setGait(Gait.JOG);
         machine.progress(DT);
-        assertEquals("sprint", nodeOf(machine));
+        assertEquals("drive_move", nodeOf(machine));
 
         setGait(Gait.DRIFT);
         machine.progress(DT);
-        assertEquals("sprint", nodeOf(machine), "DRIFT 期间不得切回 idle");
+        assertEquals("drive_coast", nodeOf(machine));
 
         setGait(Gait.IDLE);
         machine.progress(DT);
-        assertEquals("idle", nodeOf(machine), "滞回结束（gait 回 IDLE）后才切节点");
+        assertEquals("drive_idle", nodeOf(machine), "速度归零后回到待机节点");
+    }
+
+    @Test
+    void driveCoastingReselectsTheMovingClipWhenInputReturns() {
+        MultiAnimStateMachine machine = start(MechaPresentationGraphs.STAND);
+        setPosture(Posture.STAND);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        setGait(Gait.DRIFT);
+        machine.progress(DT);
+        assertEquals("drive_coast", nodeOf(machine));
+
+        setGait(Gait.JOG);
+        machine.progress(DT);
+        assertEquals("drive_move", nodeOf(machine));
     }
 
     /**
@@ -265,6 +277,102 @@ class MechaPresentationGraphsTest {
         setVertical(Vertical.GROUND);
         machine.progress(DT);
         assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(machine));
+    }
+
+    @Test
+    void driveJumpUsesStartAndLoopAndLandingReturnsToTheCurrentGroundGait() {
+        MultiAnimStateMachine air = start(MechaPresentationGraphs.AIR);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        setPosture(Posture.AIR);
+        setVertical(Vertical.JUMP_BOOST);
+        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.TAKEOFF, .05f));
+        air.progress(DT);
+        assertEquals("drive_jump_start", nodeOf(air));
+        assertEquals(MechaAnimPreset.DRIVE_JUMP_START,
+                MechaAnimPreset.animationOf(Posture.AIR, nodeOf(air)));
+
+        setVertical(Vertical.FALL);
+        air.progress(DT);
+        assertEquals("drive_jump_start", nodeOf(air));
+        variables.set(DRIVE_MOTION, DriveMotion.Sample.AIR);
+        air.progress(DT);
+        assertEquals("drive_jump_loop", nodeOf(air));
+        assertEquals(MechaAnimPreset.DRIVE_JUMP_LOOP,
+                MechaAnimPreset.animationOf(Posture.AIR, nodeOf(air)));
+
+        MultiAnimStateMachine stand = newMachine(MechaPresentationGraphs.STAND);
+        setPosture(Posture.STAND);
+        setVertical(Vertical.GROUND);
+        setGait(Gait.DRIFT);
+        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.RECOVERY, .25f));
+        stand.progress(DT);
+        assertEquals("drive_jump_end", nodeOf(stand));
+        assertEquals(MechaAnimPreset.DRIVE_JUMP_END,
+                MechaAnimPreset.animationOf(Posture.STAND, nodeOf(stand)));
+
+        variables.set(DRIVE_MOTION, DriveMotion.Sample.GROUND);
+        stand.progress(DT);
+        assertEquals("drive_coast", nodeOf(stand), "着地收腿结束后按当前步态进入滑行姿势");
+    }
+
+    @Test
+    void driveJumpStartCanBeInterruptedByAnEarlyLanding() {
+        MultiAnimStateMachine air = start(MechaPresentationGraphs.AIR);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        setPosture(Posture.AIR);
+        setVertical(Vertical.JUMP_BOOST);
+        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.TAKEOFF, .05f));
+        air.progress(DT);
+        assertEquals("drive_jump_start", nodeOf(air));
+
+        MultiAnimStateMachine stand = newMachine(MechaPresentationGraphs.STAND);
+        setPosture(Posture.STAND);
+        setVertical(Vertical.GROUND);
+        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.RECOVERY, .25f));
+        stand.progress(DT);
+        assertEquals("drive_jump_end", nodeOf(stand));
+    }
+
+    @Test
+    void briefLossHoldsCoastAndLateRecoveryEndsWithAuthority() {
+        var stand = start(MechaPresentationGraphs.STAND);
+        var air = newMachine(MechaPresentationGraphs.AIR);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        setPosture(Posture.STAND);
+        setGait(Gait.DRIFT);
+        stand.progress(DT);
+        assertEquals("drive_coast", nodeOf(stand));
+        setPosture(Posture.AIR);
+        setVertical(Vertical.FALL);
+        setGait(Gait.IDLE);
+        stand.progress(DT);
+        air.progress(DT);
+        assertEquals("drive_coast", nodeOf(stand));
+        assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(air));
+
+        setPosture(Posture.STAND);
+        setVertical(Vertical.GROUND);
+        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.RECOVERY, .75f));
+        stand.progress(DT);
+        assertEquals("drive_jump_end", nodeOf(stand));
+        variables.set(DRIVE_MOTION, DriveMotion.Sample.GROUND);
+        stand.progress(DT);
+        assertEquals("drive_idle", nodeOf(stand));
+    }
+
+    @Test
+    void driveNaturalFallStartsInTheAirLoop() {
+        MultiAnimStateMachine machine = start(MechaPresentationGraphs.AIR);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        setPosture(Posture.AIR);
+        setVertical(Vertical.FALL);
+
+        variables.set(DRIVE_MOTION, DriveMotion.Sample.AIR);
+        machine.progress(DT);
+
+        assertEquals("drive_jump_loop", nodeOf(machine));
+        assertEquals(MechaAnimPreset.DRIVE_JUMP_LOOP,
+                MechaAnimPreset.animationOf(Posture.AIR, nodeOf(machine)));
     }
 
     // ==========================================

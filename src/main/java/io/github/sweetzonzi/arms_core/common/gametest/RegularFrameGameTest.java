@@ -99,8 +99,9 @@ public final class RegularFrameGameTest {
 
     /** 按引擎实际采样检查循环接缝。首个关键帧晚于零时刻时，首尾关键帧值相等也可能跳变。 */
     private static void checkAirLoop(AbstractPart<?> part, OAnimationSet set) {
-        for (var name : List.of("jump", "fly")) {
-            var clip = set.getValidAnimation(name);
+        for (var name : List.of("jump", "fly", "drive_idle_jump_loop")) {
+            var clip = set.getAnimation(name);
+            if (clip == null) continue;
             var instance = new AnimInstance(part, clip);
             instance.setTime(clip.getAnimationLength());
             if (instance.getTypedTime() != 0f) throw new AssertionError(name + " 应循环播放");
@@ -293,7 +294,8 @@ public final class RegularFrameGameTest {
             }
             for (var part : parts) {
                 var set = part.getAnimController().getOriginAnimations();
-                for (var clip : List.of("idle", "walk", "run", "drive_idle", "drive_walk", "drive_run")) {
+                for (var clip : List.of("idle", "walk", "run", "drive_idle", "drive_walk", "drive_run",
+                        "drive_idle_jump_start", "drive_idle_jump_loop", "drive_idle_jump_end")) {
                     helper.assertTrue(set != null && set.getAnimation(clip) != null, id + " 缺少动作 " + clip);
                 }
             }

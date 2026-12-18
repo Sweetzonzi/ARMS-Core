@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.control.presentation;
 
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
+import com.google.gson.JsonParser;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
@@ -36,6 +37,8 @@ class MechaPresentationPresetTest {
     /** 内容包里的主动画文件；路径与 {@code MechaModelPreset} 的定位规则一致 */
     private static final String MAIN_ANIMATIONS =
             "spark_modules/arms_core.builtin/arms_core/animations/frame/bmpt/bmpt_main.animation.json";
+    private static final String REGULAR_DRIVE_ANIMATIONS =
+            "spark_modules/arms_core.builtin/arms_core/animations/part/regular/drive.animation.json";
 
     // ==========================================
     // 枚举 ↔ MoLang 名
@@ -161,11 +164,33 @@ class MechaPresentationPresetTest {
         }
     }
 
+    @Test
+    void driveJumpMappingsExistInTheRegularAnimationSet() throws IOException {
+        String json = readResource(REGULAR_DRIVE_ANIMATIONS);
+        for (String name : List.of(MechaAnimPreset.DRIVE_JUMP_START,
+                MechaAnimPreset.DRIVE_JUMP_LOOP, MechaAnimPreset.DRIVE_JUMP_END)) {
+            assertTrue(json.contains("\"" + name + "\""),
+                    "Regular 的 DRIVE 动画集中没有片段 " + name);
+        }
+
+        var animations = JsonParser.parseString(json).getAsJsonObject().getAsJsonObject("animations");
+        assertEquals(MechaAnimPreset.DRIVE_JUMP_START_SECONDS,
+                animations.getAsJsonObject(MechaAnimPreset.DRIVE_JUMP_START)
+                        .get("animation_length").getAsFloat(), 1e-4f);
+        assertEquals(MechaAnimPreset.DRIVE_JUMP_END_SECONDS,
+                animations.getAsJsonObject(MechaAnimPreset.DRIVE_JUMP_END)
+                        .get("animation_length").getAsFloat(), 1e-4f);
+    }
+
     private static String readMainAnimations() throws IOException {
+        return readResource(MAIN_ANIMATIONS);
+    }
+
+    private static String readResource(String resource) throws IOException {
         ClassLoader loader = MechaPresentationPresetTest.class.getClassLoader();
-        try (InputStream in = loader.getResourceAsStream(MAIN_ANIMATIONS)) {
+        try (InputStream in = loader.getResourceAsStream(resource)) {
             if (in == null) {
-                throw new IllegalStateException("测试类路径上找不到资源 " + MAIN_ANIMATIONS);
+                throw new IllegalStateException("测试类路径上找不到资源 " + resource);
             }
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }

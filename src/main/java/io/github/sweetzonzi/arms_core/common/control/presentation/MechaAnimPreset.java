@@ -37,6 +37,16 @@ public final class MechaAnimPreset {
     public static final String RUN = "run";
     /** AIR 下落 / 助推 */
     public static final String JUMP = "jump";
+    /** DRIVE 主动起跳过渡 */
+    public static final String DRIVE_JUMP_START = "drive_idle_jump_start";
+    /** DRIVE 空中循环姿势 */
+    public static final String DRIVE_JUMP_LOOP = "drive_idle_jump_loop";
+    /** DRIVE 着地收腿 */
+    public static final String DRIVE_JUMP_END = "drive_idle_jump_end";
+    /** Regular 起跳动画时长，需与资源片段长度一致 */
+    public static final float DRIVE_JUMP_START_SECONDS = 0.5667f;
+    /** Regular 着地动画时长，需与资源片段长度一致 */
+    public static final float DRIVE_JUMP_END_SECONDS = 0.9f;
     /** AIR 飞行 / 悬浮 */
     public static final String FLY = "fly";
     /** AIR 滑翔 */
@@ -96,6 +106,10 @@ public final class MechaAnimPreset {
             map.put(new StateKey(Posture.STAND, prefix + "move"), prefix + WALK);
             map.put(new StateKey(Posture.STAND, prefix + "sprint"), prefix + RUN);
         }
+        map.put(new StateKey(Posture.STAND, "drive_coast"), "drive_idle");
+        map.put(new StateKey(Posture.STAND, "drive_jump_end"), DRIVE_JUMP_END);
+        map.put(new StateKey(Posture.AIR, "drive_jump_start"), DRIVE_JUMP_START);
+        map.put(new StateKey(Posture.AIR, "drive_jump_loop"), DRIVE_JUMP_LOOP);
         map.put(new StateKey(Posture.AIR, "fall"), JUMP);
         map.put(new StateKey(Posture.AIR, "glide"), ELYTRA_FLY);
         map.put(new StateKey(Posture.AIR, "fly"), FLY);

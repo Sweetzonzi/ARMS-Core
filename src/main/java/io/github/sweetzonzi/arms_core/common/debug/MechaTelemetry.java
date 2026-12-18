@@ -75,14 +75,14 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class MechaTelemetry {
 
     /**
-     * CSV 列名。总列数 26：
-     * 4 个整数、5 个字符串、13 个浮点、4 个附加字符串。
+     * CSV 列名。总列数 27：
+     * 4 个整数、5 个字符串、13 个浮点、4 个附加字符串和 1 个支撑探针诊断字段。
      */
     public static final String HEADER = "wall_ms,nanos,tick,seq,side,lane,assembly,role,name,"
-            + "x,y,z,qx,qy,qz,qw,vx,vy,vz,wx,wy,wz,extra1,extra2,extra3,extra4";
+            + "x,y,z,qx,qy,qz,qw,vx,vy,vz,wx,wy,wz,extra1,extra2,extra3,extra4,support_diag";
 
     private static final String ROW_FORMAT = "%d,%d,%d,%d,%s,%s,%s,%s,%s,"
-            + "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%s";
+            + "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%s,%s,%s,%s,%s";
 
     private static final DateTimeFormatter FILE_STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
 
@@ -183,7 +183,7 @@ public final class MechaTelemetry {
                 appendRigid(session.physics, wall, nanos, tick, seq, session.side, "physics",
                         core.getAssemblyId(), "controller", "body", controller, dtText);
                 appendSupport(session.physics, wall, nanos, tick, seq, session.side,
-                        core.getAssemblyId(), controller, dtText, warped);
+                        core.getAssemblyId(), controller, dtText, warped, control);
             }
             var physics = core.getBodyPhysics();
             if (physics != null) {
@@ -295,9 +295,10 @@ public final class MechaTelemetry {
      * 支撑诊断行（PRE、求解前）：x/y/z 分别是逻辑底部高度 bottomY、支撑面 groundY、承重指令高度 loadHeight；
      * vx 是本步将写入根约束的绝对下限 lastFloorY，vy 是底部间隙 groundGap，vz 是姿态请求偏移 offsetY。
      * extra1 依次为 supported/grounded/loadHeightValid，extra2 为运动模式，extra3 为物理步长，extra4 依次为 warped/steppedUp。
+     * support_diag 记录探针路径、扫掠区间、原始/有效命中数、筛选计数、接地保留判据和最近有效命中。
      */
     private static void appendSupport(QueuedCsvWriter out, long wall, long nanos, long tick, long seq,
-                                      String side, UUID assembly, MechaCharacter controller, String dtText, boolean warped) {
+                                      String side, UUID assembly, MechaCharacter controller, String dtText, boolean warped, MechaControl control) {
         append(out, wall, nanos, tick, seq, side, "physics", assembly, "support", "state",
                 new Vector3f(controller.getBottomY(), controller.getGroundY(), controller.getLoadHeight()),
                 null,
@@ -305,7 +306,12 @@ public final class MechaTelemetry {
                 null,
                 controller.isSupported() + "/" + controller.isOnGround() + "/" + controller.isLoadHeightValid(),
                 controller.isLastDriving() ? "DRIVE" : "WALK",
-                dtText, warped + "/" + controller.isSteppedUpThisStep());
+                dtText, warped + "/" + controller.isSteppedUpThisStep(),
+                controller.getGroundProbeTrace().toCsv() + "|hip_force=" + controller.getLastHipForce()
+                        + "|landing_speed=" + controller.getLandingSpeed()
+                        + "|drive_phase=" + controller.driveMotion().phase()
+                        + "|phase_seconds=" + controller.driveMotion().elapsed()
+                        + (controller.isLastDriving() ? control.getLocomotion().driveDiagnostics() : ""));
     }
 
     private static void appendSyncedController(Session session, ArmsCore core, long wall, long nanos,
@@ -409,6 +415,16 @@ public final class MechaTelemetry {
                                @Nullable Vector3f location, @Nullable Quaternion rotation,
                                @Nullable Vector3f linear, @Nullable Vector3f angular,
                                String extra1, String extra2, String extra3, String extra4) {
+        append(out, wall, nanos, tick, seq, side, lane, assembly, role, name,
+                location, rotation, linear, angular, extra1, extra2, extra3, extra4, "");
+    }
+
+    private static void append(QueuedCsvWriter out, long wall, long nanos, long tick, long seq,
+                               String side, String lane, UUID assembly, String role, String name,
+                               @Nullable Vector3f location, @Nullable Quaternion rotation,
+                               @Nullable Vector3f linear, @Nullable Vector3f angular,
+                               String extra1, String extra2, String extra3, String extra4,
+                               String supportDiagnostic) {
         double x = location == null ? Double.NaN : location.x;
         double y = location == null ? Double.NaN : location.y;
         double z = location == null ? Double.NaN : location.z;
@@ -426,7 +442,7 @@ public final class MechaTelemetry {
         out.offer(String.format(Locale.ROOT, ROW_FORMAT,
                 wall, nanos, tick, seq, side, lane, assembly, role, name,
                 x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz,
-                extra1, extra2, extra3, extra4));
+                extra1, extra2, extra3, extra4, supportDiagnostic));
     }
 
     private static String format(double value) {

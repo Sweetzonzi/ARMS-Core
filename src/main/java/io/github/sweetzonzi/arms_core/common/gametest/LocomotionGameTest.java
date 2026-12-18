@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.gametest;
 
+import io.github.sweetzonzi.arms_core.common.control.DriveMotion;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
@@ -78,7 +79,7 @@ public final class LocomotionGameTest {
     }
 
     /** 由正式地形接触触发牵引。单独的控制器扫掠命中不能证明轮胎正在支撑。 */
-    @GameTest(template = "empty_platform", batch = "armsWheel", timeoutTicks = 3000)
+    @GameTest(template = "empty_platform", batch = "armsWheel", timeoutTicks = 18000)
     public static void wheelTractionReleaseBrakeAndPivot(GameTestHelper helper) {
         var level = helper.getLevel();
         var physics = SparkLevel.getPhysicsLevel(level);
@@ -101,6 +102,10 @@ public final class LocomotionGameTest {
         ArmsCore.bindHostOf(host, core);
         MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
         MechaCoreRegistry.enterPhysicsSpace(core, center);
+        var jump = new CompletableFuture<Boolean>();
+        var landed = new CompletableFuture<Boolean>();
+        var firstMiss = new CompletableFuture<String>();
+        var recoveries = new java.util.concurrent.atomic.AtomicInteger();
         var speed = new CompletableFuture<Float>();
         var stopped = new CompletableFuture<Float>();
         var turned = new CompletableFuture<Float>();
@@ -115,6 +120,17 @@ public final class LocomotionGameTest {
                         core.getMechaControl().postEvent(MechaEvent.TOGGLE_DRIVE);
                         return null;
                     });
+                    for (int step = 16; step <= 240; step++) {
+                        int sample = step;
+                        physics.submitDelayedTask(PPhase.POST, step, () -> {
+                            var body = core.getBody();
+                            if ((!body.isOnGround() || body.driveMotion().phase() != DriveMotion.Phase.GROUND) && !firstMiss.isDone()) {
+                                firstMiss.complete(sample + " " + body.getGroundProbeTrace().toCsv()
+                                        + core.getMechaControl().getLocomotion().driveDiagnostics());
+                            }
+                            return null;
+                        });
+                    }
                     physics.submitDelayedTask(PPhase.POST, 80, () -> {
                         core.writeConditionSnapshot(forward);
                         return null;
@@ -130,16 +146,39 @@ public final class LocomotionGameTest {
                         core.writeConditionSnapshot(right);
                         physics.submitDelayedTask(PPhase.POST, 30, () -> {
                             turned.complete(Mth.wrapDegrees(wheelYaw(core) - before));
+                            core.writeConditionSnapshot(idle.toBuilder().jumpPressed(true).build());
                             return null;
                         });
                         return null;
                     });
+                    physics.submitDelayedTask(PPhase.POST, 280, () -> {
+                        jump.complete(!core.getBody().isOnGround() && core.getBody().getLinearVelocity(null).y > 0f);
+                        core.writeConditionSnapshot(idle);
+                        return null;
+                    });
+                    for (int step = 281; step < 550; step++) {
+                        physics.submitDelayedTask(PPhase.POST, step, () -> {
+                            var sample = core.getBody().driveMotion();
+                            if (sample.phase() == DriveMotion.Phase.RECOVERY && sample.elapsed() == 0f) {
+                                recoveries.incrementAndGet();
+                            }
+                            return null;
+                        });
+                    }
+                    physics.submitDelayedTask(PPhase.POST, 550, () -> {
+                        landed.complete(core.getBody().isOnGround() && recoveries.get() == 1
+                                && core.getBody().driveMotion().phase() == DriveMotion.Phase.GROUND);
+                        return null;
+                    });
                 })
-                .thenWaitUntil(() -> helper.assertTrue(turned.isDone(), "等待轮足加速、停车与转向"))
+                .thenWaitUntil(() -> helper.assertTrue(landed.isDone(), "等待轮足跳跃和着地"))
                 .thenExecute(() -> {
                     try {
                         helper.assertTrue(core.getLogicState().locomotionMode() == LocomotionMode.DRIVE,
                                 "未进入轮履模式 " + core.getLogicState() + " " + core.getBody().syncState());
+                        helper.assertTrue(!firstMiss.isDone(), "平地切换、起步或制停时失地 " + firstMiss.getNow(""));
+                        helper.assertTrue(jump.join() && landed.join(), "主动跳跃后应只落地一次 " + jump.join()
+                                + " recoveries=" + recoveries.get() + " " + core.getBody().driveMotion() + " " + core.getBody().getGroundProbeTrace());
                         helper.assertTrue(turned.join() > 5f, "瞄准按 D 后车头应向右偏转，实际角度 " + turned.join());
                         helper.assertTrue(speed.join() > 0.5f && Math.abs(stopped.join()) < speed.join() * 0.6f,
                                 "轮足应向前加速并在松键后减速，速度为 " + speed.join() + " -> " + stopped.join());

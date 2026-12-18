@@ -1,6 +1,9 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
+import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import com.jme3.bullet.PhysicsSpace;
+import com.jme3.bullet.collision.shapes.MultiSphere;
+import com.jme3.math.Quaternion;
 import com.jme3.bullet.RotationOrder;
 import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.joints.New6Dof;
@@ -33,6 +36,32 @@ class DriveHandoffMeasurementTest {
         body.setCollideWithGroups(0);
         space.addCollisionObject(body);
         return body;
+    }
+
+    @Test
+    void driveSupportUsesWorldPositionRotationAndPhysicalDropLimit() {
+        var floor = new PhysicsRigidBody(new BoxCollisionShape(.5f), 0f);
+        floor.setCollisionGroup(CollisionGroups.TERRAIN);
+        floor.setPhysicsLocation(new Vector3f(2f, -.5f, 0f));
+        space.addCollisionObject(floor);
+        var owner = new MechaCharacter(MechaControlAttr.DEFAULT, space);
+        var motion = new AssemblyMotion();
+        var probe = new GroundProbe(MechaControlAttr.DEFAULT);
+        var sphere = new MultiSphere(.1f);
+        var hits = probe.queryShape(space, owner, motion, sphere, new Vector3f(2f, .12f, 0f),
+                Quaternion.IDENTITY, .02f, .06f, .05f, .1f, null);
+        assertEquals(1, hits.size());
+        assertEquals(.02f, hits.getFirst().gap(), .003f);
+        var box = new BoxCollisionShape(new Vector3f(.3f, .05f, .1f));
+        var rotation = new Quaternion(0f, 0f, .70710677f, .70710677f);
+        hits = probe.queryShape(space, owner, motion, box, new Vector3f(2f, .32f, 0f),
+                rotation, .02f, .06f, .05f, .1f, null);
+        assertEquals(1, hits.size());
+        assertEquals(0f, hits.getFirst().surfaceY(), .003f);
+        assertTrue(probe.queryShape(space, owner, motion, box, new Vector3f(2f, .48f, 0f),
+                rotation, .18f, .06f, .05f, .1f, null).isEmpty(), "扫程补足不能放宽接地窗口");
+        assertTrue(probe.queryShape(space, owner, motion, sphere, new Vector3f(3f, .12f, 0f),
+                Quaternion.IDENTITY, .02f, .06f, .05f, .1f, null).isEmpty(), "驶出台面必须失去支撑");
     }
 
     @Test

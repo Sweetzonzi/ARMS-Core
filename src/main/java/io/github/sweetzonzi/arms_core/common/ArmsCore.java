@@ -90,7 +90,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       注册表在物理线程驱动；</li>
  *   <li><b>客户端</b>（{@link #newClientInstance(Level, UUID, ArmsBodyData)}）：构造一个没有控制器刚体、没有逻辑树的
  *       {@link MechaControl}，并作为 {@link SynchedEntityData} 的客户端副本载体与可视锚点的宿主。
- *       逻辑六项不在这里推导，由下行通道写入。</li>
+ *       逻辑各项不在这里推导，由下行通道写入。</li>
  * </ul>
  * <p>
  * <b>构造前置（仅服务端路径）</b>：构造器会直接从所在 Level 取物理空间
@@ -160,6 +160,12 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public static final EntityDataAccessor<Rotations> DATA_HEAD =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.ROTATIONS);
 
+    /** 行驶动作阶段和该阶段一次性动画的播放位置（秒）。 */
+    public static final EntityDataAccessor<String> DATA_DRIVE_PHASE =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.STRING);
+    public static final EntityDataAccessor<Float> DATA_DRIVE_PHASE_TIME =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.FLOAT);
+
     /**
      * 全部 accessor 的标签与默认值，供构造器一次性定义。
      * <p>
@@ -178,6 +184,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         DEFAULT_VALUES.put(DATA_ENERGY, 0f);
         DEFAULT_VALUES.put(DATA_LOCOMOTION_MODE, LocomotionMode.WALK.molangName());
         DEFAULT_VALUES.put(DATA_LOCOMOTION_MODES, LocomotionMode.WALK.bit());
+        DEFAULT_VALUES.put(DATA_DRIVE_PHASE, "GROUND");
+        DEFAULT_VALUES.put(DATA_DRIVE_PHASE_TIME, 0f);
     }
 
     // ═══════════════════════════════════════════════
@@ -388,7 +396,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         } else {
             // 客户端也建编排器，但不给身体：表现层编排（常驻并行动画层、姿态状态机）住在它里面，
             // 客户端必须有一个实例才能推进动画。客户端的那一份不推进逻辑树、不碰刚体，
-            // 六项由下行通道写入（见 common/control/MechaControl.java 的类注释）。
+            // 各项由下行通道写入（见 common/control/MechaControl.java 的类注释）。
             this.mechaControl = new MechaControl(controlAttr, null);
         }
         mechaControl.getPresentation().setAutoHeadRotation(definition == null || definition.autoHeadRotation());
@@ -719,12 +727,12 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         MechaTelemetry.onPhysicsStep(this, dt, warped);
 
         // ③ 发布逻辑状态到主线程（位姿由主线程直接读控制器刚体）。
-        // 仅权威侧：客户端不从容器反推状态——它的六项是下行通道送来的，发布它们没有消费者，
+        // 仅权威侧：客户端不从容器反推状态——它的各项是下行通道送来的，发布它们没有消费者，
         // 而同一条容器又会被下一步的下行写入覆盖，等于给同一个量造出两个来源。
         if (!authoritative) return;
-        // 六项与上一步全同时沿用旧对象、不新建：读取端（common/ArmsCoreServerEvents.java#syncToClients）
+        // 各项与上一步全同时沿用旧对象、不新建：读取端（common/ArmsCoreServerEvents.java#syncToClients）
         // 每 tick 取一次组件值、不比较引用，因此沿用旧对象对它不可见；而逻辑层每个物理子步推进一次、
-        // 主线程每 tick 才取一次读，多数子步的六项与上一步相同。
+        // 主线程每 tick 才取一次读，多数子步的各项与上一步相同。
         MechaControl.LogicStateSnapshot previous = this.logicState;
         this.logicState = previous == null
                 ? control.snapshotLogicState()
@@ -777,6 +785,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         var controller = getBody();
         // 两端都以脚底加固定半高为中心，姿态请求和髋部跟随误差不能参与整体平移。
         var delta = target.subtract(controller.getPhysicsLocation(null));
+        mechaControl.getLocomotion().clearDriveContacts();
         controller.warp(target);
         if (bodyPhysics != null) bodyPhysics.warp(delta);
     }
@@ -1169,7 +1178,12 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * @param event 窄相接触点事件；{@code o1} 是挂着本监听器的刚体，{@code o2} 是对方
      */
     private void neutralizeDisabledContact(PhysicsBodyEvent.Collide.Processed event) {
-        if (allowContact(event)) return;
+        if (allowContact(event)) {
+            if (authoritative && mechaControl.getCurrentLocomotionMode() == LocomotionMode.DRIVE) {
+                mechaControl.getLocomotion().collectDriveContact(event);
+            }
+            return;
+        }
         var point = event.getO1Point();
         point.setDistance(CollisionPostSettlement.DISABLED_DISTANCE);
         point.setAppliedImpulse(0f);

@@ -213,7 +213,7 @@ class ARMSNetworkCodecTest {
 
     @Test
     void fieldTableHasContiguousAppendOnlyIds() {
-        // 字段表只允许在末尾追加：id 必须是 [0, 10) 且互不相同。
+        // 字段表只允许在末尾追加：id 必须是 [0, 12) 且互不相同。
         // 中间插入或删除会让其后的 id 全部平移，双端线上格式静默错配
         int[] ids = {
                 ArmsCore.DATA_POS.id(),
@@ -226,6 +226,8 @@ class ARMSNetworkCodecTest {
                 ArmsCore.DATA_LOCOMOTION_MODE.id(),
                 ArmsCore.DATA_LOCOMOTION_MODES.id(),
                 ArmsCore.DATA_HEAD.id(),
+                ArmsCore.DATA_DRIVE_PHASE.id(),
+                ArmsCore.DATA_DRIVE_PHASE_TIME.id(),
         };
         for (int expected = 0; expected < ids.length; expected++) {
             assertEquals(expected, ids[expected],

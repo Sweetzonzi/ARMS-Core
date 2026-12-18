@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common;
 
+import io.github.sweetzonzi.arms_core.common.control.DriveMotion;
 import cn.solarmoon.spark_core.event.PhysicsLevelTickEvent;
 import cn.solarmoon.spark_core.event.PhysicsSnapshotReadyEvent;
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
@@ -48,7 +49,7 @@ import java.util.Locale;
  *   <li>{@code PhysicsSnapshotReadyEvent}（服务端主线程）：记录根位姿之外的控制量。</li>
  *   <li>{@code LevelTickEvent.Post}（主线程，两端）：服务端读逻辑状态和根部件位置 →
  *       写 {@code syncedData} → {@code packDirty()} → 非空则广播；客户端从 {@code syncedData}
- *       读出六项 → 翻成枚举 → 发布到下行通道（{@link #projectLogicState(ArmsCore)}）。</li>
+ *       读出七项 → 翻成枚举 → 发布到下行通道（{@link #projectLogicState(ArmsCore)}）。</li>
  * </ul>
  * <p>
  * 两端都注册的根据是本类不标注 {@code Dist}，而两个事件在客户端同样触发：物理级别由
@@ -126,7 +127,7 @@ public final class ArmsCoreServerEvents {
      * <p>
      * 权威侧：采样位姿与逻辑状态，按脏数据发包。
      * <p>
-     * 客户端：把同步数据里的六项投影进本地变量容器（{@link #projectLogicState(ArmsCore)}）。
+     * 客户端：把同步数据里的七项投影进本地变量容器（{@link #projectLogicState(ArmsCore)}）。
      * 这一遍是客户端唯一的逻辑状态来源，也是表现层能按姿态选片的前提。
      * <p>
      * 呈现位姿的推进<b>不在</b>本相位：它必须早于实体 tick，见
@@ -156,13 +157,13 @@ public final class ArmsCoreServerEvents {
     }
 
     /**
-     * 客户端主线程投影：把同步数据里的六项读出来、翻成枚举，发布到下行通道。
+     * 客户端主线程投影：把同步数据里的七项读出来、翻成枚举，发布到下行通道。
      * <p>
      * 四个字符串字段的换算走各枚举的 fromMolangName；任一字段暂时读不出枚举（同步数据还没到过、
      * 或服务端写入了本端不认识的取值）就整份跳过，保留上一次发布的快照，不把 {@code null}
      * 写进容器。能量是浮点，直接透传。
      * <p>
-     * 发布本身按值比较，六项都没变时不替换引用（见
+     * 发布本身按值比较，七项都没变时不替换引用（见
      * {@code common/control/MechaControl.java#applySyncedLogicState(LogicStateSnapshot)}），
      * 因此这里的每 tick 调用不会持续产生新对象。
      */
@@ -177,8 +178,15 @@ public final class ArmsCoreServerEvents {
         LocomotionMode mode = LocomotionMode.fromMolangName(data.get(ArmsCore.DATA_LOCOMOTION_MODE));
         if (posture == null || gait == null || vertical == null || mode == null) return;
 
+        DriveMotion.Phase phase;
+        try {
+            phase = DriveMotion.Phase.valueOf(data.get(ArmsCore.DATA_DRIVE_PHASE));
+        } catch (IllegalArgumentException unknownPhase) {
+            return;
+        }
         control.applySyncedLogicState(new MechaControl.LogicStateSnapshot(
-                posture, gait, vertical, data.get(ArmsCore.DATA_ENERGY), mode, data.get(ArmsCore.DATA_LOCOMOTION_MODES)));
+                posture, gait, vertical, data.get(ArmsCore.DATA_ENERGY), mode, data.get(ArmsCore.DATA_LOCOMOTION_MODES),
+                new DriveMotion.Sample(phase, data.get(ArmsCore.DATA_DRIVE_PHASE_TIME))));
     }
 
     /** 以根部件的主线程位置为准，同一次换算同时用于宿主和网络同步。 */
@@ -202,7 +210,7 @@ public final class ArmsCoreServerEvents {
         core.getSyncedData().set(ArmsCore.DATA_HEAD, control.getHeadRotation());
         applyPoseToHost(core, yawDegrees, position, velocity);
 
-        // 逻辑层六项：主线程不得读 StateVariableContainer，只读物理线程发布的不可变快照
+        // 逻辑层七项：主线程不得读 StateVariableContainer，只读物理线程发布的不可变快照
         MechaControl.LogicStateSnapshot state = core.getLogicState();
         if (state != null) {
             core.getSyncedData().set(ArmsCore.DATA_POSTURE, state.posture().molangName());
@@ -211,6 +219,8 @@ public final class ArmsCoreServerEvents {
             core.getSyncedData().set(ArmsCore.DATA_ENERGY, state.energy());
             core.getSyncedData().set(ArmsCore.DATA_LOCOMOTION_MODE, state.locomotionMode().molangName());
             core.getSyncedData().set(ArmsCore.DATA_LOCOMOTION_MODES, state.availableModes());
+            core.getSyncedData().set(ArmsCore.DATA_DRIVE_PHASE, state.driveMotion().phase().name());
+            core.getSyncedData().set(ArmsCore.DATA_DRIVE_PHASE_TIME, state.driveMotion().elapsed());
         }
 
         // 宿主实体的冲刺旗标与逻辑层同源：原版对它的三处消费（视野缩放、攻击击退、疾跑速度修饰符）
