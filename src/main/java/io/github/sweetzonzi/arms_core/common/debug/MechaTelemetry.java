@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * 也不参与任何插值；它只出现在 {@code server-physics} 里。客户端那条呈现时间轴在录制的
  * {@code pres_ctrl} 行（控制器呈现缓冲的右端，见 {@link #appendPresentation}），与它无关。</p>
  *
- * <p><b>开关。</b>服务端用 {@code /arms record start|stop}，客户端用 {@code /armsc record start|stop}
+ * <p><b>开关。</b>服务端用 {@code /arms debug record start|stop}，客户端用 {@code /armsc debug record start|stop}
  * （客户端命令见 {@code client/ClientTelemetryCommand.java}）。两端各写各的文件；单人游戏下两端在同一个
  * JVM 里，但各走各的静态会话与写线程。</p>
  *

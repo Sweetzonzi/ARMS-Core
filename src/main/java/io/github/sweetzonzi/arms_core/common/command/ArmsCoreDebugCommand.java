@@ -15,6 +15,7 @@ import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrameModule;
 import net.minecraft.commands.CommandSourceStack;
@@ -47,8 +48,9 @@ import java.util.UUID;
  *   <li>{@code /arms stop} —— 恢复空快照</li>
  *   <li>{@code /arms event <name>} —— 投递一个离散事件</li>
  *   <li>{@code /arms control <uuid>} —— 把控制权交给命令执行者</li>
- *   <li>{@code /arms record [start|stop]} —— 开/停服务端位姿录制（CSV，见
+ *   <li>{@code /arms debug record [start|stop]} —— 开/停服务端位姿录制（CSV，见
  *       {@link io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry}）</li>
+ *   <li>{@code /arms debug state start|stop} —— 记录逻辑与表现状态机转移（CSV）</li>
  * </ul>
  *
  * @author Sweetzonzi
@@ -104,10 +106,14 @@ public final class ArmsCoreDebugCommand {
                 .then(Commands.literal("control")
                         .then(Commands.argument("uuid", StringArgumentType.string())
                                 .executes(ArmsCoreDebugCommand::control)))
-                .then(Commands.literal("record")
-                        .executes(ctx -> record(ctx, null))
-                        .then(Commands.literal("start").executes(ctx -> record(ctx, true)))
-                        .then(Commands.literal("stop").executes(ctx -> record(ctx, false)))));
+                .then(Commands.literal("debug")
+                        .then(Commands.literal("record")
+                                .executes(ctx -> record(ctx, null))
+                                .then(Commands.literal("start").executes(ctx -> record(ctx, true)))
+                                .then(Commands.literal("stop").executes(ctx -> record(ctx, false))))
+                        .then(Commands.literal("state")
+                                .then(Commands.literal("start").executes(ctx -> stateTrace(ctx, true)))
+                                .then(Commands.literal("stop").executes(ctx -> stateTrace(ctx, false))))));
     }
 
     // ==========================================
@@ -275,10 +281,10 @@ public final class ArmsCoreDebugCommand {
     }
 
     /**
-     * 开/停服务端位姿录制：{@code /arms record [start|stop]}。
+     * 开/停服务端位姿录制：{@code /arms debug record [start|stop]}。
      * <p>
      * 服务端这次只开 {@code server-physics} 与 {@code server-main} 两个文件（{@code logs/arms_core/}）。
-     * 客户端那一份要客户端自己执行 {@code /armsc record start}——两条命令各自写自己的文件，
+     * 客户端那一份要客户端自己执行 {@code /armsc debug record start}——两条命令各自写自己的文件，
      * 不经过网络，也不需要提升协议版本。
      *
      * @param start {@code null} 表示切换
@@ -291,7 +297,7 @@ public final class ArmsCoreDebugCommand {
                 String description = MechaTelemetry.startServer();
                 source.sendSuccess(() -> Component.literal("服务端录制已开始：" + description), false);
                 source.sendSuccess(() -> Component.literal(
-                        "客户端那份请在客户端执行 /armsc record start"), false);
+                        "客户端那份请在客户端执行 /armsc debug record start"), false);
                 return 1;
             } catch (IllegalStateException error) {
                 source.sendFailure(Component.literal(error.getMessage()));
@@ -304,6 +310,27 @@ public final class ArmsCoreDebugCommand {
             return 0;
         }
         source.sendSuccess(() -> Component.literal("服务端录制已停止：" + description), false);
+        return 1;
+    }
+
+    private static int stateTrace(CommandContext<CommandSourceStack> ctx, boolean start) {
+        CommandSourceStack source = ctx.getSource();
+        if (start) {
+            try {
+                String file = MechaStateTrace.startServer();
+                source.sendSuccess(() -> Component.literal("状态转移记录已开始：" + file), false);
+                return 1;
+            } catch (IllegalStateException error) {
+                source.sendFailure(Component.literal(error.getMessage()));
+                return 0;
+            }
+        }
+        String file = MechaStateTrace.stopServer();
+        if (file == null) {
+            source.sendFailure(Component.literal("状态转移记录当前未运行"));
+            return 0;
+        }
+        source.sendSuccess(() -> Component.literal("状态转移记录已停止：" + file), false);
         return 1;
     }
 

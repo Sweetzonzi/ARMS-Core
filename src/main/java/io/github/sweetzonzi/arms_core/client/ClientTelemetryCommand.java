@@ -13,9 +13,9 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
 
 /**
- * 客户端录制开关：{@code /armsc record [start|stop]}。
+ * 客户端录制开关：{@code /armsc debug record [start|stop]}。
  *
- * <p>为什么单独一条命令而不是让服务端的 {@code /arms record} 分包通知：录制的两条通道里，客户端这一份
+ * <p>为什么单独一条命令而不是让服务端的 {@code /arms debug record} 分包通知：录制的两条通道里，客户端这一份
  * 只有本机进程拿得到（同步值、{@code SubPart.transform} / {@code oldTransform}），而服务端命令无法
  * 判断哪个客户端正在看这具机体。拆成两条命令后，两端各自在自己的终端里开关，不新增网络载荷，
  * 协议版本也不用动。</p>
@@ -35,10 +35,11 @@ public final class ClientTelemetryCommand {
     public static void register(RegisterClientCommandsEvent event) {
         CommandDispatcher<CommandSourceStack> dispatcher = event.getDispatcher();
         dispatcher.register(Commands.literal("armsc")
-                .then(Commands.literal("record")
-                        .executes(ctx -> record(ctx, null))
-                        .then(Commands.literal("start").executes(ctx -> record(ctx, true)))
-                        .then(Commands.literal("stop").executes(ctx -> record(ctx, false)))));
+                .then(Commands.literal("debug")
+                        .then(Commands.literal("record")
+                                .executes(ctx -> record(ctx, null))
+                                .then(Commands.literal("start").executes(ctx -> record(ctx, true)))
+                                .then(Commands.literal("stop").executes(ctx -> record(ctx, false))))));
     }
 
     /**

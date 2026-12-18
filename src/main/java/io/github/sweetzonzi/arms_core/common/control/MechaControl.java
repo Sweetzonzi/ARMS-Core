@@ -24,7 +24,9 @@ import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntSupplier;
@@ -1051,6 +1053,14 @@ public class MechaControl {
                 variables.get(ENERGY),
                 variables.get(LOCOMOTION_MODE),
                 variables.get(LOCOMOTION_MODES), variables.get(AIR_CONFIRMED));
+    }
+
+    /** 当前逻辑树与表现图的状态名快照，仅供物理线程调试采样。 */
+    public Map<String, String> snapshotMachineStates() {
+        Map<String, String> states = new LinkedHashMap<>();
+        if (logicStateMachine != null) states.putAll(logicStateMachine.snapshotStates());
+        states.putAll(presentation.snapshotStates());
+        return states;
     }
 
     /**

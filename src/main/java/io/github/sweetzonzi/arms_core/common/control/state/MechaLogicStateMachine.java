@@ -5,12 +5,14 @@ import cn.solarmoon.spark_core.state_machine.graph.StateGraphController;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.PostureLogicGraphs;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.VerticalSubGraphs;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.*;
@@ -67,6 +69,10 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  */
 public class MechaLogicStateMachine extends StateGraphController {
 
+    private final MechaStateTrace.TransitionHook traceHook =
+            new MechaStateTrace.TransitionHook("logic.posture");
+    private final Map<String, StateGraphController> childMachines;
+
     /**
      * 构造逻辑层控制器，包含 posture 顶层状态机及全部子控。
      * <p>
@@ -78,15 +84,33 @@ public class MechaLogicStateMachine extends StateGraphController {
      * @param tags      共享标签容器
      */
     public MechaLogicStateMachine(StateVariableContainer variables, GameplayTagContainer tags) {
-        super(PostureLogicGraphs.GRAPH, Map.of(
-                "stand_gait",  new StateGraphController(GaitSubGraphs.STAND, Map.of(), variables, tags),
-                "stand_vert",  new StateGraphController(VerticalSubGraphs.STAND, Map.of(), variables, tags),
-                "air_gait",    new StateGraphController(GaitSubGraphs.AIR, Map.of(), variables, tags),
-                "air_vert",    new StateGraphController(VerticalSubGraphs.AIR, Map.of(), variables, tags),
-                "water_gait",  new StateGraphController(GaitSubGraphs.WATER, Map.of(), variables, tags),
-                "crouch_gait", new StateGraphController(GaitSubGraphs.CROUCH, Map.of(), variables, tags),
-                "prone_gait",  new StateGraphController(GaitSubGraphs.PRONE, Map.of(), variables, tags)
-        ), variables, tags);
+        this(variables, tags, Map.of(
+                "stand_gait",  new TracedChild("logic.stand_gait", GaitSubGraphs.STAND, variables, tags),
+                "stand_vert",  new TracedChild("logic.stand_vert", VerticalSubGraphs.STAND, variables, tags),
+                "air_gait",    new TracedChild("logic.air_gait", GaitSubGraphs.AIR, variables, tags),
+                "air_vert",    new TracedChild("logic.air_vert", VerticalSubGraphs.AIR, variables, tags),
+                "water_gait",  new TracedChild("logic.water_gait", GaitSubGraphs.WATER, variables, tags),
+                "crouch_gait", new TracedChild("logic.crouch_gait", GaitSubGraphs.CROUCH, variables, tags),
+                "prone_gait",  new TracedChild("logic.prone_gait", GaitSubGraphs.PRONE, variables, tags)
+        ));
+    }
+
+    private MechaLogicStateMachine(StateVariableContainer variables, GameplayTagContainer tags,
+                                   Map<String, StateGraphController> childMachines) {
+        super(PostureLogicGraphs.GRAPH, childMachines, variables, tags);
+        this.childMachines = childMachines;
+    }
+
+    /** 当前逻辑树各控制器的节点名，停用的子图显式返回 inactive。 */
+    public Map<String, String> snapshotStates() {
+        Map<String, String> states = new LinkedHashMap<>();
+        states.put("logic.posture", getCurrentNode().getName());
+        for (Map.Entry<String, StateGraphController> entry : childMachines.entrySet()) {
+            StateGraphController child = entry.getValue();
+            states.put("logic." + entry.getKey(), child.isStarted()
+                    ? child.getCurrentNode().getName() : "<inactive>");
+        }
+        return states;
     }
 
     /**
@@ -152,6 +176,7 @@ public class MechaLogicStateMachine extends StateGraphController {
     @Override
     public void onTriggered(ActionEvent event, StateNode source, StateNode target) {
         super.onTriggered(event, source, target);
+        traceHook.onTriggered(event, source, target);
         if (DEBUG_LOG && target != null && event.getType() != null) {
             ARMS.LOGGER.debug("[MechaLogic] {} --({})--> {}",
                     source != null ? source.getName() : "?",
@@ -165,6 +190,7 @@ public class MechaLogicStateMachine extends StateGraphController {
         super.onEntry(node);
         // StateGraphController.start() 不可重载；在根节点 entry 后覆盖 start/reset 路径。
         updateInputPermissions();
+        traceHook.onEntry(node);
         if (DEBUG_LOG) {
             ARMS.LOGGER.debug("[MechaLogic] >> 进入 {}", node.getName());
         }
@@ -172,9 +198,38 @@ public class MechaLogicStateMachine extends StateGraphController {
 
     @Override
     public void onExit(StateNode node) {
+        traceHook.onExit(node);
         if (DEBUG_LOG) {
             ARMS.LOGGER.debug("[MechaLogic] << 离开 {}", node.getName());
         }
         super.onExit(node);
+    }
+
+    private static final class TracedChild extends StateGraphController {
+        private final MechaStateTrace.TransitionHook traceHook;
+
+        private TracedChild(String name, cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph graph,
+                            StateVariableContainer variables, GameplayTagContainer tags) {
+            super(graph, Map.of(), variables, tags);
+            this.traceHook = new MechaStateTrace.TransitionHook(name);
+        }
+
+        @Override
+        public void onTriggered(ActionEvent event, StateNode source, StateNode target) {
+            super.onTriggered(event, source, target);
+            traceHook.onTriggered(event, source, target);
+        }
+
+        @Override
+        public void onEntry(StateNode node) {
+            super.onEntry(node);
+            traceHook.onEntry(node);
+        }
+
+        @Override
+        public void onExit(StateNode node) {
+            traceHook.onExit(node);
+            super.onExit(node);
+        }
     }
 }

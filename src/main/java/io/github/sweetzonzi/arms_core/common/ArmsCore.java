@@ -21,6 +21,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaBodyAnimation;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
 import io.github.sweetzonzi.arms_core.common.mech.subsystem.MechaControllerSubsystem;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyData;
@@ -730,31 +731,36 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         riddenAssembly = isRemoved ? null : resolveRiddenAssembly();
         MechaControl control = this.mechaControl;
         if (control == null || isRemoved || authoritative && !isInLevel()) return;
+        MechaStateTrace.beginPhysicsStep(this, ++physicsTickCount);
+        try {
+            boolean warped = authoritative && positionIntake.applyPendingWarp();
+            control.beginPhysicsStep(dt, warped);
+            if (bodyAnimation != null) {
+                bodyAnimation.ensureModel();
+                if (authoritative) bodyAnimation.updateServerInputs(control, dt);
+            }
+            subsystemController.prePhysicsTick();
+            control.finishPhysicsStep(dt);
+            partMap.values().forEach(AbstractPart::onPrePhysicsTick);
+            subsystemController.postAnimationPhysicsTick();
+            if (bodyPhysics != null) control.updateRootConstraint(bodyPhysics.rootConstraint(), dt, riddenAssembly);
+            MechaStateTrace.recordSnapshotChanges(this, control);
+            // 调试录制：未开启时只是一次 volatile 读，开销可忽略（见 common/debug/MechaTelemetry）
+            MechaTelemetry.onPhysicsStep(this, dt, warped);
 
-        boolean warped = authoritative && positionIntake.applyPendingWarp();
-        control.beginPhysicsStep(dt, warped);
-        if (bodyAnimation != null) {
-            bodyAnimation.ensureModel();
-            if (authoritative) bodyAnimation.updateServerInputs(control, dt);
+            // ③ 发布逻辑状态到主线程（位姿由主线程直接读控制器刚体）。
+            // 仅权威侧：客户端不从容器反推状态——它的各项是下行通道送来的，发布它们没有消费者，
+            // 而同一条容器又会被下一步的下行写入覆盖，等于给同一个量造出两个来源。
+            if (!authoritative) return;
+            // 各项与上一步全同时沿用旧对象、不新建：读取端（common/ArmsCoreServerEvents.java#syncToClients）
+            // 每 tick 取一次组件值、不比较引用，因此沿用旧对象对它不可见；而逻辑层每个物理子步推进一次、
+            // 主线程每 tick 才取一次读，多数子步的各项与上一步相同。
+            var previous = getLogicState();
+            var state = previous == null ? control.snapshotLogicState() : control.snapshotLogicStateIfChanged(previous);
+            outgoing.publish(state, control.motionEvents(), warped);
+        } finally {
+            MechaStateTrace.endPhysicsStep();
         }
-        subsystemController.prePhysicsTick();
-        control.finishPhysicsStep(dt);
-        partMap.values().forEach(AbstractPart::onPrePhysicsTick);
-        subsystemController.postAnimationPhysicsTick();
-        if (bodyPhysics != null) control.updateRootConstraint(bodyPhysics.rootConstraint(), dt, riddenAssembly);
-        // 调试录制：未开启时只是一次 volatile 读，开销可忽略（见 common/debug/MechaTelemetry）
-        MechaTelemetry.onPhysicsStep(this, dt, warped);
-
-        // ③ 发布逻辑状态到主线程（位姿由主线程直接读控制器刚体）。
-        // 仅权威侧：客户端不从容器反推状态——它的各项是下行通道送来的，发布它们没有消费者，
-        // 而同一条容器又会被下一步的下行写入覆盖，等于给同一个量造出两个来源。
-        if (!authoritative) return;
-        // 各项与上一步全同时沿用旧对象、不新建：读取端（common/ArmsCoreServerEvents.java#syncToClients）
-        // 每 tick 取一次组件值、不比较引用，因此沿用旧对象对它不可见；而逻辑层每个物理子步推进一次、
-        // 主线程每 tick 才取一次读，多数子步的各项与上一步相同。
-        var previous = getLogicState();
-        var state = previous == null ? control.snapshotLogicState() : control.snapshotLogicStateIfChanged(previous);
-        outgoing.publish(state, control.motionEvents(), warped);
     }
 
     /** 求解完成后由 Level 的物理 Post 相位调用。 */
@@ -1080,6 +1086,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      */
     @Nullable
     private volatile IPartAssembly riddenAssembly;
+
+    /** 本实例实际进入控制流程的物理步序号，由物理线程递增。 */
+    @Getter
+    private long physicsTickCount;
 
     /**
      * 宿主当前乘坐的载具装配体。解析链：宿主实体 → {@code getVehicle()} → {@link MMVehicleEntity}

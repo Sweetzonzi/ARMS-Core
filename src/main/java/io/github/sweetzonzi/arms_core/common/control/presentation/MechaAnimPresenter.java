@@ -18,9 +18,11 @@ import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.gas.GameplayTagContainer;
 import cn.solarmoon.spark_core.molang.SparkMolangContext;
 import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
+import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaModelPreset;
+import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import lombok.Getter;
 import net.minecraft.resources.ResourceLocation;
@@ -30,6 +32,7 @@ import org.jetbrains.annotations.Nullable;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -64,6 +67,8 @@ import java.util.Map;
  */
 public final class MechaAnimPresenter {
 
+    private static final List<String> POSTURE_MACHINE_NAMES = List.of("stand", "air", "water", "crouch");
+
     /** 四台姿态状态机与逻辑层共用的变量容器 */
     private final StateVariableContainer variables;
     private final MotionTransitions transitions = new MotionTransitions();
@@ -96,6 +101,7 @@ public final class MechaAnimPresenter {
     /** 常驻层与四台机器是否已就位 */
     @Getter
     private boolean started;
+
 
     /**
      * @param variables 逻辑层与表现层共用的变量容器；必须与逻辑状态机是同一个实例，
@@ -307,7 +313,10 @@ public final class MechaAnimPresenter {
      * 传 null 会让控制器自建一个空容器，条件就读不到逻辑层写下的值。
      */
     private void startPostureMachines(List<IAnimatable<?>> readyTargets, @Nullable OAnimationSet fallbackAnimations) {
-        for (StateMachineGraph graph : MechaPresentationGraphs.all()) {
+        List<StateMachineGraph> graphs = MechaPresentationGraphs.all();
+        for (int i = 0; i < graphs.size(); i++) {
+            StateMachineGraph graph = graphs.get(i);
+            String machineName = "presentation." + POSTURE_MACHINE_NAMES.get(i);
             MultiAnimStateMachine machine = new MultiAnimStateMachine(
                     graph,
                     readyTargets,
@@ -317,7 +326,28 @@ public final class MechaAnimPresenter {
                     MechaAnimGroups.LOCOMOTION,
                     Map.of(),
                     variables,
-                    tags);
+                    tags) {
+                private final MechaStateTrace.TransitionHook traceHook =
+                        new MechaStateTrace.TransitionHook(machineName);
+
+                @Override
+                public void onTriggered(ActionEvent event, StateNode source, StateNode target) {
+                    super.onTriggered(event, source, target);
+                    traceHook.onTriggered(event, source, target);
+                }
+
+                @Override
+                public void onEntry(StateNode node) {
+                    super.onEntry(node);
+                    traceHook.onEntry(node);
+                }
+
+                @Override
+                public void onExit(StateNode node) {
+                    traceHook.onExit(node);
+                    super.onExit(node);
+                }
+            };
             machine.reset();
             postureMachines.add(machine);
         }
@@ -394,6 +424,22 @@ public final class MechaAnimPresenter {
     /** 常驻层当前持有的实例数，用于确认槽位有没有起起来。 */
     public int persistentInstanceCount() {
         return persistentInstances.size();
+    }
+
+    /** 当前四台表现图节点名，资源尚未就绪时标记为 not_ready。 */
+    public Map<String, String> snapshotStates() {
+        Map<String, String> states = new LinkedHashMap<>();
+        for (int i = 0; i < POSTURE_MACHINE_NAMES.size(); i++) {
+            String machineName = "presentation." + POSTURE_MACHINE_NAMES.get(i);
+            if (i >= postureMachines.size()) {
+                states.put(machineName, "not_ready");
+                continue;
+            }
+            MultiAnimStateMachine machine = postureMachines.get(i);
+            states.put(machineName, machine.isStarted()
+                    ? machine.getCurrentNode().getName() : "<inactive>");
+        }
+        return states;
     }
 
     // ==========================================

@@ -12,6 +12,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
+import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
 import io.github.sweetzonzi.arms_core.network.payload.MechaCoreSyncPayload;
 import net.minecraft.core.Rotations;
@@ -150,6 +151,7 @@ public final class ArmsCoreServerEvents {
             MechaTelemetry.onServerMainTick(core);
         }
         MechaTelemetry.flushServer();
+        MechaStateTrace.flush();
     }
 
     /** 主线程在整批增量写入后解码完整状态。未知枚举保留上一份快照。 */
@@ -405,6 +407,7 @@ public final class ArmsCoreServerEvents {
     public static void onLevelUnload(LevelEvent.Unload event) {
         if (!(event.getLevel() instanceof Level level)) return;
         MechaTelemetry.stopAll();
+        MechaStateTrace.stopAll();
         MechaCoreRegistry.onLevelUnload(level);
     }
 }
