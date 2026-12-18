@@ -206,6 +206,7 @@ public final class MechaAnimPresenter {
 
     private boolean autoHeadRotation = true;
     private Rotations headRotation = new Rotations(0, 0, 0);
+    private Rotations lookRotation = new Rotations(0, 0, 0);
 
     /** @param enabled 素体是否在基础动画上叠加标准头部观察层，首次绑定前设置 */
     public void setAutoHeadRotation(boolean enabled) {
@@ -215,6 +216,11 @@ public final class MechaAnimPresenter {
     /** @param rotation 相对机体的头部目标角（度），每个物理步在动画采样前更新 */
     public void setHeadRotation(Rotations rotation) {
         headRotation = rotation;
+    }
+
+    /** @param rotation 相对机体的原始观察目标角（X 俯仰向上为正，Y 偏航向左为正且未限幅），每个物理步在动画采样前更新 */
+    public void setLookRotation(Rotations rotation) {
+        lookRotation = rotation;
     }
 
     private void start(List<IAnimatable<?>> readyTargets, OAnimationSet standard) {
@@ -235,12 +241,13 @@ public final class MechaAnimPresenter {
      * @param standard 标准人形动画集，无头部片段时保留内容自身的姿态
      */
     private void startHeadLayer(List<IAnimatable<?>> targets, OAnimationSet standard) {
-        OAnimation animation = standard.getAnimation("head_look");
-        if (animation == null) return;
         int group = AnimGroups.ACTION + 1;
         for (var target : targets) {
             if (!(target.getMolangContext() instanceof MechaMolangContext)
                     || target.getModelController().getModel().getOrigin().getBone("Head") == null) continue;
+            // 内容包可在自己的动画集中覆写 head_look；未提供时沿用标准人形头部层。
+            OAnimation animation = findAnimation(target, "head_look", standard);
+            if (animation == null) continue;
             // 使用混合器的独立加法层，LOD 跳帧时不会在已有结果上重复旋转。
             target.getAnimController().getLayers().computeIfAbsent(group, ignored -> new AnimLayer())
                     .setBlendMode(BlendMode.ADDITIVE);
@@ -411,6 +418,7 @@ public final class MechaAnimPresenter {
     private void syncPartContexts(List<IAnimatable<?>> current) {
         if (!(molangContext instanceof MechaMolangContext source)) return;
         source.setHeadRotation(headRotation.getX(), headRotation.getY());
+        source.setLookRotation(lookRotation.getX(), lookRotation.getY());
         for (IAnimatable<?> target : current) {
             if (target.getMolangContext() instanceof MechaMolangContext context) {
                 context.copyCoreValuesFrom(source);

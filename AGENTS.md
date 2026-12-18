@@ -122,6 +122,14 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 - `src/main/resources` 与 `build/generated/sources/modMetadata` 共同打包；数据生成输出目录 `src/generated/resources` 也被包含进资源集（`build.gradle` 的 `sourceSets.main.resources`）。
 - 新增资源后若 IDEA 没识别，运行 `gradlew --offline neoForgeIdeSync` 或 `gradlew --offline generateModMetadata`。
 
+### 动画通道的坐标与符号约定
+
+- **Blockbench 内部与模型内部使用右手系**：x 向右、y 向上、z 向后；正 Y 偏航向左转，正 X 俯仰抬头。`arms.look_yaw` / `arms.look_pitch` 这两个原始查询也按此约定，分别向左、向上为正。
+- **Bedrock 动画 JSON 是导出后的文件值，不是 Blockbench 内部值。** Blockbench 导出骨骼关键帧时：`rotation` 取反 X、Y（Z 不变），`position` 取反 X（Y、Z 不变），`scale` 不变；Molang 表达式在顶层取反，例如内部值 `arms.look_yaw` 在文件中写作 `-arms.look_yaw`，`0.3 * arms.look_yaw` 导出为 `-0.3 * arms.look_yaw`，`math.clamp(...)` 导出为 `-math.clamp(...)`。Blockbench 导入时对旋转 X、Y 和位置 X 做同样的取反，因此 Blockbench 自身导入再导出可往返。参见本地 Blockbench 的 `../blockbench/js/animations/keyframe.js`（`compileBedrockKeyframe` / `flipArray`）、`../blockbench/js/formats/bedrock/bedrock_animation.js`（`getKeyframeDataPoints`）与 `../blockbench/js/util/molang.ts`（`invertMolang`）。
+- **Spark-Core 读取动画时再取反回模型内部值。** `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/animation/anim/origin/OBoneAnimation.kt#getAnimRotAt` 对旋转施加 `(-x, -y, z)` 再转弧度；`../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/animation/anim/origin/OBoneAnimation.kt#getAnimPosAt` 对位置施加 `(-1/16, 1/16, 1/16)`（X 反号，格转米）。手写或在代码里生成动画 JSON 时，应直接写**导出后的 Bedrock 值**；若把右手系角度直接写进 `rotation` 的 X 或 Y，Spark 读入后会转成反方向。模型几何同理，Spark 加载 Bedrock 骨骼/定位器角也按 `(-x, -y, z)` 换算。
+- **关节驱动（Connector）另按 Bullet 约定补偿 Y 旋转。** `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointDriverSubsystem.java#onPostAnimationPhysicsTick` 用绕 Y 半圈的关节帧采样动画 locator，`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointTargetSampler.java#servoTarget` 对所有旋转轴写入 `-target.rotation` 的 Bullet 伺服目标；`yr` 在模型局部与 Bullet 中反号。它把 Spark 内部模型角换算到 Bullet，可见转向仍跟随 Spark 内部角，并不会抵消 Bedrock JSON 的取反。排查动画方向时应按完整链路核对：Blockbench 内部角 → JSON 取反 X/Y 与位置 X → Spark 内部还原 → Connector/Bullet 的 Y 取反。
+- **实例**：`arms.look_yaw` 向左为正，regular 的 `head_look` 在动画 JSON 的 Y 通道写 `-math.clamp(0.3 * arms.look_yaw, -25, 25)` 与 `-math.clamp(arms.look_yaw - math.clamp(0.3 * arms.look_yaw, -25, 25), -50, 50)`，Spark 读入后还原为内部正偏航（向左）。若把 `arms.look_yaw` 原样写进该通道，则左右转向相反。`q.head_y_rotation` 则是向右为正的通道值，直接写 `rotation` 的 Y 与 Spark 的取反配套。
+
 ## 代码架构要点
 
 | 文件 | 职责 |

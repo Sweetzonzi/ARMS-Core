@@ -218,7 +218,20 @@ public class MechaControl {
     /** 头部相对机体的目标姿态（度），X 为低头正俯仰，Y 为向右正偏航。 */
     @Getter
     private volatile Rotations headRotation = REST_HEAD;
+    /** 客户端本地观察方向与同步机体偏航，供无身体的一侧推导原始观察角。 */
+    private volatile Vec3 clientLookWorld = Vec3.ZERO;
+    private volatile float clientBodyYaw;
     private boolean turningForInteraction;
+
+    /**
+     * 发布客户端本地观察方向与同步机体偏航。只在没有身体的客户端实例上生效，
+     * 不参与任何上行或权威状态。
+     */
+    public void applyClientLook(Vec3 lookWorld, float bodyYawDegrees) {
+        if (hasBody()) return;
+        this.clientLookWorld = lookWorld == null ? Vec3.ZERO : lookWorld;
+        this.clientBodyYaw = bodyYawDegrees;
+    }
     private static final float FOLLOW_YAW = 55;
     private static final float RETURN_YAW = 85;
     private static final float GLANCE_START = 145;
@@ -436,6 +449,11 @@ public class MechaControl {
 
     /** 动画与行走力共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
     public void finishPhysicsStep(float dt) {
+        Rotations look = hasBody()
+                ? (conditionSnapshot.isDead() ? REST_HEAD
+                    : solveLook((float) Math.toDegrees(body.getCurrentYaw()), conditionSnapshot.lookWorld()))
+                : solveLook(clientBodyYaw, clientLookWorld);
+        presentation.setLookRotation(look);
         presentation.setHeadRotation(headRotation);
         presentation.progress(dt);
 
@@ -708,6 +726,29 @@ public class MechaControl {
         if (weight == 0) return REST_HEAD;
         float pitch = (float) Math.toDegrees(Math.atan2(-look.y, look.horizontalDistance()));
         return new Rotations(Mth.clamp(pitch, -45, 50) * weight, relative * weight, 0);
+    }
+
+    /**
+     * 把眼位观察方向换算为相对机体的原始观察目标角，不做 YSM 的 ±85° 偏航限幅。
+     * 偏航取世界观察偏航相对机体偏航的最短角并向左为正，俯仰向上为正；
+     * 二者均未套用只转头的回退衰减。偏航范围为 (-180, 180]，俯仰范围为 [-90, 90]；
+     * 零向量或近零向量返回零角，竖直观察的水平偏航取 0。
+     *
+     * @param bodyYawDegrees 机体基准世界偏航（度）
+     * @param look 从眼位指向观察目标的世界方向，零向量表示没有观察输入
+     * @return X 为俯仰（上正）、Y 为相对偏航（左正）、Z 为 0 的角度
+     */
+    static Rotations solveLook(float bodyYawDegrees, Vec3 look) {
+        if (look == null || !(look.lengthSqr() > 1e-8)) return REST_HEAD;
+        double horizontal = look.horizontalDistance();
+        float pitch = -(float) Math.toDegrees(Math.atan2(-look.y, horizontal));
+        float yaw = 0f;
+        if (horizontal > 1e-8) {
+            float lookYaw = (float) Math.toDegrees(Math.atan2(-look.x, look.z));
+            float relative = Mth.wrapDegrees(lookYaw - bodyYawDegrees);
+            yaw = -relative;
+        }
+        return new Rotations(pitch, yaw, 0f);
     }
 
     /** @param angle 偏航差绝对值（度）

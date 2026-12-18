@@ -9,6 +9,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import net.minecraft.util.Mth;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -60,6 +61,12 @@ public class MechaMolangContext extends MechMolangContext {
     /** 头部相对身体的偏航（度） */
     private volatile float headYRotation;
 
+    /** 观察目标相对机体的原始偏航（度，向左为正，未做 ±85° 限幅） */
+    private volatile float lookYaw;
+
+    /** 观察目标相对水平面的原始俯仰（度，向上为正） */
+    private volatile float lookPitch;
+
     /** 每 tick 位移的世界系 X 分量 (m/tick) */
     private volatile float positionDeltaX;
 
@@ -98,6 +105,8 @@ public class MechaMolangContext extends MechMolangContext {
         yawSpeed = source.yawSpeed;
         headXRotation = source.headXRotation;
         headYRotation = source.headYRotation;
+        lookYaw = source.lookYaw;
+        lookPitch = source.lookPitch;
         positionDeltaX = source.positionDeltaX;
         positionDeltaY = source.positionDeltaY;
         positionDeltaZ = source.positionDeltaZ;
@@ -140,6 +149,18 @@ public class MechaMolangContext extends MechMolangContext {
     public void setHeadRotation(float headXRotation, float headYRotation) {
         this.headXRotation = headXRotation;
         this.headYRotation = headYRotation;
+    }
+
+    /**
+     * 发布相对机体的原始观察目标角。由物理线程每步写入，供内容包自行决定如何限幅与分配转角；
+     * YSM 兼容查询在读取时另做限幅。
+     *
+     * @param lookPitch 观察目标俯仰（度，向上为正）
+     * @param lookYaw   观察目标相对机体偏航（度，向左为正，未做 ±85° 限幅）
+     */
+    public void setLookRotation(float lookPitch, float lookYaw) {
+        this.lookPitch = lookPitch;
+        this.lookYaw = lookYaw;
     }
 
     /**
@@ -207,6 +228,25 @@ public class MechaMolangContext extends MechMolangContext {
     // 头部
     // ==========================================
 
+    /**
+     * 观察目标相对机体的原始偏航（度）。偏航沿最短路径相对机体求解并向左为正，不做 ±85° 截断；
+     * 竖直观察时水平投影为零，返回 0。Spark 读取 Bedrock 动画的 Y 旋转通道时取反，
+     * 因此直接在 JSON 旋转通道中驱动向左转应写 {@code -arms.look_yaw}。
+     */
+    @QueryBinding(value = "look_yaw", namespace = "arms")
+    public double queryLookYaw() {
+        return lookYaw;
+    }
+
+    /**
+     * 观察目标相对水平面的原始俯仰（度），向上为正，不叠加只转头时的回退衰减。
+     * Spark 读取 Bedrock 动画的 X 旋转通道时取反，因此直接在 JSON 旋转通道中驱动抬头应写 {@code -arms.look_pitch}。
+     */
+    @QueryBinding(value = "look_pitch", namespace = "arms")
+    public double queryLookPitch() {
+        return lookPitch;
+    }
+
     /** 头部俯仰（度）。 */
     @QueryBinding("head_x_rotation")
     public double queryHeadXRotation() {
@@ -217,6 +257,21 @@ public class MechaMolangContext extends MechMolangContext {
     @QueryBinding("head_y_rotation")
     public double queryHeadYRotation() {
         return headYRotation;
+    }
+
+    /**
+     * YSM 兼容的头部目标偏航（度）。由原始观察偏航派生，向左为正，量程限制在 ±85°；
+     * 与基岩版 {@code query.head_x_rotation} / {@code query.head_y_rotation} 的原义分开。
+     */
+    @QueryBinding(value = "head_yaw", namespace = "ysm")
+    public double queryYsmHeadYaw() {
+        return Mth.clamp(lookYaw, -85f, 85f);
+    }
+
+    /** YSM 兼容的头部目标俯仰（度）。由原始观察俯仰派生，向上为正，量程限制在 ±90°。 */
+    @QueryBinding(value = "head_pitch", namespace = "ysm")
+    public double queryYsmHeadPitch() {
+        return Mth.clamp(lookPitch, -90f, 90f);
     }
 
     // ==========================================

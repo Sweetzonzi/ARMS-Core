@@ -332,6 +332,11 @@ public final class ARMSClient {
         // 移动使用镜头偏航，交互与头部共用眼位到相机观察点的方向。
         Vec3 look = active == null ? player.getLookAngle() : MechaPicker.lookWorld();
         if (look.lengthSqr() == 0) look = player.getLookAngle();
+        ArmsCore lookTarget = MechaCoreRegistry.get(player.level(), coreId);
+        if (lookTarget != null) {
+            float bodyYaw = lookTarget.getSyncedData().get(ArmsCore.DATA_YAW).getY();
+            lookTarget.getMechaControl().applyClientLook(look, bodyYaw);
+        }
         var aimFacing = new WorldDirection((float) look.x, (float) look.z);
         var facing = active == null ? front : isAiming(active)
                 ? (aimFacing.present() ? aimFacing : front) : WorldDirection.NONE;

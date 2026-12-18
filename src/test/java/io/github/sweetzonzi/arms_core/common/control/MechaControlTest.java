@@ -83,6 +83,38 @@ class MechaControlTest {
     }
 
     @Test
+    void lookAnglesStayUnclampedRelativeToBodyAndWrapAcrossBack() {
+        var look = MechaControl.solveLook(0f, new Vec3(-1, 0, 0));
+        assertEquals(-90, look.getY(), .001, "面南看西（向右）时原始偏航为 -90°，不截断到 YSM 的 -85°");
+        assertEquals(0, look.getX(), .001);
+
+        var left = MechaControl.solveLook(0f, new Vec3(1, 0, 0));
+        assertEquals(90, left.getY(), .001, "面南看东（向左）时原始偏航为 +90°");
+
+        var bodyWest = MechaControl.solveLook(90f, new Vec3(0, 0, 1));
+        assertEquals(90, bodyWest.getY(), .001, "机体基准世界偏航参与相对角计算");
+
+        var backRight = MechaControl.solveLook(0f, new Vec3(-1, 0, -1).normalize());
+        assertEquals(-135, backRight.getY(), .001, "侧后方原始偏航越过 YSM 限幅仍保留数值");
+
+        var backLeft = MechaControl.solveLook(0f, new Vec3(1, 0, -1).normalize());
+        assertEquals(135, backLeft.getY(), .001);
+
+        var wrapped = MechaControl.solveLook(170f, new Vec3(1, 0, 0));
+        assertEquals(-100, wrapped.getY(), .001, "跨正后方取最短相对角而不是累积偏航差");
+
+        var up = MechaControl.solveLook(0f, new Vec3(0, 1, 0));
+        assertEquals(90, up.getX(), .001, "俯仰向上为正");
+        assertEquals(0, up.getY(), .001, "竖直观察没有水平偏航");
+
+        var down = MechaControl.solveLook(0f, new Vec3(0, -1, 0));
+        assertEquals(-90, down.getX(), .001);
+        var rest = MechaControl.solveLook(0f, Vec3.ZERO);
+        assertEquals(0, rest.getX(), .001);
+        assertEquals(0, rest.getY(), .001);
+    }
+
+    @Test
     void interactionTurnsOnlyBeyondHeadRangeAndReleasesMovement() {
         var input = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1))
                 .lookWorld(new Vec3(-1, 0, 0)).build();

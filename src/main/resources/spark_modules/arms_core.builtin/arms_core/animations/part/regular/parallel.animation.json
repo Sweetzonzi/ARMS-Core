@@ -1,0 +1,16 @@
+{
+  "format_version": "1.8.0",
+  "animations": {
+    "head_look": {
+      "loop": true,
+      "bones": {
+        "UpperBody": {
+          "rotation": [0, "-math.clamp(0.3 * arms.look_yaw, -25, 25)", 0]
+        },
+        "Head": {
+          "rotation": [0, "-math.clamp(arms.look_yaw - math.clamp(0.3 * arms.look_yaw, -25, 25), -50, 50)", 0]
+        }
+      }
+    }
+  }
+}

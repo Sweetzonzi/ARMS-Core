@@ -2,16 +2,22 @@ package io.github.sweetzonzi.arms_core.common.control.presentation;
 
 import cn.solarmoon.spark_core.molang.MolangContextRegistry;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.IN_WATER_POSTURE;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.IS_CROUCHING;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -54,7 +60,9 @@ class MechaMolangContextTest {
     /** 本上下文提供的全部无参查询 */
     private static final List<String> ALL_QUERIES = List.of(
             "q.ground_speed", "q.vertical_speed", "q.body_y_rotation", "q.yaw_speed",
-            "q.head_x_rotation", "q.head_y_rotation", "q.life_time", "q.is_in_water", "q.is_sneaking");
+            "q.head_x_rotation", "q.head_y_rotation",
+            "arms.look_yaw", "arms.look_pitch", "ysm.head_yaw", "ysm.head_pitch",
+            "q.life_time", "q.is_in_water", "q.is_sneaking");
 
     private static double eval(MechaMolangContext context, String expression) {
         return MolangContextRegistry.compile(expression, context).evaluate(context);
@@ -134,6 +142,7 @@ class MechaMolangContextTest {
         MechaMolangContext context = new MechaMolangContext();
         context.setFacing(123.5f, 240f);
         context.setHeadRotation(-17.5f, 31.25f);
+        context.setLookRotation(12.5f, -30f);
         context.setPositionDelta(0.25f, -0.1f, -0.05f);
         context.setLifeTime(12.5f);
 
@@ -141,12 +150,78 @@ class MechaMolangContextTest {
         assertEquals(240.0, eval(context, "q.yaw_speed"), 1e-6);
         assertEquals(-17.5, eval(context, "q.head_x_rotation"), 1e-6);
         assertEquals(31.25, eval(context, "q.head_y_rotation"), 1e-6);
+        assertEquals(-30.0, eval(context, "arms.look_yaw"), 1e-6);
+        assertEquals(12.5, eval(context, "arms.look_pitch"), 1e-6);
+        assertEquals(12.5, eval(context, "ysm.head_pitch"), 1e-6);
+        assertEquals(-30.0, eval(context, "ysm.head_yaw"), 1e-6);
         // 发布的是 float 字段，比较容差取 float 精度而不是 double
         assertEquals(0.25, eval(context, "q.position_delta(0)"), 1e-7);
         assertEquals(-0.1, eval(context, "q.position_delta(1)"), 1e-7);
         assertEquals(-0.05, eval(context, "q.position_delta(2)"), 1e-7);
         assertEquals(0.0, eval(context, "q.position_delta(9)"), 1e-9, "越界轴读 0");
         assertEquals(12.5, eval(context, "q.life_time"), 1e-6);
+    }
+
+    @Test
+    void rawLookQueriesStayUnclampedWhileYsmCompatibilityClamps() {
+        MechaMolangContext context = new MechaMolangContext();
+        context.setLookRotation(72.5f, 140f);
+
+        assertEquals(140.0, eval(context, "arms.look_yaw"), 1e-6, "原始偏航不被截断到 ±85°");
+        assertEquals(72.5, eval(context, "arms.look_pitch"), 1e-6);
+        assertEquals(85.0, eval(context, "ysm.head_yaw"), 1e-6, "YSM 兼容偏航限制在 ±85°");
+        assertEquals(72.5, eval(context, "ysm.head_pitch"), 1e-6);
+
+        context.setLookRotation(-105f, -179f);
+        assertEquals(-179.0, eval(context, "arms.look_yaw"), 1e-6);
+        assertEquals(-105.0, eval(context, "arms.look_pitch"), 1e-6);
+        assertEquals(-85.0, eval(context, "ysm.head_yaw"), 1e-6);
+        assertEquals(-90.0, eval(context, "ysm.head_pitch"), 1e-6, "YSM 兼容俯仰限制在 ±90°");
+    }
+
+    @Test
+    void rawLookAnglesAreCopiedToPartContexts() {
+        MechaMolangContext source = new MechaMolangContext();
+        MechaMolangContext part = new MechaMolangContext();
+        source.setLookRotation(41f, 160f);
+
+        part.copyCoreValuesFrom(source);
+
+        assertEquals(160.0, eval(part, "arms.look_yaw"), 1e-6);
+        assertEquals(41.0, eval(part, "arms.look_pitch"), 1e-6);
+        assertEquals(85.0, eval(part, "ysm.head_yaw"), 1e-6);
+    }
+
+    /**
+     * regular 的 head_look 把右手系左正的 raw 写入 Bedrock 动画 Y 通道；Spark 读取该通道时会取反，
+     * 所以文件表达式必须先取负，向左观察时求值结果应为负、向右观察时为正。
+     */
+    @Test
+    void regularHeadLookWritesNegatedGazeToSparkYChannel() throws IOException {
+        String path = "spark_modules/arms_core.builtin/arms_core/animations/part/regular/parallel.animation.json";
+        JsonObject bones;
+        ClassLoader loader = MechaMolangContextTest.class.getClassLoader();
+        try (InputStream in = loader.getResourceAsStream(path)) {
+            assertNotNull(in, "测试类路径上找不到资源 " + path);
+            bones = JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8))
+                    .getAsJsonObject().getAsJsonObject("animations").getAsJsonObject("head_look")
+                    .getAsJsonObject("bones");
+        }
+        String upperBody = bones.getAsJsonObject("UpperBody").getAsJsonArray("rotation").get(1).getAsString();
+        String head = bones.getAsJsonObject("Head").getAsJsonArray("rotation").get(1).getAsString();
+        MechaMolangContext context = new MechaMolangContext();
+
+        context.setLookRotation(0f, 30f);
+        assertEquals(-9.0, eval(context, upperBody), 1e-6, "向左观察时躯干通道值为负");
+        assertEquals(-21.0, eval(context, head), 1e-6, "向左观察时头部通道值为负");
+
+        context.setLookRotation(0f, -30f);
+        assertEquals(9.0, eval(context, upperBody), 1e-6, "向右观察时躯干通道值为正");
+        assertEquals(21.0, eval(context, head), 1e-6, "向右观察时头部通道值为正");
+
+        context.setLookRotation(0f, 180f);
+        assertEquals(-25.0, eval(context, upperBody), 1e-6);
+        assertEquals(-50.0, eval(context, head), 1e-6);
     }
 
     // ==========================================
