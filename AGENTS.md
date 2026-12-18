@@ -333,6 +333,7 @@ Select-String -Path <文件> -Pattern '不再|不再需要|不再依赖|仍然|�
 | `docs/表现层动画接入实现计划.md` | 表现层动画的**接入方案与落地形态**：`MechaControl` 双端化与三条不变量、客户端下行状态通道（枚举 ↔ MoLang 名）、presenter 的三个就绪判据与资源重载后的重建、四台姿态机的边表与逐条设计意图（兜底边、DRIFT 期无出边、受击不设节点）、常驻并行层的层号取值、实施阶段 1~5 的验收与落地坐标，以及一节「落地差异」逐条记下实现与方案的出入。 |
 | `docs/MoLang查询面接入实现计划.md` | MoLang 查询面的**接入方案与落地形态**：引擎现有 `q.*` 绑定与「查不到取 0」的降级行为、内容包实际用到的命名空间清单与全包实测（2323 条表达式里的 NaN 与异常）、`MechaMolangContext` 的十个查询及其来源与单位口径（运动量取自同步 `DATA_VEL`、每 tick 位移、头部朝向由渲染路径发布、逻辑状态两项取自变量容器）、全包有限性用例 `MechaPackMolangTest`、以及两个非目标（`ysm.*` / `ctrl.*`）。上游的引擎侧修正见 `../Spark-Core/docs/molang_compiled_path_defects_plan.md`。 |
 | `docs/MechaControl设计文档.md` | 早期 `MechaControl` 接口设计。 |
+| `docs/机娘武器接入-单手射击与武器站设计.md` | 机娘射击接入计划：ARMS-Core 输入与操作者身份、Machine-Max 武器控制器和发射器接口、regular 机娘单手瞄准及 YSM/TAC 动画验证、左肩火箭巢的独立站位验收。 |
 | `docs/下一步开发TODO.md` | 当前里程碑、逐项待办、跨线程快照决策。 |
 | `docs/ArmsCore双端权威与网络同步实现计划.md` | `ArmsCore` 的服务端权威归属、创建 / 移除协议、上下行同步通道、实施阶段与验收判据。 |
 | `docs/宿主接入与伤害管线设计.md` | 玩家宿主形态、绑定字段与 Mixin 接线、位置权威与 tick 相位、伤害管线的解析端与投递端、装配接入前的临时区域、已知风险与实施顺序。 |
