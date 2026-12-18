@@ -6,7 +6,6 @@ import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateTransition;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
-import io.github.sweetzonzi.arms_core.common.control.DriveMotion;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition;
@@ -31,7 +30,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  * 互斥靠各自回 {@code inactive} 完成——同一时刻只有一个姿态为真，因此只有一台机器离开 {@code inactive}。
  * <p>
  * 所有转移都是每步自动求值的（{@code StateTransition} 的 {@code event} 传 {@code null}），
- * 条件读共享变量，不用事件。
+ * 条件读共享变量。瞬时事件经 MotionTransitions 转为本地过渡标志。
  * <p>
  * 节点名取自它要播的动画语义，不取 gait 名：动画数量少于 gait 数量，两者不是一一对应。
  * <p>
@@ -94,11 +93,10 @@ public final class MechaPresentationGraphs {
     // ═══════════════════════════════════════════════
 
     /** 物理失地的确认窗口保留地面动作，滑翔与飞行有独立的空中动作。 */
-    private static boolean showGround(StateVariableContainer v) {
-        if (v.get(LOCOMOTION_MODE) != LocomotionMode.DRIVE) return v.get(IS_STANDING);
+    static boolean showGround(StateVariableContainer v) {
         return (v.get(IS_STANDING) || v.get(IS_AIRBORNE)
                 && !v.get(IS_GLIDING) && !v.get(IS_HOVERING) && !v.get(IS_FLYING))
-                && !v.get(DRIVE_MOTION).airborne();
+                && !v.get(AIR_CONFIRMED);
     }
 
     /** 地面动作按模式和步态选片，DRIVE 的滑行与着地动作有独立节点。 */
@@ -111,11 +109,12 @@ public final class MechaPresentationGraphs {
             String prefix = MechaAnimPreset.groundPrefix(mode);
             StateCondition active = new SimpleVariableCondition(v -> showGround(v) && v.get(LOCOMOTION_MODE) == mode);
             if (mode == LocomotionMode.DRIVE) {
-                entry.add(new StateTransition(null, "drive_jump_end",
-                        all(active, new SimpleVariableCondition(v -> v.get(DRIVE_MOTION).phase() == DriveMotion.Phase.RECOVERY))));
-                // 短时失地时逻辑步态可能已回到 IDLE，暂缓重选地面片段。
-                active = all(active, isTrue(IS_STANDING),
-                        new SimpleVariableCondition(v -> v.get(DRIVE_MOTION).phase() == DriveMotion.Phase.GROUND));
+                entry.add(new StateTransition(null, "drive_jump_end", all(active, isTrue(PLAY_LANDING))));
+                active = all(active, isFalse(PLAY_LANDING));
+            }
+            // 失地确认期间保持原地面动作，避免步态临时回到 IDLE 导致抽动。
+            active = all(active, isTrue(IS_STANDING));
+            if (mode == LocomotionMode.DRIVE) {
                 entry.add(new StateTransition(null, "drive_coast", all(active, isTrue(IS_DRIFTING))));
             }
             entry.add(new StateTransition(null, prefix + "sprint", all(active, sprinting)));
@@ -153,9 +152,9 @@ public final class MechaPresentationGraphs {
         StateCondition walk = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.WALK);
         StateCondition fallOrBoost = any(isTrue(IS_FALLING), isTrue(IS_JUMP_BOOSTING));
         states.put("drive_jump_start", all(airborne, drive, fallOrBoost,
-                new SimpleVariableCondition(v -> v.get(DRIVE_MOTION).phase() == DriveMotion.Phase.TAKEOFF)));
+                isTrue(PLAY_TAKEOFF)));
         states.put("drive_jump_loop", all(airborne, drive, fallOrBoost,
-                new SimpleVariableCondition(v -> v.get(DRIVE_MOTION).phase() == DriveMotion.Phase.AIR)));
+                isFalse(PLAY_TAKEOFF)));
         states.put("fall", all(airborne, walk, fallOrBoost));
         states.put("glide", all(airborne, isTrue(IS_GLIDING)));
         states.put("fly", all(airborne, any(isTrue(IS_HOVERING), isTrue(IS_FLYING))));

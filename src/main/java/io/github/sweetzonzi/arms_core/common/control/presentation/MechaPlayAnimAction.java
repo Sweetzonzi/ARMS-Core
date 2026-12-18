@@ -7,7 +7,6 @@ import cn.solarmoon.spark_core.animation.state.MultiAnimStateMachine;
 import cn.solarmoon.spark_core.state_machine.graph.StateAction;
 import cn.solarmoon.spark_core.state_machine.graph.StateGraphController;
 import com.mojang.serialization.MapCodec;
-import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import org.jetbrains.annotations.NotNull;
 
 /**
@@ -61,15 +60,6 @@ public final class MechaPlayAnimAction implements StateAction {
             instance.setInTransitionTime(blendTime);
             instance.setOutTransitionTime(blendTime);
             instance.setGroup(machine.getAnimGroup());
-            if (animationName.equals(MechaAnimPreset.DRIVE_JUMP_START)
-                    || animationName.equals(MechaAnimPreset.DRIVE_JUMP_END)) {
-                // Spark-Core 惰性生命周期机首次进入 idle 时会清零时间。初始化后只在入场时定位。
-                float elapsed = machine.getVariables().get(MechaStateVariableKeys.DRIVE_MOTION).elapsed();
-                if (elapsed > 0f) {
-                    instance.getState();
-                    instance.setTime(elapsed);
-                }
-            }
             instance.enter();
             machine.getActiveAnimInstances().add(instance);
         }

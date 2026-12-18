@@ -27,6 +27,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -65,6 +66,7 @@ public final class MechaAnimPresenter {
 
     /** 四台姿态状态机与逻辑层共用的变量容器 */
     private final StateVariableContainer variables;
+    private final MotionTransitions transitions = new MotionTransitions();
 
     /** 四台姿态状态机与逻辑层共用的标签容器 */
     private final GameplayTagContainer tags;
@@ -149,6 +151,10 @@ public final class MechaAnimPresenter {
      * @param dt 物理步长 (s)
      */
     public void progress(float dt) {
+        progress(dt, List.of(), false);
+    }
+
+    public void progress(float dt, List<MotionEvent> events, boolean reset) {
         List<IAnimatable<?>> current = targets;
         if (current.isEmpty()) return;
 
@@ -166,6 +172,8 @@ public final class MechaAnimPresenter {
             ARMS.LOGGER.info("[ARMS-Core] 动画或模型资源已更新，等待重建表现层");
             return;
         }
+        // 目标未就绪的帧不积攒事件。更换资源后直接按当前快照进入持续动作。
+        transitions.advance(variables, dt, events, reset || !started);
         if (!started) start(current, standard);
 
         syncPartContexts(current);

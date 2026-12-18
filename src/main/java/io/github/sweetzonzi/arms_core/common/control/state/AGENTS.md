@@ -29,6 +29,9 @@
 
 ## 现有实现与验证
 
-`common/control/DriveMotion.java#advance` 维护 DRIVE 专用阶段。协议 `arms_core:9` 通过 `common/ArmsCore.java#DATA_DRIVE_PHASE` 和 `common/ArmsCore.java#DATA_DRIVE_PHASE_TIME` 下发阶段和时间。通用起跳事件是设计目标，当前协议没有单独下发该事件。修改字段表时遵守根指南的协议版本约定。
+- `common/control/AirborneTracker.java#advance` 在实际施加冲量时立即确认腾空，自然失地需连续 0.12 秒。未达时限但法向相对落速达到 1.5 m/s 的撞击也可触发落地。有效着地后需稳定支撑 0.12 秒才重新接受单凭冲击判定的落地。主动起跳、已确认腾空和对应的着地不受这段防回弹时间限制。
+- `common/control/MechaControl.java#beginPhysicsStep` 读取上次求解结果，和本步逻辑输出一起发布。`common/control/MotionChannel.java#drain` 一次取走最新状态及尚未交付的有序事件。
+- 协议 `arms_core:10` 追加 `common/ArmsCore.java#DATA_AIR_CONFIRMED`，保留旧字段 10、11 的编号，停止读写阶段与进度。`network/payload/MechaCoreSyncPayload.java#STREAM_CODEC` 在字段终结符后写入事件数量和重置标志，再按顺序写入事件。创建快照只包含持续状态。修改字段表或载荷时遵守根指南的协议版本约定。
+- `common/control/presentation/PoseMotionBuffer.java#advance` 按位姿游标右端交付，停顿时不重复触发，跳帧时丢弃过期动作。相机和宿主可以直接读取最新快照。`common/control/presentation/MotionTransitions.java#advance` 每步按当前姿态和本地时长校验过渡。
 
 修改相关逻辑时，用短按跳跃、起跳被拒、自然跌落和空中切换模式验证事件来源。表现图测试应覆盖漏过中间状态、重复读取同一快照、中途加入、落地打断起跳以及错误节点在固定快照下恢复。

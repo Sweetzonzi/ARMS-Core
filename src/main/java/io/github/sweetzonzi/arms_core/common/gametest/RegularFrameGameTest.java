@@ -20,6 +20,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaModelPreset;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimGroups;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
@@ -64,6 +65,7 @@ public final class RegularFrameGameTest {
                 // 只挂两个部件，排除 AllBody 的中央动画集对回退判据的干扰。
                 var variables = new StateVariableContainer();
                 MechaStateActions.writePostureFlags(variables, Posture.AIR);
+                variables.set(MechaStateVariableKeys.AIR_CONFIRMED, true);
                 MechaStateActions.writeVerticalFlags(variables, Vertical.JUMP_BOOST);
                 var presenter = new MechaAnimPresenter(variables, new GameplayTagContainer());
                 presenter.attach(List.of(bare.getCorePart(), regular.getCorePart()));

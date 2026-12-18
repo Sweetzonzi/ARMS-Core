@@ -3,6 +3,7 @@ package io.github.sweetzonzi.arms_core.network;
 import net.minecraft.world.phys.Vec3;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
@@ -128,18 +129,31 @@ class ARMSNetworkCodecTest {
         List<SynchedEntityData.DataValue<?>> dirty = List.of(
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(1.5f, -2.5f, 3.5f)),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POSTURE, "crouch"));
-        MechaCoreSyncPayload original = new MechaCoreSyncPayload(UUID.randomUUID(), dirty);
+        MechaCoreSyncPayload original = new MechaCoreSyncPayload(UUID.randomUUID(), dirty,
+                List.of(MotionEvent.JUMP, MotionEvent.LAND, MotionEvent.JUMP), true);
 
         RegistryFriendlyByteBuf buffer = newBuffer();
         MechaCoreSyncPayload.STREAM_CODEC.encode(buffer, original);
         MechaCoreSyncPayload decoded = MechaCoreSyncPayload.STREAM_CODEC.decode(buffer);
 
         assertEquals(original.coreId(), decoded.coreId());
+        assertEquals(original.events(), decoded.events());
+        assertTrue(decoded.reset());
+        assertEquals(0, buffer.readableBytes());
         assertEquals(2, decoded.dirty().size());
         assertEquals(ArmsCore.DATA_POS.id(), decoded.dirty().get(0).id());
         assertEquals(new Vector3f(1.5f, -2.5f, 3.5f), decoded.dirty().get(0).value());
         assertEquals(ArmsCore.DATA_POSTURE.id(), decoded.dirty().get(1).id());
         assertEquals("crouch", decoded.dirty().get(1).value());
+    }
+
+    @Test
+    void steadyHeartbeatCarriesNoAnimationProgressOrEvents() {
+        var buffer = newBuffer();
+        var original = new MechaCoreSyncPayload(UUID.randomUUID(), List.of(), List.of(), false);
+        MechaCoreSyncPayload.STREAM_CODEC.encode(buffer, original);
+        assertEquals(16 + 1 + 1, buffer.readableBytes(), "UUID、字段终结符和空事件头");
+        assertEquals(original, MechaCoreSyncPayload.STREAM_CODEC.decode(buffer));
     }
 
     @Test
@@ -213,7 +227,7 @@ class ARMSNetworkCodecTest {
 
     @Test
     void fieldTableHasContiguousAppendOnlyIds() {
-        // 字段表只允许在末尾追加：id 必须是 [0, 12) 且互不相同。
+        // 字段表只允许在末尾追加：id 必须是 [0, 13) 且互不相同。
         // 中间插入或删除会让其后的 id 全部平移，双端线上格式静默错配
         int[] ids = {
                 ArmsCore.DATA_POS.id(),
@@ -228,6 +242,7 @@ class ARMSNetworkCodecTest {
                 ArmsCore.DATA_HEAD.id(),
                 ArmsCore.DATA_DRIVE_PHASE.id(),
                 ArmsCore.DATA_DRIVE_PHASE_TIME.id(),
+                ArmsCore.DATA_AIR_CONFIRMED.id(),
         };
         for (int expected = 0; expected < ids.length; expected++) {
             assertEquals(expected, ids[expected],

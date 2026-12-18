@@ -21,8 +21,8 @@ import java.util.List;
 import java.util.Map;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODE;
-import io.github.sweetzonzi.arms_core.common.control.DriveMotion;
-import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.DRIVE_MOTION;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.AIR_CONFIRMED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,6 +44,11 @@ class MechaPresentationGraphsTest {
     private static final float DT = 1f / 60f;
 
     private StateVariableContainer variables;
+    private final MotionTransitions transitions = new MotionTransitions();
+
+    private void advance(float seconds, MotionEvent... events) {
+        transitions.advance(variables, seconds, List.of(events), false);
+    }
     private GameplayTagContainer tags;
 
     // ==========================================
@@ -79,6 +84,7 @@ class MechaPresentationGraphsTest {
 
     private void setPosture(Posture posture) {
         MechaStateActions.writePostureFlags(variables, posture);
+        variables.set(AIR_CONFIRMED, posture == Posture.AIR);
     }
 
     private void setGait(Gait gait) {
@@ -285,7 +291,7 @@ class MechaPresentationGraphsTest {
         variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
         setPosture(Posture.AIR);
         setVertical(Vertical.JUMP_BOOST);
-        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.TAKEOFF, .05f));
+        advance(DT, MotionEvent.JUMP);
         air.progress(DT);
         assertEquals("drive_jump_start", nodeOf(air));
         assertEquals(MechaAnimPreset.DRIVE_JUMP_START,
@@ -294,7 +300,7 @@ class MechaPresentationGraphsTest {
         setVertical(Vertical.FALL);
         air.progress(DT);
         assertEquals("drive_jump_start", nodeOf(air));
-        variables.set(DRIVE_MOTION, DriveMotion.Sample.AIR);
+        advance(.6f);
         air.progress(DT);
         assertEquals("drive_jump_loop", nodeOf(air));
         assertEquals(MechaAnimPreset.DRIVE_JUMP_LOOP,
@@ -304,13 +310,13 @@ class MechaPresentationGraphsTest {
         setPosture(Posture.STAND);
         setVertical(Vertical.GROUND);
         setGait(Gait.DRIFT);
-        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.RECOVERY, .25f));
+        advance(DT, MotionEvent.LAND);
         stand.progress(DT);
         assertEquals("drive_jump_end", nodeOf(stand));
         assertEquals(MechaAnimPreset.DRIVE_JUMP_END,
                 MechaAnimPreset.animationOf(Posture.STAND, nodeOf(stand)));
 
-        variables.set(DRIVE_MOTION, DriveMotion.Sample.GROUND);
+        advance(.91f);
         stand.progress(DT);
         assertEquals("drive_coast", nodeOf(stand), "着地收腿结束后按当前步态进入滑行姿势");
     }
@@ -321,20 +327,20 @@ class MechaPresentationGraphsTest {
         variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
         setPosture(Posture.AIR);
         setVertical(Vertical.JUMP_BOOST);
-        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.TAKEOFF, .05f));
+        advance(DT, MotionEvent.JUMP);
         air.progress(DT);
         assertEquals("drive_jump_start", nodeOf(air));
 
         MultiAnimStateMachine stand = newMachine(MechaPresentationGraphs.STAND);
         setPosture(Posture.STAND);
         setVertical(Vertical.GROUND);
-        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.RECOVERY, .25f));
+        advance(DT, MotionEvent.LAND);
         stand.progress(DT);
         assertEquals("drive_jump_end", nodeOf(stand));
     }
 
     @Test
-    void briefLossHoldsCoastAndLateRecoveryEndsWithAuthority() {
+    void briefLossHoldsCoastAndRecoveryEndsLocally() {
         var stand = start(MechaPresentationGraphs.STAND);
         var air = newMachine(MechaPresentationGraphs.AIR);
         variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
@@ -344,6 +350,7 @@ class MechaPresentationGraphsTest {
         assertEquals("drive_coast", nodeOf(stand));
         setPosture(Posture.AIR);
         setVertical(Vertical.FALL);
+        variables.set(AIR_CONFIRMED, false);
         setGait(Gait.IDLE);
         stand.progress(DT);
         air.progress(DT);
@@ -352,12 +359,55 @@ class MechaPresentationGraphsTest {
 
         setPosture(Posture.STAND);
         setVertical(Vertical.GROUND);
-        variables.set(DRIVE_MOTION, new DriveMotion.Sample(DriveMotion.Phase.RECOVERY, .75f));
+        advance(DT, MotionEvent.LAND);
         stand.progress(DT);
         assertEquals("drive_jump_end", nodeOf(stand));
-        variables.set(DRIVE_MOTION, DriveMotion.Sample.GROUND);
+        advance(.91f);
         stand.progress(DT);
         assertEquals("drive_idle", nodeOf(stand));
+    }
+
+    @Test
+    void missedTransitionsHealAndModeSwitchDoesNotReplayTakeoff() {
+        var air = start(MechaPresentationGraphs.AIR);
+        var stand = newMachine(MechaPresentationGraphs.STAND);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        setPosture(Posture.AIR);
+        setVertical(Vertical.FALL);
+        advance(DT, MotionEvent.JUMP);
+        air.progress(DT);
+        assertEquals("drive_jump_start", nodeOf(air));
+        variables.set(LOCOMOTION_MODE, LocomotionMode.WALK);
+        advance(DT);
+        air.progress(DT);
+        assertEquals("fall", nodeOf(air));
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        advance(DT);
+        air.progress(DT);
+        assertEquals("drive_jump_loop", nodeOf(air));
+        setPosture(Posture.STAND);
+        setVertical(Vertical.GROUND);
+        setGait(Gait.IDLE);
+        advance(DT);
+        air.progress(DT);
+        stand.progress(DT);
+        assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(air));
+        assertEquals("drive_idle", nodeOf(stand));
+        advance(DT, MotionEvent.JUMP, MotionEvent.LAND);
+        stand.progress(DT);
+        assertEquals("drive_jump_end", nodeOf(stand));
+        setPosture(Posture.AIR);
+        setVertical(Vertical.FALL);
+        advance(DT, MotionEvent.JUMP);
+        stand.progress(DT);
+        air.progress(DT);
+        assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(stand));
+        assertEquals("drive_jump_start", nodeOf(air));
+        for (int i = 0; i < 60; i++) {
+            advance(.01f);
+            air.progress(.01f);
+        }
+        assertEquals("drive_jump_loop", nodeOf(air));
     }
 
     @Test
@@ -367,7 +417,7 @@ class MechaPresentationGraphsTest {
         setPosture(Posture.AIR);
         setVertical(Vertical.FALL);
 
-        variables.set(DRIVE_MOTION, DriveMotion.Sample.AIR);
+        advance(.6f);
         machine.progress(DT);
 
         assertEquals("drive_jump_loop", nodeOf(machine));

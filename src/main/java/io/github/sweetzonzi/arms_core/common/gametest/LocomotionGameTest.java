@@ -1,6 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.gametest;
 
-import io.github.sweetzonzi.arms_core.common.control.DriveMotion;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
@@ -17,6 +17,7 @@ import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMolangContext;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -105,7 +106,9 @@ public final class LocomotionGameTest {
         var jump = new CompletableFuture<Boolean>();
         var landed = new CompletableFuture<Boolean>();
         var firstMiss = new CompletableFuture<String>();
-        var recoveries = new java.util.concurrent.atomic.AtomicInteger();
+        var physicalEvents = new java.util.ArrayList<MotionEvent>();
+        var logicEvents = new java.util.ArrayList<MotionEvent>();
+        var mismatch = new CompletableFuture<String>();
         var speed = new CompletableFuture<Float>();
         var stopped = new CompletableFuture<Float>();
         var turned = new CompletableFuture<Float>();
@@ -124,7 +127,7 @@ public final class LocomotionGameTest {
                         int sample = step;
                         physics.submitDelayedTask(PPhase.POST, step, () -> {
                             var body = core.getBody();
-                            if ((!body.isOnGround() || body.driveMotion().phase() != DriveMotion.Phase.GROUND) && !firstMiss.isDone()) {
+                            if ((!body.isOnGround() || body.isAirConfirmed() || !body.motionEvents().isEmpty()) && !firstMiss.isDone()) {
                                 firstMiss.complete(sample + " " + body.getGroundProbeTrace().toCsv()
                                         + core.getMechaControl().getLocomotion().driveDiagnostics());
                             }
@@ -156,18 +159,25 @@ public final class LocomotionGameTest {
                         core.writeConditionSnapshot(idle);
                         return null;
                     });
-                    for (int step = 281; step < 550; step++) {
+                    for (int step = 270; step < 550; step++) {
+                        int sample = step;
                         physics.submitDelayedTask(PPhase.POST, step, () -> {
-                            var sample = core.getBody().driveMotion();
-                            if (sample.phase() == DriveMotion.Phase.RECOVERY && sample.elapsed() == 0f) {
-                                recoveries.incrementAndGet();
+                            // 本步发布的动作必须与上次求解结果相同，并随对应的逻辑姿态一起出现。
+                            var events = core.getMechaControl().motionEvents();
+                            logicEvents.addAll(events);
+                            var state = core.getLogicState();
+                            if (!logicEvents.equals(physicalEvents)
+                                    || events.contains(MotionEvent.JUMP) && (!state.airConfirmed() || state.posture() != Posture.AIR)
+                                    || events.contains(MotionEvent.LAND) && (state.airConfirmed() || state.posture() != Posture.STAND)) {
+                                mismatch.complete(sample + " " + events + " " + state);
                             }
+                            physicalEvents.addAll(core.getBody().motionEvents());
                             return null;
                         });
                     }
                     physics.submitDelayedTask(PPhase.POST, 550, () -> {
-                        landed.complete(core.getBody().isOnGround() && recoveries.get() == 1
-                                && core.getBody().driveMotion().phase() == DriveMotion.Phase.GROUND);
+                        landed.complete(core.getBody().isOnGround() && !core.getBody().isAirConfirmed()
+                                && logicEvents.equals(java.util.List.of(MotionEvent.JUMP, MotionEvent.LAND)));
                         return null;
                     });
                 })
@@ -177,8 +187,9 @@ public final class LocomotionGameTest {
                         helper.assertTrue(core.getLogicState().locomotionMode() == LocomotionMode.DRIVE,
                                 "未进入轮履模式 " + core.getLogicState() + " " + core.getBody().syncState());
                         helper.assertTrue(!firstMiss.isDone(), "平地切换、起步或制停时失地 " + firstMiss.getNow(""));
+                        helper.assertTrue(!mismatch.isDone(), "起落事件与姿态不同步 " + mismatch.getNow(""));
                         helper.assertTrue(jump.join() && landed.join(), "主动跳跃后应只落地一次 " + jump.join()
-                                + " recoveries=" + recoveries.get() + " " + core.getBody().driveMotion() + " " + core.getBody().getGroundProbeTrace());
+                                + " events=" + logicEvents + " " + core.getBody().getGroundProbeTrace());
                         helper.assertTrue(turned.join() > 5f, "瞄准按 D 后车头应向右偏转，实际角度 " + turned.join());
                         helper.assertTrue(speed.join() > 0.5f && Math.abs(stopped.join()) < speed.join() * 0.6f,
                                 "轮足应向前加速并在松键后减速，速度为 " + speed.join() + " -> " + stopped.join());

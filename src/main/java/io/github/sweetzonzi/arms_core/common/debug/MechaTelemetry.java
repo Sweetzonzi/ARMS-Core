@@ -309,8 +309,8 @@ public final class MechaTelemetry {
                 dtText, warped + "/" + controller.isSteppedUpThisStep(),
                 controller.getGroundProbeTrace().toCsv() + "|hip_force=" + controller.getLastHipForce()
                         + "|landing_speed=" + controller.getLandingSpeed()
-                        + "|drive_phase=" + controller.driveMotion().phase()
-                        + "|phase_seconds=" + controller.driveMotion().elapsed()
+                        + "|air_confirmed=" + controller.isAirConfirmed()
+                        + "|motion_events=" + controller.motionEvents()
                         + (controller.isLastDriving() ? control.getLocomotion().driveDiagnostics() : ""));
     }
 

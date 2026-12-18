@@ -67,11 +67,11 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  *       {@link #logicStateMachine} 也不构造；客户端不推进逻辑状态机、不施力、不写刚体、
  *       不产生任何会被回传服务端的量。</li>
  *   <li><b>客户端的逻辑七项只能来自下行通道。</b> {@link #variables} 里的 POSTURE / GAIT /
- *       VERTICAL / ENERGY / LOCOMOTION_MODE / LOCOMOTION_MODES / DRIVE_MOTION 及其 one-hot 派生由 {@link #applySyncedLogicState(LogicStateSnapshot)}
+ *       VERTICAL / ENERGY / LOCOMOTION_MODE / LOCOMOTION_MODES / AIR_CONFIRMED 及其 one-hot 派生由 {@link #applySyncedLogicState(LogicStateSnapshot)}
  *       发布、{@link #applySyncedLogicState()} 在物理步帧首写入，不得由客户端本地的任何状态机推导。
  *       客户端因此也不调用 {@link #logicStateMachine} 的 reset——构造期那次写入会把样式表默认值
  *       变成一次本地产出。</li>
- *   <li><b>表现层是单向消费者。</b> {@link #presentation} 只读 {@link #variables}、只驱动动画，
+ *   <li><b>表现层是单向消费者。</b> {@link #presentation} 读取逻辑输出，只写本地过渡标志、驱动动画，
  *       不写任何会被回传服务端的量。</li>
  * </ol>
  *
@@ -152,18 +152,13 @@ public class MechaControl {
     @Getter
     private final @Nullable MechaLogicStateMachine logicStateMachine;
 
-    /**
-     * 本帧使用的下行逻辑状态 —— 主线程发布、物理线程帧首读取。
-     * <p>
-     * 与 {@link #conditionSnapshot} 同构（volatile 引用 + 不可变 record），方向相反：那个是主线程
-     * 采集的输入，本字段是下行通道送来的逻辑层产出。权威侧从不发布到它，因此它在服务端恒为
-     * {@code null}、消费端是 no-op；客户端没有逻辑树，容器里的七项只可能来自这里。
-     * <p>
-     * 同一 record 在这条通道上两个方向的语义相反：服务端方向是<b>产出</b>
-     * （{@link #snapshotLogicState()} 从容器读出，供主线程写同步数据），客户端方向是<b>输入</b>
-     * （{@code common/ArmsCoreServerEvents.java#onPostTick} 从同步数据写入容器）。
-     */
+    /** 最新下行状态供相机和宿主立即读取，表现随位姿游标推进。 */
     private volatile @Nullable LogicStateSnapshot syncedLogicState;
+    private final MotionChannel presentationInput = new MotionChannel();
+    private List<MotionEvent> motionEvents = List.of();
+    private boolean resetPresentation;
+
+    public List<MotionEvent> motionEvents() { return motionEvents; }
 
     /**
      * 表现层编排器：常驻并行动画层与四台姿态状态机。
@@ -342,22 +337,18 @@ public class MechaControl {
         this.conditionSnapshot = snapshot;
     }
 
-    /**
-     * 发布一份下行逻辑状态（主线程 → 物理线程帧首）。
-     * <p>
-     * 调用点是客户端主线程每 tick 的投影（{@code common/ArmsCoreServerEvents.java#onPostTick}）：
-     * 它从同步数据读出 POSTURE / GAIT / VERTICAL / ENERGY / LOCOMOTION_MODE / LOCOMOTION_MODES / DRIVE_MOTION，
-     * 组装成本 record 后交给本方法。权威侧不调用它。
-     * <p>
-     * record 的 final 字段 + volatile 引用保证安全发布，不会撕裂。七项与已发布的完全相同时本方法
-     * 不替换引用（record 的 equals 按值比较），因此调用方每 tick 无脑调用即可，不会持续产生新对象。
-     *
-     * @param snapshot 本帧下行通道的逻辑状态
-     */
+    /** 初始化或重建时直接对齐持续状态，丢弃此前过渡。 */
     public void applySyncedLogicState(LogicStateSnapshot snapshot) {
-        LogicStateSnapshot current = this.syncedLogicState;
-        if (current != null && current.equals(snapshot)) return;
-        this.syncedLogicState = snapshot;
+        receiveLogicState(snapshot);
+        presentLogicState(snapshot, List.of(), true);
+    }
+
+    public void receiveLogicState(LogicStateSnapshot snapshot) {
+        if (!snapshot.equals(syncedLogicState)) syncedLogicState = snapshot;
+    }
+
+    public void presentLogicState(LogicStateSnapshot snapshot, List<MotionEvent> events, boolean reset) {
+        presentationInput.publish(snapshot, events, reset);
     }
 
     /**
@@ -387,7 +378,10 @@ public class MechaControl {
      * 自己写入，若在这里再覆盖一次就会用上一 tick 的陈旧值盖掉本步产出。
      */
     private void applySyncedLogicState() {
-        LogicStateSnapshot state = syncedLogicState;
+        var frame = presentationInput.drain();
+        motionEvents = frame.events();
+        resetPresentation = frame.reset();
+        LogicStateSnapshot state = frame.state();
         if (state == null) return;
         MechaStateActions.writePostureFlags(variables, state.posture());
         MechaStateActions.writeGaitPreservingFlags(variables, state.gait());
@@ -395,7 +389,7 @@ public class MechaControl {
         variables.set(ENERGY, state.energy());
         variables.set(LOCOMOTION_MODE, state.locomotionMode());
         variables.set(LOCOMOTION_MODES, state.availableModes());
-        variables.set(DRIVE_MOTION, state.driveMotion());
+        variables.set(AIR_CONFIRMED, state.airConfirmed());
     }
 
     /**
@@ -452,11 +446,21 @@ public class MechaControl {
 
     /** 在子系统读取输入前，双端先确定本步的逻辑状态。 */
     public void beginPhysicsStep(float dt) {
-        applySyncedLogicState();
-        if (hasBody()) {
-            frameLogic(dt);
-            variables.set(DRIVE_MOTION, body.driveMotion());
+        beginPhysicsStep(dt, false);
+    }
+
+    public void beginPhysicsStep(float dt, boolean warped) {
+        if (!hasBody()) {
+            applySyncedLogicState();
+            return;
         }
+        // 上一次求解的运动结果与本步逻辑图读取的接地状态属于同一物理样本。
+        frameLogic(dt);
+        Posture posture = variables.get(POSTURE);
+        resetPresentation = warped || posture == Posture.RIDING || posture == Posture.WATER || posture == Posture.RAGDOLL;
+        if (resetPresentation) body.resetFlight();
+        variables.set(AIR_CONFIRMED, body.isAirConfirmed());
+        motionEvents = body.takeMotionEvents();
     }
 
     /** 动画与地面驱动共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
@@ -467,7 +471,7 @@ public class MechaControl {
                 : solveLook(clientBodyYaw, clientLookWorld);
         presentation.setLookRotation(look);
         presentation.setHeadRotation(headRotation);
-        presentation.progress(dt);
+        presentation.progress(dt, motionEvents, resetPresentation);
 
         if (hasBody()) pushDriveInput(dt);
     }
@@ -999,7 +1003,7 @@ public class MechaControl {
      * （不可变 record + volatile 引用），方向相反：本类是物理线程发布、主线程读取。
      * <p>
      * 唯一的消费者是同步写包路径——主线程据它填 `DATA_POSTURE` / `DATA_GAIT` /
-     * `DATA_VERTICAL` / `DATA_ENERGY`、运动模式和行驶动作阶段字段。
+     * `DATA_VERTICAL` / `DATA_ENERGY`、运动模式和腾空确认字段。
      * <b>同一 record 在下行通道上方向相反。</b> 权威侧方向是产出：容器由逻辑树写、快照由
      * {@link #snapshotLogicState()} 读出，供主线程写同步数据。客户端方向是输入：主线程从同步数据
      * 读出字段、组装成同一个 record 后经 {@link #applySyncedLogicState(LogicStateSnapshot)}
@@ -1014,7 +1018,7 @@ public class MechaControl {
      * @param energy   当前能量值
      * @param locomotionMode 当前运动模式
      * @param availableModes 整机可用模式位，零表示失去主动移动能力
-     * @param driveMotion 行驶动作阶段与一次性片段播放位置
+     * @param airConfirmed 已确认腾空
      */
     public record LogicStateSnapshot(
             Posture posture,
@@ -1023,11 +1027,11 @@ public class MechaControl {
             float energy,
             LocomotionMode locomotionMode,
             int availableModes,
-            DriveMotion.Sample driveMotion
+            boolean airConfirmed
     ) {
         public LogicStateSnapshot(Posture posture, Gait gait, Vertical vertical, float energy,
                                   LocomotionMode locomotionMode, int availableModes) {
-            this(posture, gait, vertical, energy, locomotionMode, availableModes, DriveMotion.Sample.GROUND);
+            this(posture, gait, vertical, energy, locomotionMode, availableModes, posture == Posture.AIR);
         }
     }
 
@@ -1046,7 +1050,7 @@ public class MechaControl {
                 variables.get(VERTICAL),
                 variables.get(ENERGY),
                 variables.get(LOCOMOTION_MODE),
-                variables.get(LOCOMOTION_MODES), variables.get(DRIVE_MOTION));
+                variables.get(LOCOMOTION_MODES), variables.get(AIR_CONFIRMED));
     }
 
     /**
@@ -1069,15 +1073,15 @@ public class MechaControl {
         float energy = variables.get(ENERGY);
         LocomotionMode mode = variables.get(LOCOMOTION_MODE);
         int available = variables.get(LOCOMOTION_MODES);
-        var motion = variables.get(DRIVE_MOTION);
+        boolean confirmed = variables.get(AIR_CONFIRMED);
         if (mode == previous.locomotionMode() && available == previous.availableModes()
-                && motion.equals(previous.driveMotion())
+                && confirmed == previous.airConfirmed()
                 && posture == previous.posture()
                 && gait == previous.gait()
                 && vertical == previous.vertical()
                 && Float.compare(energy, previous.energy()) == 0) {
             return previous;
         }
-        return new LogicStateSnapshot(posture, gait, vertical, energy, mode, available, motion);
+        return new LogicStateSnapshot(posture, gait, vertical, energy, mode, available, confirmed);
     }
 }

@@ -140,6 +140,7 @@ public record ArmsCoreCreatePayload(
             core.applyBodySnapshot(data);
         }
         if (!values.isEmpty()) core.getSyncedData().assignValues(values);
+        core.receiveMotion(List.of(), true);
         bindLocalHost(this, player, core);
         ARMS.LOGGER.debug("[ARMS-Core] 客户端{}装配体 {}：{} 项初值", created ? "创建" : "复用",
                 coreId, values.size());

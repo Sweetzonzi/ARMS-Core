@@ -31,7 +31,7 @@
 | 客户端运动数据 | 每 tick 采样呈现位姿，无样本时取 `DATA_POS`，运动查询读 `DATA_VEL` 与 `DATA_YAW` | `common/control/presentation/MechaBodyAnimation.java#updateClientInputs`、`common/ArmsCore.java#lerpPresentationPosition` |
 | 速度已经同步好了 | `DATA_VEL` 是 `Vector3f`，服务端每 tick 由刚体的线速度写入，单位 m/s（`DATA_POS` / `DATA_YAW` 同批） | `common/ArmsCoreServerEvents.java#syncToClients`、`common/ArmsCore.java#DATA_VEL` |
 | 客户端没有宿主实体 | `ArmsCore.host` 在客户端恒为 `null`（绑定关系只在服务端），因此 `head_*_rotation` / `is_in_water` 一类查询在客户端没有现成的源头，见 §6 | `common/ArmsCore.java#host` |
-| 四项逻辑状态已有下行 | 客户端主线程把 `DATA_POSTURE` / `DATA_GAIT` / `DATA_VERTICAL` / `DATA_ENERGY` 投影进 `MechaControl.variables` 的枚举与 one-hot（`IS_CROUCHING` / `IN_WATER_POSTURE` / `IS_FALLING` 等） | `common/ArmsCoreServerEvents.java#projectLogicState`、`common/control/state/MechaStateVariableKeys.java#IS_CROUCHING` |
+| 四项逻辑状态已有下行 | 客户端主线程接收快照，物理线程把 `DATA_POSTURE` / `DATA_GAIT` / `DATA_VERTICAL` / `DATA_ENERGY` 投影进 `MechaControl.variables` 的枚举与 one-hot（`IS_CROUCHING` / `IN_WATER_POSTURE` / `IS_FALLING` 等） | `common/ArmsCoreServerEvents.java#readLogicState`、`common/control/state/MechaStateVariableKeys.java#IS_CROUCHING` |
 | 变量容器归物理线程所有 | `MechaControl.variables` 由 presenter 与状态机在物理线程读写，主线程不碰；molang 求值也在物理线程，两者可以共享 | `common/control/MechaControl.java#variables`、`common/control/presentation/MechaAnimPresenter.java#progress` |
 
 ### 0.3 内容包用到的命名空间（`spark_modules/arms_core.builtin` 下 4 个动画文件）

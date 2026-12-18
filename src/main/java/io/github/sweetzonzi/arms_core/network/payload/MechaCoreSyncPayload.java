@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.network.payload;
 
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -30,11 +31,15 @@ import java.util.UUID;
  *
  * @param coreId 目标装配体 UUID
  * @param dirty  本批变化的字段
+ * @param events 按物理步排序的瞬时动作，创建快照不回放
+ * @param reset  传送后丢弃此前积压的过渡
  * @author Sweetzonzi
  */
 public record MechaCoreSyncPayload(
         UUID coreId,
-        List<SynchedEntityData.DataValue<?>> dirty
+        List<SynchedEntityData.DataValue<?>> dirty,
+        List<MotionEvent> events,
+        boolean reset
 ) implements CustomPacketPayload {
 
     /** 载荷 id */
@@ -54,7 +59,13 @@ public record MechaCoreSyncPayload(
                     while ((id = buffer.readUnsignedByte()) != TERMINATOR) {
                         dirty.add(SynchedEntityData.DataValue.read(buffer, id));
                     }
-                    return new MechaCoreSyncPayload(coreId, dirty);
+                    // 低位为重置标识，其余位为事件数量。没有事件时只占一字节。
+                    int header = buffer.readVarInt();
+                    int count = header >>> 1;
+                    if (count > buffer.readableBytes()) throw new IllegalArgumentException("截断的运动事件列表");
+                    List<MotionEvent> events = count == 0 ? List.of() : new ArrayList<>(count);
+                    for (int i = 0; i < count; i++) events.add(buffer.readEnum(MotionEvent.class));
+                    return new MechaCoreSyncPayload(coreId, dirty, events, (header & 1) != 0);
                 }
 
                 @Override
@@ -64,6 +75,8 @@ public record MechaCoreSyncPayload(
                         dataValue.write(buffer);
                     }
                     buffer.writeByte(TERMINATOR);
+                    buffer.writeVarInt((value.events().size() << 1) | (value.reset() ? 1 : 0));
+                    for (MotionEvent event : value.events()) buffer.writeEnum(event);
                 }
             };
 
@@ -86,5 +99,6 @@ public record MechaCoreSyncPayload(
             return;
         }
         core.getSyncedData().assignValues(payload.dirty());
+        core.receiveMotion(payload.events(), payload.reset());
     }
 }

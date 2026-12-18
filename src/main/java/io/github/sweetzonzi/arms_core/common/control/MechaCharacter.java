@@ -112,9 +112,12 @@ public class MechaCharacter extends PhysicsRigidBody {
     private WheelInput wheelInput;
     private LocomotionAssembly.DriveSupport primarySupport;
     private float driveSoleY;
-    private final DriveMotion driveMotion = new DriveMotion();
+    private final AirborneTracker flight = new AirborneTracker();
 
-    public DriveMotion.Sample driveMotion() { return driveMotion.sample(); }
+    public boolean isAirConfirmed() { return flight.airborne(); }
+    public List<MotionEvent> motionEvents() { return flight.events(); }
+    List<MotionEvent> takeMotionEvents() { return flight.takeEvents(); }
+    void resetFlight() { flight.reset(); }
 
     /** 本物理步的接地探针诊断，供 /arms debug record 写入 support 行。 */
     public record GroundProbeTrace(String path, float startY, float endY, int rawResults, int accepted,
@@ -419,7 +422,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /** 出生和传送重置支撑历史，不能把跨越的距离当作物理速度。 */
     public void warp(Vector3f location) {
-        driveMotion.reset();
+        resetFlight();
         primarySupport = null;
         landingSpeed = 0f;
         hasMotionBaseline = false;
@@ -515,8 +518,10 @@ public class MechaCharacter extends PhysicsRigidBody {
         updateGround(dt, motion, canSupport, driving, supported, supports);
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
+        boolean beforeJump = grounded;
         boolean launched = updateJump(dt, motion);
-        driveMotion.advance(dt, driving, grounded, landingSpeed, launched);
+        if (riding != null) resetFlight();
+        else flight.advance(dt, beforeJump, landingSpeed, launched);
         updateDodge(motion);
         lastHipForce = 0f;
         lastAppliedForce.zero();

@@ -33,6 +33,9 @@ import io.github.sweetzonzi.arms_core.common.part.BodyPartType;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.PoseDelayBuffer;
+import io.github.sweetzonzi.arms_core.common.control.MotionChannel;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
+import io.github.sweetzonzi.arms_core.common.control.presentation.PoseMotionBuffer;
 import io.github.sweetzonzi.machine_max.common.entity.MMVehicleEntity;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
@@ -160,11 +163,13 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public static final EntityDataAccessor<Rotations> DATA_HEAD =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.ROTATIONS);
 
-    /** 行驶动作阶段和该阶段一次性动画的播放位置（秒）。 */
+    /** 协议 9 的两个保留字段，仅维持 ID 顺序。 */
     public static final EntityDataAccessor<String> DATA_DRIVE_PHASE =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.STRING);
     public static final EntityDataAccessor<Float> DATA_DRIVE_PHASE_TIME =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.FLOAT);
+    public static final EntityDataAccessor<Boolean> DATA_AIR_CONFIRMED =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.BOOLEAN);
 
     /**
      * 全部 accessor 的标签与默认值，供构造器一次性定义。
@@ -186,6 +191,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         DEFAULT_VALUES.put(DATA_LOCOMOTION_MODES, LocomotionMode.WALK.bit());
         DEFAULT_VALUES.put(DATA_DRIVE_PHASE, "GROUND");
         DEFAULT_VALUES.put(DATA_DRIVE_PHASE_TIME, 0f);
+        DEFAULT_VALUES.put(DATA_AIR_CONFIRMED, false);
     }
 
     // ═══════════════════════════════════════════════
@@ -250,8 +256,11 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * 客户端路径恒为 {@code null}——客户端不从容器反推状态，发布它没有消费者
      * （见 {@link #prePhysicsTick(float)}）；物理线程尚未步进过时同样为 {@code null}。
      */
-    @Getter
-    private volatile MechaControl.@Nullable LogicStateSnapshot logicState;
+    private final MotionChannel outgoing = new MotionChannel();
+    private final @Nullable PoseMotionBuffer presentationMotion;
+
+    public MechaControl.@Nullable LogicStateSnapshot getLogicState() { return outgoing.latest(); }
+    MotionChannel.Frame drainMotion() { return outgoing.drain(); }
 
     /**
      * 承载本装配体的宿主实体；{@code null} 表示尚未绑定宿主。
@@ -403,6 +412,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         this.bodyAnimation = DEFAULT_FRAME_ID.equals(frameId.orElse(null)) ? new MechaBodyAnimation(this) : null;
         this.syncedData = buildSyncedData(this);
         // 呈现缓冲只在客户端分配：服务端没有呈现路径，{@code DATA_POS} 在那边就是权威值本身
+        this.presentationMotion = level.isClientSide() ? new PoseMotionBuffer() : null;
         this.presentationPose = level.isClientSide()
                 ? new PoseDelayBuffer(PRESENTATION_SPARE, PoseDelayBuffer.DEFAULT_SNAP_DISTANCE)
                 : null;
@@ -570,6 +580,15 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         PoseDelayBuffer buffer = this.presentationPose;
         if (buffer == null) return;
         buffer.advance();
+        presentationMotion.advance(buffer, mechaControl);
+    }
+
+    /** 在整批增量（含位姿）写入后关联事件。首次跟踪仅恢复当前状态。 */
+    public void receiveMotion(List<MotionEvent> events, boolean reset) {
+        if (presentationMotion == null) return;
+        var state = ArmsCoreServerEvents.readLogicState(syncedData);
+        if (state != null) presentationMotion.push(presentationPose,
+                new MotionChannel.Frame(state, events, reset), mechaControl);
     }
 
     /**
@@ -713,7 +732,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         if (control == null || isRemoved || authoritative && !isInLevel()) return;
 
         boolean warped = authoritative && positionIntake.applyPendingWarp();
-        control.beginPhysicsStep(dt);
+        control.beginPhysicsStep(dt, warped);
         if (bodyAnimation != null) {
             bodyAnimation.ensureModel();
             if (authoritative) bodyAnimation.updateServerInputs(control, dt);
@@ -733,10 +752,9 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         // 各项与上一步全同时沿用旧对象、不新建：读取端（common/ArmsCoreServerEvents.java#syncToClients）
         // 每 tick 取一次组件值、不比较引用，因此沿用旧对象对它不可见；而逻辑层每个物理子步推进一次、
         // 主线程每 tick 才取一次读，多数子步的各项与上一步相同。
-        MechaControl.LogicStateSnapshot previous = this.logicState;
-        this.logicState = previous == null
-                ? control.snapshotLogicState()
-                : control.snapshotLogicStateIfChanged(previous);
+        var previous = getLogicState();
+        var state = previous == null ? control.snapshotLogicState() : control.snapshotLogicStateIfChanged(previous);
+        outgoing.publish(state, control.motionEvents(), warped);
     }
 
     /** 求解完成后由 Level 的物理 Post 相位调用。 */
@@ -908,7 +926,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         MechaControl control = this.mechaControl;
         if (control == null) return false;
         MechaControl.LogicStateSnapshot state = authoritative
-                ? this.logicState
+                ? getLogicState()
                 : control.getSyncedLogicState();
         return state != null && state.gait() == Gait.SPRINT;
     }
@@ -1028,7 +1046,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             var synced = mechaControl.getSyncedLogicState();
             return synced == null ? 0 : synced.availableModes();
         }
-        var published = logicState;
+        var published = getLogicState();
         return published != null ? published.availableModes() : mechaControl.refreshAvailableLocomotionModes();
     }
 
