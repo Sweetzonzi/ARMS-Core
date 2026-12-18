@@ -67,9 +67,9 @@ public final class MechaRootConstraint {
         targetPose.setScale(Vector3f.UNIT_XYZ);
         anchor.setPhysicsTransform(targetPose);
 
-        // Y 不作中间轴，避免快速偏航超过 90° 时被分解成俯仰和侧滚。
+        // 该顺序让偏航伺服在动画带有俯仰时仍沿独立轴工作，避免转向串入侧滚。
         rootJoint = new New6Dof(anchor, root, Vector3f.ZERO, Vector3f.ZERO,
-                new Matrix3f(), new Matrix3f(), RotationOrder.YXZ);
+                new Matrix3f(), new Matrix3f(), RotationOrder.ZXY);
 
         // Bullet 约定下限大于上限表示自由轴，锚点不能吸收平移冲量。
         for (int axis = 0; axis < 3; axis++) {
@@ -86,8 +86,7 @@ public final class MechaRootConstraint {
         yawMotor.setMotorEnabled(true);
         yawMotor.setServoEnabled(true);
         var walk = locomotion.walk();
-        // 内容包使用度每秒，进入 Bullet 时换算为弧度每秒。
-        yawMotor.set(MotorParam.TargetVelocity, (float) Math.toRadians(walk.steeringSpeed()));
+        yawMotor.set(MotorParam.TargetVelocity, walk.steeringSpeed());
         yawMotor.set(MotorParam.MaxMotorForce, walk.steeringTorque());
     }
 
@@ -136,6 +135,12 @@ public final class MechaRootConstraint {
      * @param surfaceVy 支撑点的竖直速度（m/s），禁止由台阶高度差分取得
      */
     public void followControllerStep(Transform localPose, float floorY, float surfaceVy, LocomotionMode mode) {
+        followControllerStep(localPose, floorY, surfaceVy, mode, 0f);
+    }
+
+    /** 按地面相对速率限制轮履转向伺服的角速度，步行仍使用素体的固定上限。 */
+    public void followControllerStep(Transform localPose, float floorY, float surfaceVy,
+                                     LocomotionMode mode, float horizontalSpeed) {
         var root = rootJoint.getBodyB();
         support(Float.isFinite(floorY));
         controller.getTransform(targetPose);
@@ -149,7 +154,7 @@ public final class MechaRootConstraint {
         anchorLinearVelocity.set(0f, supporting ? surfaceVy : 0f, 0f);
         anchor.setLinearVelocity(anchorLinearVelocity);
         targetRotation.toRotationMatrix(relativeRotation);
-        RotationOrder.YXZ.matrixToEuler(relativeRotation, targetAngles);
+        RotationOrder.ZXY.matrixToEuler(relativeRotation, targetAngles);
         for (int axis = 0; axis < 3; axis++) {
             if (axis == 1) continue;
             float angle = targetAngles.get(axis);
@@ -157,10 +162,20 @@ public final class MechaRootConstraint {
             rootJoint.set(MotorParam.UpperLimit, 3 + axis, angle);
         }
         rootJoint.set(MotorParam.ServoTarget, 4, targetAngles.y);
-        Mode profile = mode == LocomotionMode.DRIVE ? locomotion.drive() : locomotion.walk();
         var yawMotor = rootJoint.getRotationMotor(1);
-        yawMotor.set(MotorParam.TargetVelocity, (float) Math.toRadians(profile.steeringSpeed()));
-        yawMotor.set(MotorParam.MaxMotorForce, profile.steeringTorque());
+        float steeringTorque;
+        float steeringSpeed;
+        if (mode == LocomotionMode.DRIVE) {
+            var profile = locomotion.drive();
+            steeringTorque = profile.steeringTorque();
+            steeringSpeed = profile.steeringSpeedAt(horizontalSpeed);
+        } else {
+            var profile = locomotion.walk();
+            steeringTorque = profile.steeringTorque();
+            steeringSpeed = profile.steeringSpeed();
+        }
+        yawMotor.set(MotorParam.TargetVelocity, steeringSpeed);
+        yawMotor.set(MotorParam.MaxMotorForce, steeringTorque);
         anchor.setAngularVelocity(Vector3f.ZERO);
         anchorAngularVelocity.zero();
         root.activate();

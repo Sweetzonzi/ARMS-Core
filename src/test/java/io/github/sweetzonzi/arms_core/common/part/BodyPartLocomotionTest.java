@@ -76,7 +76,7 @@ class BodyPartLocomotionTest {
         leg.add("locomotion", JsonParser.parseString("""
                 {"supports":{"foot":{"sub_part":"body","hit_box":"body"}},
                  "walk":{"supports":["foot"],"max_force":215,"brake_assist":0.4},
-                 "drive":{"supports":["foot"]}}
+                 "drive":{"supports":["foot"],"max_force":310,"brake_force":440,"jog_speed":9}}
                 """));
         var type = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow();
         var encoded = BodyPartType.CODEC.encodeStart(JsonOps.INSTANCE, type).getOrThrow();
@@ -86,6 +86,10 @@ class BodyPartLocomotionTest {
         assertEquals("body", attr.supports().get("foot").hitBox());
         assertEquals(type.locomotion("default"), attr);
         assertEquals(215f, attr.walk().orElseThrow().leg().maxForce());
+        assertEquals(215f, attr.walk().orElseThrow().leg().brakeForce());
+        assertEquals(310f, attr.drive().orElseThrow().leg().maxForce());
+        assertEquals(440f, attr.drive().orElseThrow().leg().brakeForce());
+        assertEquals(9f, attr.drive().orElseThrow().leg().jogSpeed());
         assertEquals(0.4f, attr.walk().orElseThrow().leg().brakeAssist());
         assertEquals(4.317f, attr.walk().orElseThrow().leg().jogSpeed());
         leg.add("locomotion_modes", JsonParser.parseString("[]"));
@@ -111,6 +115,8 @@ class BodyPartLocomotionTest {
                 {"walk":{"max_force":-1}}
                 """, """
                 {"walk":{"brake_assist":2}}
+                """, """
+                {"drive":{"brake_force":-1}}
                 """, """
                 {"drvie":{}}
                 """)) {

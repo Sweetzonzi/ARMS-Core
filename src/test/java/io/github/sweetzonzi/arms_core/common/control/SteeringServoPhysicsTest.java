@@ -29,18 +29,18 @@ class SteeringServoPhysicsTest {
     @Test
     void measureNinetyDegreeTurnAtDifferentSpeedCaps() {
         for (float maxSpeed : new float[]{0.5f, 1f, 2f, 4f, 1000f}) {
-            measureTurn(500f, (float) Math.toDegrees(maxSpeed), 0.9f, 0f);
+            measureTurn(500f, maxSpeed, 0.9f, 0f);
         }
     }
 
     @Test
     void measureExternalTorqueDuringCommandedTurn() {
         for (float driveTorque : new float[]{-0.4f, 0f, 0.4f}) {
-            measureTurn(0.5f, (float) Math.toDegrees(1000f), 0.9f, driveTorque);
+            measureTurn(0.5f, 1000f, 0.9f, driveTorque);
         }
     }
 
-    /** Speed is in degrees per second. The extra torque acts only during the first half second. */
+    /** Angular speed is in radians per second. The extra torque acts only during the first half second. */
     private static void measureTurn(float maxTorque, float maxSpeed, float erp, float driveTorque) {
         var profile = new ArmsFrame.Mode(maxTorque, maxSpeed);
         try (YawRig rig = new YawRig(new ArmsFrame.Locomotion(profile, profile))) {
@@ -73,12 +73,12 @@ class SteeringServoPhysicsTest {
                 }
                 if (tick == 50 || tick == 100 || tick == 500 || tick == 1000) {
                     System.out.printf("TURN torque=%.1f speed=%.1fdeg/s ERP=%.3f external=%+.1f t=%.2fs error=%+.3fdeg rate=%+.4frad/s%n",
-                            maxTorque, maxSpeed, erp, driveTorque, tick * STEP, Math.toDegrees(error),
+                            maxTorque, Math.toDegrees(maxSpeed), erp, driveTorque, tick * STEP, Math.toDegrees(error),
                             rig.root.getAngularVelocity(null).y);
                 }
             }
             System.out.printf("TURN_SUMMARY torque=%.1f speed=%.1fdeg/s ERP=%.3f external=%+.1f firstCrossing=%.2fs overshoot=%.3fdeg crossings=%d tailError=%.3fdeg tailSpeed=%.4frad/s%n",
-                    maxTorque, maxSpeed, erp, driveTorque, firstCrossing, Math.toDegrees(maxOvershoot), crossings,
+                    maxTorque, Math.toDegrees(maxSpeed), erp, driveTorque, firstCrossing, Math.toDegrees(maxOvershoot), crossings,
                     Math.toDegrees(tailError), tailSpeed);
         }
     }
@@ -122,7 +122,7 @@ class SteeringServoPhysicsTest {
 
         private float yaw() {
             root.getPhysicsRotation(null).toRotationMatrix(rotation);
-            RotationOrder.YXZ.matrixToEuler(rotation, euler);
+            RotationOrder.ZXY.matrixToEuler(rotation, euler);
             return euler.y;
         }
 

@@ -1,0 +1,22 @@
+{
+  "core": "test",
+  "locomotion": {
+    "walk": {
+      "steering_torque": 500.0,
+      "steering_speed": 360.0
+    },
+    "drive": {
+      "steering_torque": 120.0,
+      "steering_speed": 360.0,
+      "max_lateral_g": 2.0,
+      "lateral_assist": 0.5
+    }
+  },
+  "parts": {
+    "test": {
+      "part": "arms_core:one_wheel_test",
+      "variant": "s10"
+    }
+  },
+  "connections": []
+}

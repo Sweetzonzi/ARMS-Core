@@ -33,7 +33,14 @@
         "drive": {
           "supports": [
             "wheel"
-          ]
+          ],
+          "max_force": 350,
+          "drag_limit": 100,
+          "walk_speed": 3,
+          "jog_speed": 10,
+          "sprint_speed": 20,
+          "brake_force": 450,
+          "brake_assist": 0.3
         }
       },
       "sub_parts": {
@@ -42,9 +49,9 @@
           "end_bones": [
             "LeftLowerLeg"
           ],
-          "block_collision": "ground",
+          "block_collision": "false",
           "collision_height": 1.25,
-          "climb_assist": true,
+          "climb_assist": false,
           "mass": 7,
           "hit_boxes": {
             "LeftThighHitBox": {
@@ -77,9 +84,9 @@
         },
         "wheel_leg": {
           "start_bone": "ARMS_LeftWheelLeg",
-          "block_collision": "ground",
+          "block_collision": "false",
           "collision_height": 1.25,
-          "climb_assist": true,
+          "climb_assist": false,
           "mass": 6,
           "hit_boxes": {
             "LeftWheelLegHitBox": {
@@ -158,7 +165,14 @@
         "drive": {
           "supports": [
             "wheel"
-          ]
+          ],
+          "max_force": 350,
+          "drag_limit": 100,
+          "walk_speed": 3,
+          "jog_speed": 10,
+          "sprint_speed": 20,
+          "brake_force": 450,
+          "brake_assist": 0.3
         }
       },
       "sub_parts": {
@@ -167,9 +181,9 @@
           "end_bones": [
             "RightLowerLeg"
           ],
-          "block_collision": "ground",
+          "block_collision": "false",
           "collision_height": 1.25,
-          "climb_assist": true,
+          "climb_assist": false,
           "mass": 7,
           "hit_boxes": {
             "RightThighHitBox": {
@@ -202,9 +216,9 @@
         },
         "wheel_leg": {
           "start_bone": "ARMS_RightWheelLeg",
-          "block_collision": "ground",
+          "block_collision": "false",
           "collision_height": 1.25,
-          "climb_assist": true,
+          "climb_assist": false,
           "mass": 6,
           "hit_boxes": {
             "RightWheelLegHitBox": {

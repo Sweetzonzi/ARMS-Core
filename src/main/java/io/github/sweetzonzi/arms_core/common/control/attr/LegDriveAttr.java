@@ -3,17 +3,17 @@ package io.github.sweetzonzi.arms_core.common.control.attr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 
 /**
- * 一个驱动 Part 的地面能力：一个最大力 {@code F_i}、一个反拖上限 {@code B_i}、三个空载速度 {@code V_i,g}。
+ * 每个驱动部件分别声明最大驱动力、超速反拖上限、松键制动力和三档空载速度。
  *
- * <p>“一力三速”是这里的字段形态：三档共用同一个 {@code F_i} 与 {@code B_i}，只有零出力速度随档位变化。
+ * <p>三档共用同一个 {@code F_i} 与 {@code B_i}，只有零出力速度随档位变化。
  * 档位倍率不进入这里——{@code Gait#baseSpeedModifier} 只服务动画与既有的速度倍率消费者，
  * 不得乘进腿力或零载速度。
  *
  * <p>低速制动辅助 {@code brakeAssist} 在 0–1 之间：0 使用有限力制动，1 在低速区采用标准指数制动，
  * 中间值按比例混合。辅助范围由本 Part 的固定 {@code jogSpeed} 决定，不随当前档位变化。
- * 辅助只用于松键停车和有输入时收侧速。
+ * 两种模式都辅助松键停车，步行还在有输入时收侧速。
  *
- * <p>校验在构造时一次完成：力与反拖不得为负，三个速度必须为正且有限，辅助值必须有限。速度为 0 会让
+ * <p>校验在构造时一次完成：各力上限不得为负，三个速度必须为正且有限，辅助值必须有限。速度为 0 会让
  * {@code 1 − (v/V)²} 失去定义，因此“这个 Part 当前不驱动”不表示为 {@code V = 0}，
  * 而是由调用方把它从有效 Part 列表里去掉（失去支撑、Part 失效等硬条件）。
  *
@@ -23,10 +23,16 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
  * @param jogSpeed    常速档零出力速度 {@code V_i,JOG}（m/s）
  * @param sprintSpeed 冲刺档零出力速度 {@code V_i,SPRINT}（m/s）
  * @param brakeAssist 低速制动辅助混合比例 [0,1]，0 表示关闭；五参数构造器默认关闭
+ * @param brakeForce 松开纵向输入时的基础制动力上限（N），省略时取最大驱动力
  * @author Sweetzonzi
  */
 public record LegDriveAttr(float maxForce, float dragLimit,
-                           float walkSpeed, float jogSpeed, float sprintSpeed, float brakeAssist) {
+                           float walkSpeed, float jogSpeed, float sprintSpeed, float brakeAssist, float brakeForce) {
+
+    public LegDriveAttr(float maxForce, float dragLimit, float walkSpeed, float jogSpeed,
+                        float sprintSpeed, float brakeAssist) {
+        this(maxForce, dragLimit, walkSpeed, jogSpeed, sprintSpeed, brakeAssist, maxForce);
+    }
 
     public LegDriveAttr(float maxForce, float dragLimit,
                         float walkSpeed, float jogSpeed, float sprintSpeed) {
@@ -36,6 +42,7 @@ public record LegDriveAttr(float maxForce, float dragLimit,
     public LegDriveAttr {
         requireNonNegative("maxForce", maxForce);
         requireNonNegative("dragLimit", dragLimit);
+        requireNonNegative("brakeForce", brakeForce);
         requirePositiveSpeed("walkSpeed", walkSpeed);
         requirePositiveSpeed("jogSpeed", jogSpeed);
         requirePositiveSpeed("sprintSpeed", sprintSpeed);

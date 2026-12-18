@@ -84,10 +84,10 @@ public final class MechaWalkingAttr {
     public static final float GRAVITY = 9.81f;
 
      /**
-      * 素体裸足越障高度 (m)，{@code step_height_base}。
+     * WALK 模式的默认越障高度 (m)，对应素体 locomotion 配置中的 {@code walk.step_height}。
       * <p>
-      * 0.6 的语义是「能上 0.5 m 半砖 / 地毯，上不了 1.0 m 完整方块」。控制器侧的
-      * {@link MechaControlAttr#forCharacter()} 取本值作为人物的步高。
+     * 内容包可在素体 locomotion 中单独调整 WALK 与 DRIVE 的步高。默认 0.6 m 可越过半砖，
+     * 但低于完整方块高度。
       */
     public static final float STEP_HEIGHT_BASE = 0.6f;
 

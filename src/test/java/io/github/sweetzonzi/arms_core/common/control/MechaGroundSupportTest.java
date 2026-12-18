@@ -11,6 +11,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -119,6 +120,60 @@ class MechaGroundSupportTest {
         assertTrue(rig.root.getPhysicsLocation(null).y > H + 0.4f, "脚底应落到半砖顶面");
         assertTrue(rig.getLinearVelocity(null).z > 2.5f, "越障只改位置，不应抹掉水平前进速度");
         assertTrue(maxVertical < 0.5f, "迈步不得产生向上速度，实际 " + maxVertical);
+    }
+
+    @Test
+    void driveStepHintDoesNotMoveLogicalControllerAheadOfCurrentSupport() {
+        terrain(space, floorAndStep(0f, 0.2f));
+        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.offset = -0.15f;
+        rig.driving = true;
+        rig.enter();
+        rig.warp(new Vector3f(-0.4f, H, 0f));
+        rig.root.setPhysicsLocation(new Vector3f(-0.4f, H + rig.offset, 0f));
+        rig.root.setLinearVelocity(new Vector3f(3f, 0.2f, 0f));
+
+        step();
+        assertTrue(rig.isSupported(), "台阶边缘仍由当前地面提供驱动支撑");
+        assertTrue(rig.isLastStepProbeAccepted(), "前探应识别台阶并生成髋弹簧目标");
+        assertEquals(0.2f, rig.getLastStepProbeTop(), 0.005f);
+        assertTrue(rig.getLastHipForce() > 0f, "髋弹簧应向台面提供辅助力");
+        assertEquals(0f, rig.getGroundY(), 0.001f, "前探不得覆盖当前支撑面");
+        var root = rig.root.getPhysicsLocation(null);
+        float rise = root.y - (H + rig.offset);
+        assertTrue(rise > 0f && rise < 0.01f, "本步车体只抬升了少许");
+        assertEquals(0f, rig.getBottomY(), 1e-5f, "圆柱仍代表当前承重位置");
+        rig.captureSyncState();
+        assertEquals(H, rig.syncState().centerAt(root).y, 1e-5f);
+    }
+
+    @Test
+    void driveLogicalControllerTracksHigherTreadWhileRootIsStillRising() {
+        terrain(space, floorAndStep(0f, 0.2f));
+        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.setPhysicsLocation(new Vector3f(0.2f, H, 0f));
+        rig.driving = true;
+        rig.enter();
+        step();
+        assertFalse(rig.isLastStepProbeAccepted());
+        assertEquals(0.2f, rig.getGroundY(), 0.001f, "圆柱下扫已经命中台面");
+        var root = rig.root.getPhysicsLocation(null);
+        assertTrue(root.y < H + 0.01f, "髋部根零件仍在逐步上升");
+        assertEquals(0.2f, rig.getBottomY(), 1e-5f, "圆柱反映当前逻辑支撑目标");
+        rig.captureSyncState();
+        assertEquals(H + 0.2f, rig.syncState().centerAt(root).y, 1e-5f);
+
+        rig.driving = false;
+        step();
+        assertEquals(0.2f, rig.getBottomY(), 0.001f, "已确认的逻辑支撑位置在切换时保持连续");
+    }
+
+    @Test
+    void driveHipSpringUpwardForceIsLimitedToOneBodyWeight() {
+        float mass = 73f;
+        float gravity = 9.81f;
+        assertEquals(mass * gravity, MechaCharacter.hipForce(mass, 1f, 0f, gravity), 1e-4f);
+        assertEquals(-mass * 0.25f * gravity, MechaCharacter.hipForce(mass, -1f, -5f, gravity), 1e-4f);
     }
 
     private static CompoundCollisionShape halfSlabStairs() {
@@ -294,9 +349,11 @@ class MechaGroundSupportTest {
         assertEquals(1f, position.z, 1e-5f);
     }
 
-    @Test
-    void airborneFeetFollowAssemblyDisplacementNotPoseOffset() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void airborneFeetFollowAssemblyDisplacementNotPoseOffset(boolean driving) {
         rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.driving = driving;
         rig.setPhysicsLocation(new Vector3f(0f, H + 5f, 0f));
         rig.offset = 0.2f;
         rig.enter();

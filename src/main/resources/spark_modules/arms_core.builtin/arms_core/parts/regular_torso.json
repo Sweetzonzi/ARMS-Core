@@ -12,7 +12,7 @@
       "abdomen": {
         "start_bone": "ARMS_Abdomen",
         "end_bones": ["ARMS_LeftThigh", "ARMS_RightThigh"],
-        "block_collision": "true",
+        "block_collision": "ground",
         "mass": 16,
         "hit_boxes": {
           "AbdomenHitBox": {
@@ -71,7 +71,7 @@
       "chest": {
         "start_bone": "ARMS_Chest",
         "end_bones": ["ARMS_LeftUpperArm", "ARMS_RightUpperArm"],
-        "block_collision": "true",
+        "block_collision": "ground",
         "mass": 12,
         "hit_boxes": {
           "ChestHitBox": {
@@ -133,7 +133,7 @@
       },
       "head": {
         "start_bone": "ARMS_Head",
-        "block_collision": "false",
+        "block_collision": "true",
         "mass": 5,
         "hit_boxes": {
           "HeadHitBox": {

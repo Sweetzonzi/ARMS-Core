@@ -102,7 +102,8 @@ class MechaRootConstraintTest {
         controller.setPhysicsRotation(new Quaternion().fromAngles(0f, 0.3f, 0f));
         root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0f));
         var locomotion = new ArmsFrame.Locomotion(
-                new ArmsFrame.Mode(42f, 90f), new ArmsFrame.Mode(84f, 180f));
+                new ArmsFrame.Mode(42f, (float) Math.toRadians(90f)),
+                new ArmsFrame.Mode(84f, (float) Math.toRadians(180f)));
         var constraint = new MechaRootConstraint(controller, root, locomotion);
         var fixedAnchorRotation = constraint.anchor().getPhysicsRotation(null);
         constraint.followControllerStep(Transform.IDENTITY, Float.NaN, 0f);
@@ -121,6 +122,52 @@ class MechaRootConstraintTest {
         assertEquals((float) Math.PI / 2f, yawMotor.get(MotorParam.TargetVelocity), 1e-6f);
         assertEquals(42f, yawMotor.get(MotorParam.MaxMotorForce));
         assertRotation(fixedAnchorRotation, constraint.anchor().getPhysicsRotation(null));
+        constraint.release();
+    }
+
+    @Test
+    void driveSteeringSpeedIsCappedByConfiguredLateralOverload() {
+        var locomotion = new ArmsFrame.Locomotion(ArmsFrame.Mode.DEFAULT,
+                new ArmsFrame.DriveMode(84f, (float) Math.toRadians(360f), 2f, 0.5f));
+        var constraint = new MechaRootConstraint(controller, root, locomotion);
+        constraint.followControllerStep(Transform.IDENTITY, Float.NaN, 0f, LocomotionMode.DRIVE, 10f);
+        var joint = assertInstanceOf(New6Dof.class, root.listJoints()[0]);
+        float expected = 2f * 9.80665f / 10f;
+        assertEquals(expected, joint.getRotationMotor(1).get(MotorParam.TargetVelocity), 1e-5f);
+        assertEquals(84f, joint.getRotationMotor(1).get(MotorParam.MaxMotorForce));
+        constraint.release();
+    }
+
+    @Test
+    void steeringServoDoesNotTurnAnimatedPitchIntoRootRoll() {
+        space.setGravity(Vector3f.ZERO);
+        var pose = new Transform(Vector3f.ZERO,
+                new Quaternion().fromAngles((float) Math.toRadians(30f), 0f, 0f));
+        root.setPhysicsRotation(new Quaternion(0f, 1f, 0f, 0f).mult(pose.getRotation()));
+        space.addCollisionObject(root);
+        var locomotion = new ArmsFrame.Locomotion(
+                ArmsFrame.Mode.DEFAULT, new ArmsFrame.Mode(120f, (float) Math.toRadians(360f)));
+        var constraint = new MechaRootConstraint(controller, root, locomotion);
+        constraint.enter(space);
+
+        float peakRoll = 0f;
+        for (int tick = -50; tick < 200; tick++) {
+            if (tick == 0) {
+                controller.setPhysicsRotation(new Quaternion().fromAngles(
+                        0f, (float) Math.toRadians(-90f), 0f));
+            }
+            constraint.followControllerStep(pose, Float.NaN, 0f, LocomotionMode.DRIVE);
+            space.update(0.01f, 0);
+            if (tick >= 0) {
+                var rotation = root.getPhysicsRotationMatrix(new Matrix3f());
+                float roll = (float) Math.toDegrees(Math.asin(
+                        Math.min(1f, Math.abs(rotation.get(1, 0)))));
+                peakRoll = Math.max(peakRoll, roll);
+            }
+        }
+
+        assertTrue(peakRoll < 1f, "yaw steering introduced " + peakRoll + " degrees of root roll");
+        constraint.leave(space);
         constraint.release();
     }
 

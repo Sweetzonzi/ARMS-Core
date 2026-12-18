@@ -3,6 +3,7 @@ package io.github.sweetzonzi.arms_core.common.control;
 import cn.solarmoon.spark_core.gas.GameplayTagContainer;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
+import com.jme3.math.Quaternion;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
@@ -18,6 +19,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActio
 import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
 import io.github.sweetzonzi.arms_core.util.control.GearResponse;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
+import jme3utilities.math.MyQuaternion;
 import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
 
@@ -222,6 +224,12 @@ public class MechaControl {
     private volatile Vec3 clientLookWorld = Vec3.ZERO;
     private volatile float clientBodyYaw;
     private boolean turningForInteraction;
+    private boolean vehicleAiming;
+    private boolean vehicleSteering;
+    private float wheelThrottle;
+    private boolean wheelControlEnabled;
+    private final Vector3f wheelForward = new Vector3f();
+    private final Quaternion wheelRotation = new Quaternion();
 
     /**
      * 发布客户端本地观察方向与同步机体偏航。只在没有身体的客户端实例上生效，
@@ -447,7 +455,7 @@ public class MechaControl {
         if (hasBody()) frameLogic(dt);
     }
 
-    /** 动画与行走力共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
+    /** 动画与地面驱动共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
     public void finishPhysicsStep(float dt) {
         Rotations look = hasBody()
                 ? (conditionSnapshot.isDead() ? REST_HEAD
@@ -457,14 +465,7 @@ public class MechaControl {
         presentation.setHeadRotation(headRotation);
         presentation.progress(dt);
 
-        if (hasBody()) {
-            if (getCurrentLocomotionMode() == LocomotionMode.WALK) {
-                pushDriveInput(dt);
-            } else {
-                driveWeights = null;
-                body.clearDriveInput();
-            }
-        }
+        if (hasBody()) pushDriveInput(dt);
     }
 
     /**
@@ -556,8 +557,9 @@ public class MechaControl {
         float safeDt = Math.max(dt, 1.0e-6f);
         int available = refreshAvailableLocomotionModes();
         variables.set(LOCOMOTION_MODES, available);
-        // 同一步只读一次连续快照，先确定朝向再投影机体局部量。
-        applyFacing(snap);
+        // 步行按目标朝向投影，行驶先解码镜头按键，待移动许可确定后再更新车头。
+        boolean wasDriving = getCurrentLocomotionMode() == LocomotionMode.DRIVE;
+        if (!wasDriving) applyFacing(snap);
         writeStateInputs(available != 0, snap);
 
         // —— 2. 事件广播到当前活跃状态树 ——
@@ -572,6 +574,12 @@ public class MechaControl {
 
         // —— 4. 按旁路/反向模式转发输入到控制器 ——
         forwardInput(snap);
+        if (getCurrentLocomotionMode() == LocomotionMode.DRIVE) {
+            applyDriveFacing(snap);
+        } else {
+            vehicleAiming = vehicleSteering = false;
+            if (wasDriving) applyFacing(snap);
+        }
 
         // —— 状态变化日志 ——
         logStateChanges();
@@ -603,14 +611,19 @@ public class MechaControl {
     }
 
     /**
-     * 发布机体局部输入供状态树使用，物理移动直接使用世界方向。
+     * 发布步行局部方向或行驶按键分量。瞄准时纯转向不会触发前进步态。
      * @param mobile 是否具有可用运动模式
      * @param snap 本物理步的连续输入
      */
     private void writeStateInputs(boolean mobile, MechaConditionSnapshot snap) {
         var move = snap.moveWorld();
-        boolean hasInput = move.present();
-        double yaw = body.getCurrentYaw();
+        boolean driving = getCurrentLocomotionMode() == LocomotionMode.DRIVE;
+        // 纯差速原地转向维持双轮着地的待机姿态，横向输入仍可供表现层读取。
+        boolean hasInput = driving && snap.facingWorld().present()
+                ? DriveIntent.aimedThrottle(move, snap.facingWorld()) != 0 : move.present();
+        double yaw = driving
+                ? Math.toRadians((snap.facingWorld().present() ? snap.facingWorld() : move).yawDegrees())
+                : body.getCurrentYaw();
         double sin = Math.sin(yaw), cos = Math.cos(yaw);
         variables.set(StateVariableKeys.INPUT_FORWARD, (float) (move.z() * cos - move.x() * sin));
         variables.set(StateVariableKeys.INPUT_STRAFE, (float) (move.x() * cos + move.z() * sin));
@@ -664,6 +677,38 @@ public class MechaControl {
     // ==========================================
     // 朝向与输入转发（私有）
     // ==========================================
+
+    /**
+     * 从上一步的根刚体读取实际车头，扣除动画在根上方叠加的倾斜与扭身。
+     * 瞄准时头部独立追踪视线，方向键松开后锁住释放瞬间的车头。
+     */
+    private void applyDriveFacing(MechaConditionSnapshot snap) {
+        turningForInteraction = false;
+        float held = (float) Math.toDegrees(body.getCurrentYaw());
+        var root = locomotion.reference();
+        float actual = held;
+        if (root != null) {
+            root.body.getPhysicsRotation(wheelRotation);
+            var local = rootPose.sample(root).getRotation();
+            wheelRotation.multLocal(local.inverse());
+            MyQuaternion.rotate(wheelRotation, Vector3f.UNIT_Z, wheelForward).negateLocal();
+            if (Math.hypot(wheelForward.x, wheelForward.z) > 1e-5) {
+                actual = (float) Math.toDegrees(Math.atan2(-wheelForward.x, wheelForward.z));
+            }
+        }
+        double radians = Math.toRadians(actual);
+        wheelForward.set((float) -Math.sin(radians), 0, (float) Math.cos(radians));
+        boolean aiming = snap.facingWorld().present();
+        wheelControlEnabled = !snap.isDead() && (bypassObservation || canMove());
+        var intent = DriveIntent.resolve(wheelControlEnabled ? snap.moveWorld() : WorldDirection.NONE,
+                snap.facingWorld(), actual, held, vehicleSteering || aiming && !vehicleAiming,
+                attr.locomotion().drive().steeringSpeedAt(body.getHSpeed()));
+        vehicleAiming = aiming;
+        vehicleSteering = intent.steering();
+        wheelThrottle = intent.throttle();
+        body.setBodyYaw(intent.yaw());
+        headRotation = snap.isDead() ? REST_HEAD : solveHead(actual, snap.lookWorld(), snap.glanceWorld());
+    }
 
     /**
      * 显式朝向优先，自由移动时整机对准移动方向，静止或死亡时保留末次朝向。
@@ -794,9 +839,8 @@ public class MechaControl {
     /**
      * 把本步的驱动输入交给控制器：有效驱动源 + 按当前档位递推的权重。
      *
-     * <p>所有模式失效时提交空驱动列表。未绑定部件且允许步行的独立控制器可使用旧力律。
-     * 权重状态同时作废，下次建立出力从零开始。响应只作用于主动地面驱动请求，
-     * 重力、碰撞与推进器不经过这层低通。
+     * <p>步行按连通腿汇总，轮履在施力时再筛选实际接地的轮组。两种模式共享档位响应，
+     * 全部失效后清空权重，下次从零开始建立出力。重力、碰撞与推进器不经过这层低通。
      *
      * @param dt 物理步长（s）
      */
@@ -806,8 +850,9 @@ public class MechaControl {
             body.setDriveInput(List.of(), GearResponse.zeroWeights());
             return;
         }
+        boolean driving = getCurrentLocomotionMode() == LocomotionMode.DRIVE;
         List<LegDriveAttr> attrs = locomotion.walkingLegs();
-        if (attrs.isEmpty()) {
+        if (!driving && attrs.isEmpty()) {
             driveWeights = null;
             body.clearDriveInput();
             return;
@@ -820,7 +865,11 @@ public class MechaControl {
             driveWeights = GearResponse.step(driveWeights,
                     GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU), target);
         }
-        body.setDriveInput(attrs, driveWeights);
+        if (driving) {
+            body.setWheelInput(locomotion, wheelForward, wheelThrottle, wheelControlEnabled, driveWeights);
+        } else {
+            body.setDriveInput(attrs, driveWeights);
+        }
     }
 
     // ==========================================

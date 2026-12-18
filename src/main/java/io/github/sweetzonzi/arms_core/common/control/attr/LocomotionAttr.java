@@ -29,27 +29,44 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
         }, support -> Map.of("sub_part", support.subPart, "hit_box", support.hitBox));
     }
 
+    private static final Codec<Float> FORCE = Codec.floatRange(0f, Float.MAX_VALUE);
+    private static final Codec<Float> SPEED = Codec.floatRange(Float.MIN_VALUE, Float.MAX_VALUE);
+
+    /** 两种模式共用平铺字段。制动力跟随本件解析出的最大力，显式零允许松键滑行。 */
+    private static MapCodec<LegDriveAttr> legFields(LegDriveAttr defaults) {
+        return RecordCodecBuilder.mapCodec(i -> i.group(
+                FORCE.optionalFieldOf("max_force", defaults.maxForce()).forGetter(LegDriveAttr::maxForce),
+                FORCE.optionalFieldOf("drag_limit", defaults.dragLimit()).forGetter(LegDriveAttr::dragLimit),
+                SPEED.optionalFieldOf("walk_speed", defaults.walkSpeed()).forGetter(LegDriveAttr::walkSpeed),
+                SPEED.optionalFieldOf("jog_speed", defaults.jogSpeed()).forGetter(LegDriveAttr::jogSpeed),
+                SPEED.optionalFieldOf("sprint_speed", defaults.sprintSpeed()).forGetter(LegDriveAttr::sprintSpeed),
+                Codec.floatRange(0f, 1f).optionalFieldOf("brake_assist", defaults.brakeAssist())
+                        .forGetter(LegDriveAttr::brakeAssist),
+                FORCE.optionalFieldOf("brake_force").forGetter(leg -> leg.brakeForce() == leg.maxForce()
+                        ? Optional.empty() : Optional.of(leg.brakeForce()))
+        ).apply(i, (force, drag, walk, jog, sprint, assist, brake) ->
+                new LegDriveAttr(force, drag, walk, jog, sprint, assist, brake.orElse(force))));
+    }
+
     public record Walk(List<String> supports, LegDriveAttr leg) {
-        private static final Codec<Float> FORCE = Codec.floatRange(0f, Float.MAX_VALUE);
-        private static final Codec<Float> SPEED = Codec.floatRange(Float.MIN_VALUE, Float.MAX_VALUE);
-        private static final MapCodec<LegDriveAttr> LEG = RecordCodecBuilder.mapCodec(i -> i.group(
-                FORCE.optionalFieldOf("max_force", DEFAULT_LEG.maxForce()).forGetter(LegDriveAttr::maxForce),
-                FORCE.optionalFieldOf("drag_limit", DEFAULT_LEG.dragLimit()).forGetter(LegDriveAttr::dragLimit),
-                SPEED.optionalFieldOf("walk_speed", DEFAULT_LEG.walkSpeed()).forGetter(LegDriveAttr::walkSpeed),
-                SPEED.optionalFieldOf("jog_speed", DEFAULT_LEG.jogSpeed()).forGetter(LegDriveAttr::jogSpeed),
-                SPEED.optionalFieldOf("sprint_speed", DEFAULT_LEG.sprintSpeed()).forGetter(LegDriveAttr::sprintSpeed),
-                Codec.floatRange(0f, 1f).optionalFieldOf("brake_assist", DEFAULT_LEG.brakeAssist())
-                        .forGetter(LegDriveAttr::brakeAssist)
-        ).apply(i, LegDriveAttr::new));
         static final Codec<Walk> CODEC = RecordCodecBuilder.create(i -> i.group(
                 NAME.listOf().optionalFieldOf("supports", List.of()).forGetter(Walk::supports),
-                LEG.forGetter(Walk::leg)
+                legFields(DEFAULT_LEG).forGetter(Walk::leg)
         ).apply(i, Walk::new));
     }
 
-    public record Drive(List<String> supports) {
-        static final Codec<Drive> CODEC = NAME.listOf().optionalFieldOf("supports", List.of())
-                .xmap(Drive::new, Drive::supports).codec();
+    /** 一个部件的全部接地轮履共享一份动力。 */
+    public record Drive(List<String> supports, LegDriveAttr leg) {
+        private static final LegDriveAttr DEFAULT = new LegDriveAttr(350f, 100f, 3f, 10f, 20f, 0.3f);
+
+        public Drive(List<String> supports) {
+            this(supports, DEFAULT);
+        }
+
+        static final Codec<Drive> CODEC = RecordCodecBuilder.create(i -> i.group(
+                NAME.listOf().optionalFieldOf("supports", List.of()).forGetter(Drive::supports),
+                legFields(DEFAULT).forGetter(Drive::leg)
+        ).apply(i, Drive::new));
     }
 
     private static final Codec<LocomotionAttr> CODEC = RecordCodecBuilder.<LocomotionAttr>create(i -> i.group(

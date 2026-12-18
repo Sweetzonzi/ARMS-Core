@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.common.part;
 
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -35,10 +36,15 @@ class ArmsFrameTest {
         assertEquals("default", decoded.parts().get("torso").variant());
         assertEquals("left", decoded.parts().get("leg").variant());
         assertEquals(500f, decoded.locomotion().walk().steeringTorque());
-        assertEquals(360f, decoded.locomotion().walk().steeringSpeed());
+        assertEquals(Math.toRadians(360f), decoded.locomotion().walk().steeringSpeed(), 1e-5);
+        assertEquals(0.6f, decoded.locomotion().walk().stepHeight());
         assertEquals(500f, decoded.locomotion().drive().steeringTorque());
-        assertEquals(decoded, ArmsFrame.CODEC.parse(JsonOps.INSTANCE,
-                ArmsFrame.CODEC.encodeStart(JsonOps.INSTANCE, decoded).getOrThrow()).getOrThrow());
+        assertEquals(1.2f, decoded.locomotion().drive().stepHeight());
+        var defaultControl = MechaControlAttr.forCharacter(decoded.locomotion());
+        assertEquals(0.6f, defaultControl.stepHeight(false));
+        assertEquals(1.2f, defaultControl.stepHeight(true));
+        var encodedDefault = ArmsFrame.CODEC.encodeStart(JsonOps.INSTANCE, decoded).getOrThrow();
+        assertEquals(decoded, ArmsFrame.CODEC.parse(JsonOps.INSTANCE, encodedDefault).getOrThrow());
 
         json.addProperty("core_height_offset", -0.25f);
         var offsetFrame = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
@@ -48,17 +54,47 @@ class ArmsFrameTest {
         json.remove("core_height_offset");
 
         json.add("locomotion", JsonParser.parseString("""
-                {"walk":{"steering_torque":42,"steering_speed":90},
-                 "drive":{"steering_torque":84,"steering_speed":180}}
+                {"walk":{"steering_torque":42,"steering_speed":90,"step_height":0.45},
+                 "drive":{"steering_torque":84,"steering_speed":180,"step_height":1.2}}
                 """));
         var locomotionFrame = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
         assertEquals(42f, locomotionFrame.locomotion().walk().steeringTorque());
-        assertEquals(90f, locomotionFrame.locomotion().walk().steeringSpeed());
+        assertEquals(Math.toRadians(90f), locomotionFrame.locomotion().walk().steeringSpeed(), 1e-6);
+        assertEquals(0.45f, locomotionFrame.locomotion().walk().stepHeight());
         assertEquals(84f, locomotionFrame.locomotion().drive().steeringTorque());
-        assertEquals(180f, locomotionFrame.locomotion().drive().steeringSpeed());
+        assertEquals(Math.toRadians(180f), locomotionFrame.locomotion().drive().steeringSpeed(), 1e-6);
+        assertEquals(1.2f, locomotionFrame.locomotion().drive().stepHeight());
+        var configuredControl = MechaControlAttr.forCharacter(locomotionFrame.locomotion());
+        assertEquals(0.45f, configuredControl.stepHeight(false));
+        assertEquals(1.2f, configuredControl.stepHeight(true));
+        var encodedLocomotion = ArmsFrame.CODEC.encodeStart(JsonOps.INSTANCE, locomotionFrame).getOrThrow()
+                .getAsJsonObject().getAsJsonObject("locomotion");
+        assertEquals(90f, encodedLocomotion.getAsJsonObject("walk")
+                .get("steering_speed").getAsFloat(), 1e-4f, "内容包编码继续使用度每秒");
+        json.add("locomotion", JsonParser.parseString("""
+                {"walk":{"steering_torque":42,"steering_speed":90},
+                 "drive":{"steering_torque":84,"steering_speed":180,
+                           "max_lateral_g":2,"lateral_assist":0.5,"step_height":1.2}}
+                """));
+        locomotionFrame = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
+        assertEquals(42f, locomotionFrame.locomotion().walk().steeringTorque());
+        assertEquals(Math.toRadians(90f), locomotionFrame.locomotion().walk().steeringSpeed(), 1e-6);
+        assertEquals(84f, locomotionFrame.locomotion().drive().steeringTorque());
+        assertEquals(Math.toRadians(180f), locomotionFrame.locomotion().drive().steeringSpeed(), 1e-6);
+        assertEquals(2f, locomotionFrame.locomotion().drive().maxLateralG());
+        assertEquals(0.5f, locomotionFrame.locomotion().drive().lateralAssist());
+        assertEquals(1.2f, locomotionFrame.locomotion().drive().stepHeight());
+        assertEquals(2f * 9.80665f / 10f,
+                locomotionFrame.locomotion().drive().steeringSpeedAt(10f), 1e-5f);
+        json.add("locomotion", JsonParser.parseString("""
+                {"drive":{"max_lateral_g":2,"lateral_assist":1.1}}
+                """));
+        assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).error().isPresent());
         json.add("locomotion", JsonParser.parseString("{\"walk\":{\"steering_torque\":-1}}"));
         assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).error().isPresent());
         json.add("locomotion", JsonParser.parseString("{\"walk\":{\"steering_speed\":-0.1}}"));
+        assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).error().isPresent());
+        json.add("locomotion", JsonParser.parseString("{\"drive\":{\"step_height\":-0.1}}"));
         assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).error().isPresent());
         json.remove("locomotion");
 

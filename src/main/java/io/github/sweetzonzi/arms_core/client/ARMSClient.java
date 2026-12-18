@@ -7,6 +7,7 @@ import net.minecraft.world.phys.HitResult;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
@@ -342,6 +343,11 @@ public final class ARMSClient {
                 ? (aimFacing.present() ? aimFacing : front) : WorldDirection.NONE;
         if (active == null || mc.screen != null) interactionTicks = 0;
         else if (player.isUsingItem() || mc.gameMode != null && mc.gameMode.isDestroying()) interactionTicks = INTERACTION_HOLD;
+        // 瞄准行驶时服务端用 facing 解出键盘两轴。近距离准星有视差，轴基准必须与 move 共用镜头偏航。
+        if (active != null && facing.present()
+                && LocomotionMode.DRIVE.molangName().equals(active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODE))) {
+            facing = front;
+        }
         boolean interacting = interactionTicks > 0;
         if (interacting) interactionTicks--;
         Vec3 glance = active != null && !isAiming(active) && !interacting

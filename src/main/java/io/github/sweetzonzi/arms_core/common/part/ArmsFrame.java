@@ -24,6 +24,12 @@ import java.util.Set;
 /** 素体的静态装配定义；成员名只在当前定义内寻址。 */
 public record ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections,
                         boolean autoHeadRotation, Locomotion locomotion) {
+    private static final class AngularRateCodec {
+        /** Content packs express angular rates in degrees per second; runtime values use radians per second. */
+        private static final Codec<Float> RADIANS_PER_SECOND = Codec.FLOAT.xmap(
+                degrees -> (float) Math.toRadians(degrees),
+                radians -> (float) Math.toDegrees(radians));
+    }
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "名称不能为空") : DataResult.success(name));
     public static final Codec<ArmsFrame> CODEC = RecordCodecBuilder.<ArmsFrame>create(instance -> instance.group(
@@ -49,12 +55,17 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
     }
 
     /** 按模式组织行动控制参数，便于不同移动方式独立调校。 */
-    public record Locomotion(Mode walk, Mode drive) {
-        public static final Locomotion DEFAULT = new Locomotion(Mode.DEFAULT, Mode.DEFAULT);
+    public record Locomotion(Mode walk, DriveMode drive) {
+        public static final Locomotion DEFAULT = new Locomotion(Mode.DEFAULT, DriveMode.DEFAULT);
         public static final Codec<Locomotion> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 Mode.CODEC.optionalFieldOf("walk", Mode.DEFAULT).forGetter(Locomotion::walk),
-                Mode.CODEC.optionalFieldOf("drive", Mode.DEFAULT).forGetter(Locomotion::drive)
+                DriveMode.CODEC.optionalFieldOf("drive", DriveMode.DEFAULT).forGetter(Locomotion::drive)
         ).apply(instance, Locomotion::new));
+
+        public Locomotion(Mode walk, Mode drive) {
+            this(walk, new DriveMode(drive.steeringTorque(), drive.steeringSpeed(),
+                    DriveMode.DEFAULT.maxLateralG(), DriveMode.DEFAULT.lateralAssist()));
+        }
 
         public Locomotion {
             java.util.Objects.requireNonNull(walk, "walk");
@@ -62,12 +73,16 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         }
     }
 
-    /** 单种行动模式的转向伺服参数。力矩单位为 N·m，角速度单位为 °/s，与 MM 内容包保持一致。 */
-    public record Mode(float steeringTorque, float steeringSpeed) {
-        public static final Mode DEFAULT = new Mode(500f, 360f);
+    /** 单种行动模式的转向伺服参数。力矩单位为 N·m，角速度在运行时以 rad/s 表示。 */
+    public record Mode(float steeringTorque, float steeringSpeed, float stepHeight) {
+        public static final Mode DEFAULT = new Mode(500f, (float) Math.toRadians(360f), 0.6f);
+        public Mode(float steeringTorque, float steeringSpeed) {
+            this(steeringTorque, steeringSpeed, DEFAULT.stepHeight);
+        }
         public static final Codec<Mode> CODEC = RecordCodecBuilder.<Mode>create(instance -> instance.group(
                 Codec.FLOAT.optionalFieldOf("steering_torque", DEFAULT.steeringTorque).forGetter(Mode::steeringTorque),
-                Codec.FLOAT.optionalFieldOf("steering_speed", DEFAULT.steeringSpeed).forGetter(Mode::steeringSpeed)
+                AngularRateCodec.RADIANS_PER_SECOND.optionalFieldOf("steering_speed", DEFAULT.steeringSpeed).forGetter(Mode::steeringSpeed),
+                Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("step_height", DEFAULT.stepHeight).forGetter(Mode::stepHeight)
         ).apply(instance, Mode::new)).validate(value -> value.validate());
 
         private DataResult<Mode> validate() {
@@ -77,7 +92,56 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
             if (!Float.isFinite(steeringSpeed) || steeringSpeed < 0f) {
                 return DataResult.error(() -> "steering_speed 必须是有限的非负角速度");
             }
+            if (!Float.isFinite(stepHeight) || stepHeight < 0f) {
+                return DataResult.error(() -> "step_height 必须是有限的非负高度");
+            }
             return DataResult.success(this);
+        }
+    }
+
+    /** 轮履转向辅助，最大侧向过载按 g 倍数配置，侧向辅助按所需向心力比例配置。 */
+    public record DriveMode(float steeringTorque, float steeringSpeed, float maxLateralG, float lateralAssist,
+                            float stepHeight) {
+        public static final DriveMode DEFAULT = new DriveMode(500f, (float) Math.toRadians(360f), 2f, 0.5f, 1.2f);
+        public DriveMode(float steeringTorque, float steeringSpeed, float maxLateralG, float lateralAssist) {
+            this(steeringTorque, steeringSpeed, maxLateralG, lateralAssist, DEFAULT.stepHeight);
+        }
+        public static final Codec<DriveMode> CODEC = RecordCodecBuilder.<DriveMode>create(instance -> instance.group(
+                Codec.FLOAT.optionalFieldOf("steering_torque", DEFAULT.steeringTorque).forGetter(DriveMode::steeringTorque),
+                AngularRateCodec.RADIANS_PER_SECOND.optionalFieldOf("steering_speed", DEFAULT.steeringSpeed).forGetter(DriveMode::steeringSpeed),
+                Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("max_lateral_g", DEFAULT.maxLateralG)
+                        .forGetter(DriveMode::maxLateralG),
+                Codec.floatRange(0f, 1f).optionalFieldOf("lateral_assist", DEFAULT.lateralAssist)
+                        .forGetter(DriveMode::lateralAssist),
+                Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("step_height", DEFAULT.stepHeight)
+                        .forGetter(DriveMode::stepHeight)
+        ).apply(instance, DriveMode::new)).validate(value -> value.validate());
+
+        private DataResult<DriveMode> validate() {
+            if (!Float.isFinite(steeringTorque) || steeringTorque < 0f) {
+                return DataResult.error(() -> "steering_torque 必须是有限的非负力矩");
+            }
+            if (!Float.isFinite(steeringSpeed) || steeringSpeed < 0f) {
+                return DataResult.error(() -> "steering_speed 必须是有限的非负角速度");
+            }
+            if (!Float.isFinite(maxLateralG) || maxLateralG < 0f) {
+                return DataResult.error(() -> "max_lateral_g 必须是有限的非负过载");
+            }
+            if (!Float.isFinite(lateralAssist) || lateralAssist < 0f || lateralAssist > 1f) {
+                return DataResult.error(() -> "lateral_assist 必须在 0 到 1 之间");
+            }
+            if (!Float.isFinite(stepHeight) || stepHeight < 0f) {
+                return DataResult.error(() -> "step_height 必须是有限的非负高度");
+            }
+            return DataResult.success(this);
+        }
+
+        /** 按最大侧向过载收紧轮履转向角速度，输入输出均使用 SI 单位。 */
+        public float steeringSpeedAt(float speed) {
+            if (!(speed > 1e-4f)) return steeringSpeed;
+            if (maxLateralG == 0f) return 0f;
+            float lateralLimitedRate = maxLateralG * 9.80665f / speed;
+            return Math.min(steeringSpeed, lateralLimitedRate);
         }
     }
 

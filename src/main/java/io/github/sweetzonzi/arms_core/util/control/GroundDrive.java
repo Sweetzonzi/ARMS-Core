@@ -79,12 +79,12 @@ public final class GroundDrive {
                                 double muPairBase, double effectiveLoad, double gravity) {
         double capability = 0.0;
         for (LegDriveAttr attr : attrs) {
-            capability += attr.maxForce();
+            capability += hasMoveInput ? attr.maxForce() : attr.brakeForce();
         }
         double adhesion = ContactBudget.adhesionImpulse(muPairBase, effectiveLoad, dt);
         double holdBound = ContactBudget.holdSpeedBound(capability, mass, dt, muPairBase, gravity);
         double speed = hasMoveInput ? Math.hypot(alongSpeed, sideSpeed) : Math.abs(alongSpeed);
-        double assistWeight = brakeAssistWeight(attrs, capability, speed);
+        double assistWeight = brakeAssistWeight(attrs, capability, speed, hasMoveInput);
 
         if (hasMoveInput) {
             double blended = GearResponse.blendedForce(attrs, weights, alongSpeed);
@@ -108,22 +108,27 @@ public final class GroundDrive {
         return new Plan(0.0, 0.0, assistedBrake, holdBound);
     }
 
-    /** 按最大力加权逐 Part 的辅助比例；完整相对速率使高速前进时的小侧滑也走基础模型。 */
-    private static double brakeAssistWeight(List<LegDriveAttr> attrs, double capability, double speed) {
+    /** 按当前轴的力上限加权逐 Part 的辅助比例；完整相对速率使高速前进时的小侧滑也走基础模型。 */
+    private static double brakeAssistWeight(List<LegDriveAttr> attrs, double capability, double speed, boolean hasMoveInput) {
         if (capability == 0.0) {
             return 0.0;
         }
         double weighted = 0.0;
         for (LegDriveAttr attr : attrs) {
-            double ratio = speed / attr.jogSpeed();
-            double squared = ratio * ratio;
-            weighted += attr.maxForce() * (double) attr.brakeAssist() * Math.exp(-squared * squared);
+            weighted += (hasMoveInput ? attr.maxForce() : attr.brakeForce()) * assistWeight(attr, speed);
         }
         return Math.min(weighted / capability, 1.0);
     }
 
+    /** 按部件常速档衰减辅助权重，轮履传入纵向速度，步行传入水平速率。 */
+    static double assistWeight(LegDriveAttr attr, double speed) {
+        double ratio = speed / attr.jogSpeed();
+        double squared = ratio * ratio;
+        return attr.brakeAssist() * Math.exp(-squared * squared);
+    }
+
     /** 两个制动分支均不超过本步动量；凸组合保持这一性质，无需再按基础附着或最大力裁剪。 */
-    private static double assistBrake(double base, double controlledSpeed, double weight,
+    static double assistBrake(double base, double controlledSpeed, double weight,
                                       double mass, double muPairBase, double dt) {
         if (weight == 0.0) {
             return base;

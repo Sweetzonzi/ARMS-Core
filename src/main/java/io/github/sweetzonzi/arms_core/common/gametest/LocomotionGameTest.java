@@ -10,16 +10,24 @@ import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
-import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
+import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMolangContext;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.HashMap;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -67,6 +75,86 @@ public final class LocomotionGameTest {
             core.disposeBody();
         }
         helper.succeed();
+    }
+
+    /** 由正式地形接触触发牵引。单独的控制器扫掠命中不能证明轮胎正在支撑。 */
+    @GameTest(template = "empty_platform", batch = "armsWheel", timeoutTicks = 3000)
+    public static void wheelTractionReleaseBrakeAndPivot(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(), ResourceLocation.parse("arms_core:regular_wheel"),
+                new Transform());
+        var host = helper.makeMockPlayer(GameType.CREATIVE);
+        // 远原点场地的单精度坐标分辨率可能超过轮径。近原点独立铺设实体路面并保存原方块。
+        var start = new BlockPos(57, 180, 73);
+        var floor = new HashMap<BlockPos, BlockState>();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 8; z++) {
+                var pos = start.offset(x, -1, z);
+                floor.put(pos, level.getBlockState(pos));
+                level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+            }
+        }
+        var center = new Vector3f(start.getX() + 0.5f, start.getY() + core.getControlAttr().height() / 2,
+                start.getZ() + 0.5f);
+        host.setPos(center.x, start.getY(), center.z);
+        ArmsCore.bindHostOf(host, core);
+        MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+        MechaCoreRegistry.enterPhysicsSpace(core, center);
+        var speed = new CompletableFuture<Float>();
+        var stopped = new CompletableFuture<Float>();
+        var turned = new CompletableFuture<Float>();
+        var right = MechaConditionSnapshot.builder().facingWorld(new WorldDirection(0, 1))
+                .moveWorld(new WorldDirection(-1, 0)).build();
+        var forward = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).build();
+        var idle = MechaConditionSnapshot.builder().build();
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待轮足入场"))
+                .thenExecute(() -> {
+                    // 从入场起按物理步排程，分别留出着地、姿态切换、起步和制停时间。
+                    physics.submitDelayedTask(PPhase.POST, 15, () -> {
+                        core.getMechaControl().postEvent(MechaEvent.TOGGLE_DRIVE);
+                        return null;
+                    });
+                    physics.submitDelayedTask(PPhase.POST, 80, () -> {
+                        core.writeConditionSnapshot(forward);
+                        return null;
+                    });
+                    physics.submitDelayedTask(PPhase.POST, 150, () -> {
+                        speed.complete(core.getBody().getLinearVelocity(null).z);
+                        core.writeConditionSnapshot(idle);
+                        return null;
+                    });
+                    physics.submitDelayedTask(PPhase.POST, 240, () -> {
+                        stopped.complete(core.getBody().getLinearVelocity(null).z);
+                        float before = wheelYaw(core);
+                        core.writeConditionSnapshot(right);
+                        physics.submitDelayedTask(PPhase.POST, 30, () -> {
+                            turned.complete(Mth.wrapDegrees(wheelYaw(core) - before));
+                            return null;
+                        });
+                        return null;
+                    });
+                })
+                .thenWaitUntil(() -> helper.assertTrue(turned.isDone(), "等待轮足加速、停车与转向"))
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(core.getLogicState().locomotionMode() == LocomotionMode.DRIVE,
+                                "未进入轮履模式 " + core.getLogicState() + " " + core.getBody().syncState());
+                        helper.assertTrue(turned.join() > 5f, "瞄准按 D 后车头应向右偏转，实际角度 " + turned.join());
+                        helper.assertTrue(speed.join() > 0.5f && Math.abs(stopped.join()) < speed.join() * 0.6f,
+                                "轮足应向前加速并在松键后减速，速度为 " + speed.join() + " -> " + stopped.join());
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                        floor.forEach(level::setBlockAndUpdate);
+                    }
+                }).thenSucceed();
+    }
+
+    /** 读取模型局部负 Z 对应的实际车头，避免把伺服目标误当成物理转角。 */
+    private static float wheelYaw(ArmsCore core) {
+        var axis = core.getRootSubPart().body.getPhysicsRotation(null).toRotationMatrix().mult(Vector3f.UNIT_Z, new Vector3f());
+        return (float) Math.toDegrees(Math.atan2(axis.x, -axis.z));
     }
 
     /** 未注册的轮足装配在物理线程手动推进，隔离自动步进和地形影响。 */

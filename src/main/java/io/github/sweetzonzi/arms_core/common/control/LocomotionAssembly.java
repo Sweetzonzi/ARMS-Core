@@ -12,6 +12,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
+import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
 import jme3utilities.math.MyQuaternion;
@@ -78,6 +79,14 @@ public final class LocomotionAssembly {
 
     private record Support(Node node, int modes, SupportShape shape) {}
 
+    /** 按部件归组，多个支持轮分摊同一条腿的出力，力臂取有效轮心的平均值。 */
+    private record WheelLeg(Node root, LegDriveAttr attr, List<Support> wheels) {}
+
+    private final List<WheelLeg> wheelLegs = new ArrayList<>();
+    private final List<WheelDrive.Leg> groundedLegs = new ArrayList<>();
+    private final Transform wheelPose = new Transform();
+    private final Vector3f wheelCenter = new Vector3f();
+
     private final Map<SubPart, Node> members = new IdentityHashMap<>();
     private final ArrayDeque<Node> pending = new ArrayDeque<>();
     private final List<Support> supports = new ArrayList<>();
@@ -97,6 +106,7 @@ public final class LocomotionAssembly {
     public void bind(SubPart reference, Collection<? extends AbstractPart<?>> parts, List<LegDriveAttr> legacyLegs) {
         members.clear();
         supports.clear();
+        wheelLegs.clear();
         for (var part : parts) {
             for (var child : part.subParts.values()) members.put(child, new Node(child));
         }
@@ -107,19 +117,23 @@ public final class LocomotionAssembly {
             var attr = body.type.locomotion(body.variantName);
             // 曾经依赖实体腿的控制器拆掉最后一条腿后也不能恢复兼容出力。
             declared |= attr.mask() != 0;
+            var wheels = new ArrayList<Support>();
             attr.supports().forEach((name, support) -> {
                 int mask = 0;
                 if (attr.walk().isPresent() && attr.walk().get().supports().contains(name)) mask |= LocomotionMode.WALK.bit();
                 if (attr.drive().isPresent() && attr.drive().get().supports().contains(name)) mask |= LocomotionMode.DRIVE.bit();
-                if (mask != 0) bindSupport(body, support, mask);
+                if (mask != 0) bindSupport(body, support, mask, wheels);
             });
+            if (!wheels.isEmpty()) {
+                wheelLegs.add(new WheelLeg(members.get(body.rootSubPart), attr.drive().orElseThrow().leg(), wheels));
+            }
         }
         usesFootShapes |= !supports.isEmpty();
         fallback = declared ? List.of() : List.copyOf(legacyLegs);
         refresh();
     }
 
-    private void bindSupport(BodyPart body, LocomotionAttr.Support support, int mask) {
+    private void bindSupport(BodyPart body, LocomotionAttr.Support support, int mask, List<Support> wheels) {
         var part = body.subParts.get(support.subPart());
         var node = members.get(part);
         String name = support.hitBox();
@@ -131,7 +145,9 @@ public final class LocomotionAssembly {
             if (!name.equals(part.attr.getHitBoxName(id))) continue;
             if (wheel && !part.isWheelSurface(id)) continue;
             var geometry = SupportShape.from(child, wheel ? part.getWheelRadius(id) : 0f);
-            supports.add(new Support(node, mask, geometry));
+            var bound = new Support(node, mask, geometry);
+            supports.add(bound);
+            if (wheel && LocomotionMode.DRIVE.availableIn(mask)) wheels.add(bound);
         }
         if (before == supports.size()) throw new IllegalArgumentException("找不到支撑形状 " + name);
     }
@@ -172,6 +188,32 @@ public final class LocomotionAssembly {
             legs.addAll(fallback);
         }
         return modes;
+    }
+
+    /**
+     * 读取物理步已确认的轮履支撑。动画几何只预测站高，牵引力臂取实际刚体位置。
+     * @param com 连通装配质心（m）
+     * @param forward 机体水平单位前轴
+     * @return 本步有效的轮足列表，下次采样时复用
+     */
+    List<WheelDrive.Leg> groundedWheels(Vector3f com, Vector3f forward) {
+        groundedLegs.clear();
+        for (var leg : wheelLegs) {
+            if (!leg.root.powered || leg.root.subPart.isDestroyed()) continue;
+            double arm = 0;
+            int count = 0;
+            for (var wheel : leg.wheels) {
+                var part = wheel.node.subPart;
+                if (!wheel.node.powered || part.isDestroyed() || !part.isWheelSupported()) continue;
+                part.body.getTransform(wheelPose);
+                MyQuaternion.rotate(wheelPose.getRotation(), wheel.shape.points[0], wheelCenter)
+                        .addLocal(wheelPose.getTranslation());
+                arm += (wheelCenter.x - com.x) * forward.z - (wheelCenter.z - com.z) * forward.x;
+                count++;
+            }
+            if (count > 0) groundedLegs.add(new WheelDrive.Leg(leg.attr, arm / count));
+        }
+        return groundedLegs;
     }
 
     private void enqueue(Node node, boolean active) {

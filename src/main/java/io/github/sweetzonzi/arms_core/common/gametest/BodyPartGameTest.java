@@ -504,7 +504,8 @@ public final class BodyPartGameTest {
         // 伺服受素体转速限制，按转过目标角所需步数另留加减速时间。
         float speed = core.getControlAttr().locomotion().walk().steeringSpeed();
         if (!(speed > 0f)) throw new AssertionError("转向测试素体必须具备主动转向能力");
-        int steps = (int) Math.ceil(Math.abs(Mth.wrapDegrees(yaw - from)) * physics.getTps() / speed) + 12;
+        int steps = (int) Math.ceil(Math.toRadians(Math.abs(Mth.wrapDegrees(yaw - from)))
+                * physics.getTps() / speed) + 12;
         physics.submitImmediateTask(PPhase.POST, () -> {
             physics.submitDelayedTask(PPhase.POST, steps, () -> {
                 // 身体以前轴 -Z 读数，控制器以前轴 +Z 读数。

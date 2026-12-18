@@ -80,7 +80,7 @@ class DriveHandoffMeasurementTest {
     void springPreloadAndLift() {
         float g = 9.81f;
         assertEquals(0f, MechaCharacter.hipForce(MASS, 0f, 0f, g));
-        assertEquals(MASS * 0.5f * g, MechaCharacter.hipForce(MASS, 1f, 0f, g), 1e-4f);
+        assertEquals(MASS * g, MechaCharacter.hipForce(MASS, 1f, 0f, g), 1e-4f);
         assertEquals(-MASS * 0.25f * g, MechaCharacter.hipForce(MASS, -1f, -5f, g), 1e-4f);
         assertEquals(0f, MechaCharacter.hipForce(MASS, 0.25f, -1f, g));
     }
