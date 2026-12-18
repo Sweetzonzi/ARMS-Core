@@ -31,6 +31,8 @@ import static io.github.sweetzonzi.arms_core.client.camera.CameraProfile.*;
 @EventBusSubscriber(modid = ARMS.MOD_ID, value = Dist.CLIENT)
 public final class MechaCameraController {
     private static final boolean LATERAL_LOOK_AHEAD = false;
+    /** 髋部根零件下陷时抬高镜头跟随点。 */
+    private static final double FOLLOW_TARGET_Y_OFFSET = 0.5;
     private static final Vector3f SAMPLE = new Vector3f();
     private static int side = 1;
     private static Camera positioned;
@@ -191,11 +193,11 @@ public final class MechaCameraController {
         positioned = null;
         ArmsCore core = activeCore(mc);
         if (core == null || !camera.isDetached() || camera.getEntity() != mc.player
-                || !core.lerpPresentationPosition((float) event.getPartialTick(), SAMPLE) || !SAMPLE.isFinite()) {
+                || !core.lerpPresentationRootPosition((float) event.getPartialTick(), SAMPLE) || !SAMPLE.isFinite()) {
             current = null;
             return;
         }
-        Vec3 center = new Vec3(SAMPLE);
+        Vec3 center = new Vec3(SAMPLE.x, SAMPLE.y + FOLLOW_TARGET_Y_OFFSET, SAMPLE.z);
         long now = System.nanoTime();
         if (current == null || current.owner != core || center.distanceToSqr(current.previous) > 64
                 || now - current.lastTime > 500_000_000L) {

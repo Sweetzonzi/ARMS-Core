@@ -586,6 +586,19 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         return true;
     }
 
+    /** 取呈现区间内运动参考根零件的实际位置，供相机跟随物理机体。 */
+    public boolean lerpPresentationRootPosition(float partialTick, org.joml.@NotNull Vector3f dest) {
+        PoseDelayBuffer buffer = this.presentationPose;
+        if (buffer == null || !buffer.hasSample()) return false;
+        SubPart root = getRootSubPart();
+        Vector3f from = root.oldTransform.getTranslation();
+        Vector3f to = root.transform.getTranslation();
+        dest.set(from.x + (to.x - from.x) * partialTick,
+                from.y + (to.y - from.y) * partialTick,
+                from.z + (to.z - from.z) * partialTick);
+        return true;
+    }
+
     /**
      * 取呈现区间的插值朝向（度，归约到 {@code [-180, 180)}）。
      * <p>
