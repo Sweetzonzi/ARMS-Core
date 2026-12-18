@@ -50,7 +50,10 @@ class BodyPartLocomotionTest {
         var part = new JsonObject();
         var leg = variant();
         part.add("variants", leg);
-        assertEquals(0, BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow().locomotionModes("default"));
+        part.addProperty("gravity_factor", 2.5);
+        var single = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow();
+        assertEquals(0, single.locomotionModes("default"));
+        assertEquals(2.5f, single.getGravityFactor());
         leg.add("locomotion_modes", JsonParser.parseString("[\"walk\"]"));
         assertEquals(1, BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow().locomotionModes("default"));
         var wheel = variant();
@@ -64,6 +67,7 @@ class BodyPartLocomotionTest {
         var decoded = BodyPartType.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow();
         assertEquals(1, decoded.locomotionModes("ordinary"));
         assertEquals(3, decoded.locomotionModes("wheel"));
+        assertEquals(2.5f, decoded.getGravityFactor());
         wheel.add("locomotion_modes", JsonParser.parseString("[\"drvie\"]"));
         assertTrue(BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).error().isPresent());
     }

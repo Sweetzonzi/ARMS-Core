@@ -1,5 +1,6 @@
 {
   "type": "arms_core:body",
+  "gravity_factor": 1.25,
   "variants": {
     "left": {
       "model": "arms_core:regular",

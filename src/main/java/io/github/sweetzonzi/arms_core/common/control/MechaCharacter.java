@@ -498,7 +498,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         this.riding = riding;
         mass = motion.mass();
         if (!(mass > 0f)) throw new IllegalStateException("控制根必须连接到动态身体");
-        gravity = Math.abs(space.getGravity(tmp1).y);
+        // 各部件可按 PartType 的重力倍率或状态折减而有不同重力，整机取连通质量加权平均。
+        gravity = Math.abs(motion.gravity(tmp1).y);
         writeFacing();
         motion.velocity(velocity);
         motion.position(comStart);

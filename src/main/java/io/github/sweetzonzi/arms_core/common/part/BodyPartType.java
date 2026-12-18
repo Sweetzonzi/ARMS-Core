@@ -5,6 +5,7 @@ import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.attr.VariantAttr;
@@ -16,6 +17,9 @@ import java.util.Map;
 /** 身体部件的静态定义；变体、子结构和连接点沿用 MM 的格式。 */
 public final class BodyPartType extends AbstractPartType {
     public static final String KIND = "arms_core:body";
+
+    private record Definition(float gravityFactor, Map<String, BodyVariant> variants) {}
+
     /** 模式与 MM 的 model、sub_parts 等字段同级，仅在身体变体上解析。 */
     private record BodyVariant(VariantAttr attributes, LocomotionAttr locomotion) {
         static final Codec<BodyVariant> CODEC = Codec.mapPair(
@@ -25,39 +29,50 @@ public final class BodyPartType extends AbstractPartType {
                 variant -> Pair.of(variant.attributes, variant.locomotion)).codec();
     }
 
-    public static final Codec<BodyPartType> CODEC = Codec.either(BodyVariant.CODEC,
+    private static final Codec<Map<String, BodyVariant>> VARIANTS_CODEC = Codec.either(BodyVariant.CODEC,
                     Codec.unboundedMap(Codec.STRING, BodyVariant.CODEC))
             .xmap(either -> either.map(single -> Map.of("default", single), map -> map),
                     map -> map.size() == 1 && map.containsKey("default")
                             ? Either.left(map.get("default")) : Either.right(map))
-            .validate(map -> map.isEmpty() ? DataResult.error(() -> "身体部件至少需要一个变体") : DataResult.success(map))
-            .fieldOf("variants").codec().xmap(BodyPartType::fromVariants, BodyPartType::encodeVariants);
+            .validate(map -> map.isEmpty() ? DataResult.error(() -> "身体部件至少需要一个变体") : DataResult.success(map));
+
+    private static final Codec<Definition> DEFINITION_CODEC = RecordCodecBuilder.create(instance -> instance.group(
+            GRAVITY_FACTOR_CODEC.optionalFieldOf("gravity_factor", DEFAULT_GRAVITY_FACTOR).forGetter(Definition::gravityFactor),
+            VARIANTS_CODEC.fieldOf("variants").forGetter(Definition::variants)
+    ).apply(instance, Definition::new));
+
+    public static final Codec<BodyPartType> CODEC = DEFINITION_CODEC.xmap(
+            BodyPartType::fromDefinition, BodyPartType::encodeDefinition);
 
     private final Map<String, LocomotionAttr> movement;
 
     public BodyPartType(Map<String, VariantAttr> variants) {
-        this(variants, Map.of());
+        this(DEFAULT_GRAVITY_FACTOR, variants, Map.of());
     }
 
-    private BodyPartType(Map<String, VariantAttr> variants, Map<String, LocomotionAttr> movement) {
-        super(ResourceLocation.withDefaultNamespace("missingno"), true, 1, variants);
+    public BodyPartType(float gravityFactor, Map<String, VariantAttr> variants) {
+        this(gravityFactor, variants, Map.of());
+    }
+
+    private BodyPartType(float gravityFactor, Map<String, VariantAttr> variants, Map<String, LocomotionAttr> movement) {
+        super(ResourceLocation.withDefaultNamespace("missingno"), true, 1, gravityFactor, variants);
         this.movement = Map.copyOf(movement);
     }
 
-    private static BodyPartType fromVariants(Map<String, BodyVariant> definitions) {
+    private static BodyPartType fromDefinition(Definition definition) {
         var attributes = new LinkedHashMap<String, VariantAttr>();
         var movement = new LinkedHashMap<String, LocomotionAttr>();
-        definitions.forEach((name, variant) -> {
+        definition.variants().forEach((name, variant) -> {
             attributes.put(name, variant.attributes);
             movement.put(name, variant.locomotion);
         });
-        return new BodyPartType(attributes, movement);
+        return new BodyPartType(definition.gravityFactor(), attributes, movement);
     }
 
-    private Map<String, BodyVariant> encodeVariants() {
+    private Definition encodeDefinition() {
         var definitions = new LinkedHashMap<String, BodyVariant>();
         variants.forEach((name, attr) -> definitions.put(name, new BodyVariant(attr, locomotion(name))));
-        return definitions;
+        return new Definition(gravityFactor, definitions);
     }
 
     public LocomotionAttr locomotion(String variant) {

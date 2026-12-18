@@ -13,19 +13,25 @@ import java.util.List;
 final class AssemblyMotion {
     private final List<PhysicsRigidBody> bodies = new ArrayList<>();
     private final Vector3f tmp = new Vector3f();
+    /** 各连通动态成员所受重力按质量累加的合力加速度（m/s²）。 */
+    private final Vector3f gravitySum = new Vector3f();
     private float mass;
 
     /** 每次从根重新遍历，断开的部件不能再分到驱动力。 */
     void clear() {
         bodies.clear();
         mass = 0f;
+        gravitySum.zero();
     }
 
     /** 收录有惯性的成员。静态挂点和运动学代理没有可供控制的动量。 */
     void add(PhysicsRigidBody body) {
         if (!body.isDynamic()) return;
+        float bodyMass = body.getMass();
         bodies.add(body);
-        mass += body.getMass();
+        mass += bodyMass;
+        body.getGravity(tmp);
+        gravitySum.addLocal(tmp.multLocal(bodyMass));
     }
 
     /** 排除扫掠命中的自身肢体，避免把鞋底误判成甲板。 */
@@ -36,6 +42,14 @@ final class AssemblyMotion {
 
     /** 所有连通动态部件的总质量（kg），包括仍挂在身体上的损坏件。 */
     float mass() { return mass; }
+
+    /**
+     * 连通动态成员的质量加权平均重力加速度向量（m/s²）。
+     * 成员各自按类型倍率或折减状态写入刚体重力，因此整机有效重力不能直接取物理空间的世界值。
+     */
+    Vector3f gravity(Vector3f result) {
+        return mass > 0f ? result.set(gravitySum).divideLocal(mass) : result.zero();
+    }
 
     /**
      * 同一组成员的质量加权位置。相对首个成员的位置用 double 累加，避免世界大坐标下损失位移精度；
