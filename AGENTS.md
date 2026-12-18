@@ -132,6 +132,8 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 
 ## 代码架构要点
 
+修改逻辑状态机、表现图或动作同步时，先读[状态机包指南](src/main/java/io/github/sweetzonzi/arms_core/common/control/state/AGENTS.md)的「区分请求、瞬时事件和持续状态」和「事件交付与自愈」。服务端裁决运动，客户端按权威状态和必要的动作事件独立推进表现图。
+
 | 文件 | 职责 |
 |------|------|
 | `ARMS.java` | 模组入口，注册配置、服务端事件监听。 |
@@ -154,7 +156,7 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 | `common/control/attr/MechaBodyPreset.java` | 碰撞体几何的唯一来源（圆柱半径 / 全高 / `HALF_TOTAL` / 由脚底算控制器碰撞体中心 / 各姿态高度），服务端出生点与客户端锚点共用。 |
 | `common/control/attr/MechaModelPreset.java` | `FRAME_MODEL` 是 AllBody 的 bmpt 源骨架及动画集索引。部件模型与贴图取各自的零件定义。 |
 | `network/ARMSNetwork.java` | 载荷注册与协议版本串；四个载荷为下行 `ArmsCoreCreatePayload` / `ArmsCoreRemovePayload` / `MechaCoreSyncPayload` 与上行 `MechaInputPayload`。 |
-| `client/ARMSClient.java` | 客户端输入采集与上行发送（`ClientTickEvent.Pre`）。客户端不构造 KCC、不跑状态机。 |
+| `client/ARMSClient.java` | 客户端输入采集与上行发送（`ClientTickEvent.Pre`）。客户端不构造角色物理控制器，只运行表现层状态机。 |
 | `common/control/presentation/MechaBodyAnimation.java` | `ArmsCore` 两端各持有一个 AllBody 动画体，通过表现层编排器推进 bmpt 动画。服务端混合结果驱动关节，客户端混合结果提供装饰骨骼增量。接线见 `docs/BodyPart与素体装配实施方案.md` §6.3。 |
 | `client/MechaPlayerRenderer.java` | `RenderPlayerEvent.Pre` 中为绑定装配体的玩家发布头部朝向，取消玩家模型并绘制各零件。`renderBodyParts` 使用 SubPart 插值刚体矩阵和零件自身的模型姿态。 |
 | `common/control/presentation/` | 表现层编排（方案与落地差异见 `docs/表现层动画接入实现计划.md`）：`MechaAnimPresenter` 持有注入的 `List<IAnimatable<?>>`、四台 `MultiAnimStateMachine` 与常驻并行层（建立时把共用的状态变量容器注入 MoLang 上下文），按物理子步推进；`MechaPresentationGraphs` 是四张姿态图；`MechaAnimPreset` 是动画名映射与过渡时长；`MechaPlayAnimAction` 是 Java 可达的播放动作（引擎的 `PlayAnimAction` 因 Kotlin value class 参数在 Java 侧构造不出来）；`MechaAnimGroups` 是层号别名；`MechaMolangContext` 是内容包 `q.*` 的求值上下文（运动 / 朝向 / 头部 / 每 tick 位移 / 寿命 / 潜水与蹲伏两项，值的来源与线程约定见 `docs/MoLang查询面接入实现计划.md`）。presenter 通过 `IAnimatable` 使用装配体注入的目标。 |
@@ -250,7 +252,7 @@ git diff -U0 -- '*.java' | Select-String -Pattern '^\+.*(实测|原型实测|逐
 
 **要求只有两条。**
 
-1. **对外部依赖：可以读别的文档，但必须交叉引用。** 本文档的结论、判据、字段含义写在自己文内；引用别的文档或源码时给出可定位的坐标，分两种：**活引用**（指向当前代码）写「路径#符号」，符号取可唯一检索的声明名——`docs/X.md` 的节号、`../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/level/PhysicsLevel.kt#stepPhysics`、`common/control/MechaControl.java#frameLogic`；**历史快照**（指向某一版形态）写「路径:行 @ 提交」——`src/main/java/io/github/sweetzonzi/arms_core/common/ArmsCore.java:20 @ 93924d9`，可用 `git show 93924d9:<同一路径>` 复现。活引用不写行号：行号漂移是静默的，既不会报错也不会提示，转换后只会指向无关代码。符号必须**在源码里可检索**：Lombok 生成的 getter / setter 不出现在源码文本里，这类成员锚到它所在的**字段**——写字段名（`MechaCharacter.java#viewYaw`），不写 Lombok 生成的那个方法名。允许把支撑论述留在外部——读者顺着引用去读即可，但不给引用就引用，等于要求读者自己猜，属于违规。本条的外部引用部分只针对 `docs/` 与 `AGENTS.md`：代码注释与 Javadoc 不引 `docs/`，见上一节。
+1. **对外部依赖：可以读别的文档，但必须交叉引用。** 本文档的结论、判据、字段含义写在自己文内；引用别的文档或源码时给出可定位的坐标，分两种：**活引用**（指向当前代码）写「路径#符号」，符号取可唯一检索的声明名——`docs/X.md` 的节号、`../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/level/PhysicsLevel.kt#stepPhysics`、`common/control/MechaControl.java#frameLogic`；**历史快照**（指向某一版形态）写「路径:行 @ 提交」——`src/main/java/io/github/sweetzonzi/arms_core/common/ArmsCore.java:20 @ 93924d9`，可用 `git show 93924d9:<同一路径>` 复现。活引用不写行号：行号漂移是静默的，既不会报错也不会提示，转换后只会指向无关代码。符号必须**在源码里可检索**：Lombok 生成的 getter / setter 不出现在源码文本里，这类成员锚到它所在的**字段**——写字段名（`MechaCharacter.java#bodyYaw`），不写 Lombok 生成的那个方法名。允许把支撑论述留在外部——读者顺着引用去读即可，但不给引用就引用，等于要求读者自己猜，属于违规。本条的外部引用部分只针对 `docs/` 与 `AGENTS.md`：代码注释与 Javadoc 不引 `docs/`，见上一节。
 2. **对自身历史：绝对不允许假设读者了解先前版本。** 差分残留是最常见的失效模式：句子的成立以读者知道修改前的内容为前提。典型：`文件名不再使用 X`、`掩体仍然生效`、`A 取消，改为 B`、`（原 foo()）`、`比之前更简单`、`见上文`。
 
 **唯一判据**：假设读者只拿到当前文件的最终版本，从未看过历史版本、git diff、PR 描述或本次对话，该句是否仍能被无歧义地理解与验证？不能 → 违规，必须修复。第 1 条违反给引用即可，第 2 条违反只能改写或搬家。
