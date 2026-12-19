@@ -5,15 +5,15 @@ import cn.solarmoon.spark_core.event.PhysicsLevelInitEvent;
 import cn.solarmoon.spark_core.util.PPhase;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
-import io.github.sweetzonzi.machine_max.common.mech.part.PartDefinitions;
 import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreRemovePayload;
+import io.github.sweetzonzi.machine_max.common.mech.part.PartDefinitions;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.network.syncher.SynchedEntityData;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
@@ -79,7 +79,7 @@ public final class MechaCoreRegistry {
     private static final Map<UUID, PendingClientCore> PENDING_CLIENT_CORES = new ConcurrentHashMap<>();
 
     private record PendingClientCore(Level level, Player player, ArmsCoreCreatePayload payload,
-                                     Map<Integer, SynchedEntityData.DataValue<?>> values) {}
+                                     ArmsAssemblySyncPayload.Pending sync) {}
 
     /** 收到未知 {@code coreId} 增量包的累计次数，用于告警节流 */
     private static final AtomicLong UNKNOWN_SYNC_COUNT = new AtomicLong();
@@ -376,17 +376,15 @@ public final class MechaCoreRegistry {
 
     /** 暂存最新完整快照，核心与成员均就绪后才允许创建客户端装配体。 */
     public static void queueClientSnapshot(ArmsCoreCreatePayload payload, Player player) {
-        // 同一字段只保留最后到达的值；后续增量会覆盖这份完整快照中的初值。
-        Map<Integer, SynchedEntityData.DataValue<?>> values = new java.util.LinkedHashMap<>();
-        if (payload.initial() != null) payload.initial().forEach(value -> values.put(value.id(), value));
-        PENDING_CLIENT_CORES.put(payload.coreId(), new PendingClientCore(player.level(), player, payload, values));
+        PENDING_CLIENT_CORES.put(payload.coreId(), new PendingClientCore(player.level(), player, payload,
+                new ArmsAssemblySyncPayload.Pending()));
     }
 
     /** 将延迟创建期间的增量合并到待应用初值，返回是否已接收该增量。 */
-    public static boolean queuePendingSync(Level level, UUID id, List<SynchedEntityData.DataValue<?>> dirty) {
-        PendingClientCore pending = PENDING_CLIENT_CORES.get(id);
+    public static boolean queuePendingSync(Level level, ArmsAssemblySyncPayload payload) {
+        PendingClientCore pending = PENDING_CLIENT_CORES.get(payload.common().assemblyId());
         if (pending == null || pending.level() != level) return false;
-        dirty.forEach(value -> pending.values().put(value.id(), value));
+        pending.sync().merge(payload);
         return true;
     }
 
@@ -399,7 +397,7 @@ public final class MechaCoreRegistry {
             if (pending.level() != level || !PENDING_CLIENT_CORES.remove(entry.getKey(), pending)) continue;
             if (pending.player().level() != level) continue;
             try {
-                pending.payload().applyClientSnapshot(pending.player(), List.copyOf(pending.values().values()));
+                pending.payload().applyClientSnapshot(pending.player(), pending.sync());
             } catch (RuntimeException error) {
                 ARMS.LOGGER.error("[ARMS-Core] 装配体 {} 的组成快照无效", entry.getKey(), error);
             }

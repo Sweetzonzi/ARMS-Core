@@ -6,12 +6,11 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
-import io.github.sweetzonzi.arms_core.network.SyncedDataCodec;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreRemovePayload;
-import io.github.sweetzonzi.arms_core.network.payload.ArmsEntitySyncPayload;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsEntityMirrorReadyPayload;
-import io.github.sweetzonzi.arms_core.network.payload.MechaCoreSyncPayload;
+import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.RegistryAccess;
@@ -132,14 +131,16 @@ class ARMSNetworkCodecTest {
         List<SynchedEntityData.DataValue<?>> dirty = List.of(
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(1.5f, -2.5f, 3.5f)),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POSTURE, "crouch"));
-        MechaCoreSyncPayload original = new MechaCoreSyncPayload(UUID.randomUUID(), dirty,
+        ArmsAssemblySyncPayload original = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY,
+                new AssemblySync(UUID.randomUUID(), List.of(new AssemblySync.Entry(103, List.of(dirty.getFirst())))), dirty,
                 List.of(MotionEvent.JUMP, MotionEvent.LAND, MotionEvent.JUMP), true);
 
         RegistryFriendlyByteBuf buffer = newBuffer();
-        MechaCoreSyncPayload.STREAM_CODEC.encode(buffer, original);
-        MechaCoreSyncPayload decoded = MechaCoreSyncPayload.STREAM_CODEC.decode(buffer);
+        ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, original);
+        ArmsAssemblySyncPayload decoded = ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer);
 
-        assertEquals(original.coreId(), decoded.coreId());
+        assertEquals(original.common(), decoded.common());
+        assertEquals(original.entityId(), decoded.entityId());
         assertEquals(original.events(), decoded.events());
         assertTrue(decoded.reset());
         assertEquals(0, buffer.readableBytes());
@@ -155,13 +156,15 @@ class ARMSNetworkCodecTest {
         List<SynchedEntityData.DataValue<?>> dirty = List.of(
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(1f, 2f, 3f)),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_GAIT, "sprint"));
-        var original = new ArmsEntitySyncPayload(77, UUID.randomUUID(), dirty,
+        var original = new ArmsAssemblySyncPayload(77,
+                new AssemblySync(UUID.randomUUID(), List.of(new AssemblySync.Entry(204, List.of(dirty.getFirst())))), dirty,
                 List.of(MotionEvent.JUMP, MotionEvent.LAND), true);
         var buffer = newBuffer();
-        ArmsEntitySyncPayload.STREAM_CODEC.encode(buffer, original);
-        var decoded = ArmsEntitySyncPayload.STREAM_CODEC.decode(buffer);
+        ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, original);
+        var decoded = ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer);
         assertEquals(77, decoded.entityId());
-        assertEquals(original.coreId(), decoded.coreId());
+        assertEquals(original.common(), decoded.common());
+        assertEquals(original.entityId(), decoded.entityId());
         assertEquals(original.events(), decoded.events());
         assertTrue(decoded.reset());
         assertEquals(2, decoded.dirty().size());
@@ -177,8 +180,8 @@ class ARMSNetworkCodecTest {
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_YAW, new Rotations(0f, 45f, 0f)),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_HEAD, new Rotations(10f, -20f, 0f)));
         var buffer = newBuffer();
-        SyncedDataCodec.writeValues(buffer, values);
-        var decoded = SyncedDataCodec.readValues(buffer);
+        AssemblySync.writeValues(buffer, values);
+        var decoded = AssemblySync.readValues(buffer);
         assertEquals(3, decoded.size());
         assertEquals(new Vector3f(4f, 5f, 6f), decoded.getFirst().value());
         assertEquals(45f, ((Rotations) decoded.get(1).value()).getY());
@@ -198,10 +201,11 @@ class ARMSNetworkCodecTest {
     @Test
     void steadyHeartbeatCarriesNoAnimationProgressOrEvents() {
         var buffer = newBuffer();
-        var original = new MechaCoreSyncPayload(UUID.randomUUID(), List.of(), List.of(), false);
-        MechaCoreSyncPayload.STREAM_CODEC.encode(buffer, original);
-        assertEquals(16 + 1 + 1, buffer.readableBytes(), "UUID、字段终结符和空事件头");
-        assertEquals(original, MechaCoreSyncPayload.STREAM_CODEC.decode(buffer));
+        var original = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY,
+                new AssemblySync(UUID.randomUUID(), List.of()), List.of(), List.of(), false);
+        ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, original);
+        assertEquals(1 + 16 + 1 + 1 + 1, buffer.readableBytes(), "壳地址、UUID、成员数、字段终结符和空事件头");
+        assertEquals(original, ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer));
     }
 
     @Test

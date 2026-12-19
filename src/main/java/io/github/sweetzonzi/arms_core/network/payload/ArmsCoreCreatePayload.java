@@ -5,6 +5,7 @@ import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyData;
+import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.core.registries.Registries;
@@ -20,7 +21,6 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -61,9 +61,6 @@ public record ArmsCoreCreatePayload(
     /** 无实体宿主时的 {@code hostEntityId} 取值 */
     public static final int NO_HOST_ENTITY = -1;
 
-    /** DataValue 列表的终结符 */
-    private static final int TERMINATOR = 255;
-
     public static final StreamCodec<RegistryFriendlyByteBuf, ArmsCoreCreatePayload> STREAM_CODEC =
             new StreamCodec<>() {
                 @Override
@@ -71,14 +68,9 @@ public record ArmsCoreCreatePayload(
                     ResourceKey<Level> dimension = buffer.readResourceKey(Registries.DIMENSION);
                     UUID coreId = buffer.readUUID();
                     int hostEntityId = buffer.readInt();
-                    List<SynchedEntityData.DataValue<?>> initial = null;
-                    int id;
-                    while ((id = buffer.readUnsignedByte()) != TERMINATOR) {
-                        if (initial == null) initial = new ArrayList<>();
-                        initial.add(SynchedEntityData.DataValue.read(buffer, id));
-                    }
+                    var initial = AssemblySync.readValues(buffer);
                     CompoundTag body = java.util.Objects.requireNonNull(buffer.readNbt(), "Missing body snapshot");
-                    return new ArmsCoreCreatePayload(dimension, coreId, hostEntityId, initial, body);
+                    return new ArmsCoreCreatePayload(dimension, coreId, hostEntityId, initial.isEmpty() ? null : initial, body);
                 }
 
                 @Override
@@ -86,12 +78,7 @@ public record ArmsCoreCreatePayload(
                     buffer.writeResourceKey(value.dimension());
                     buffer.writeUUID(value.coreId());
                     buffer.writeInt(value.hostEntityId());
-                    if (value.initial() != null) {
-                        for (SynchedEntityData.DataValue<?> dataValue : value.initial()) {
-                            dataValue.write(buffer);
-                        }
-                    }
-                    buffer.writeByte(TERMINATOR);
+                    AssemblySync.writeValues(buffer, value.initial() == null ? List.of() : value.initial());
                     buffer.writeNbt(value.body());
                 }
             };
@@ -126,7 +113,7 @@ public record ArmsCoreCreatePayload(
     }
 
     /** 定义就绪后构造客户端机体，或更新同一核心的状态与普通成员。 */
-    public void applyClientSnapshot(Player player, List<SynchedEntityData.DataValue<?>> values) {
+    public void applyClientSnapshot(Player player, ArmsAssemblySyncPayload.Pending pending) {
         Level level = player.level();
         ArmsBodyData data = ArmsBodyData.codec(true).parse(NbtOps.INSTANCE, body).getOrThrow();
         ArmsCore core = MechaCoreRegistry.get(level, coreId);
@@ -139,11 +126,14 @@ public record ArmsCoreCreatePayload(
             // 已有装配体保持身份与锚点；核心 UUID 不匹配的快照由更新入口拒绝。
             core.applyBodySnapshot(data);
         }
-        if (!values.isEmpty()) core.getSyncedData().assignValues(values);
-        core.receiveMotion(List.of(), true);
+        try {
+            pending.apply(core, initial);
+        } catch (RuntimeException failure) {
+            if (created) MechaCoreRegistry.removeClient(level, coreId);
+            throw failure;
+        }
         bindLocalHost(this, player, core);
-        ARMS.LOGGER.debug("[ARMS-Core] 客户端{}装配体 {}：{} 项初值", created ? "创建" : "复用",
-                coreId, values.size());
+        ARMS.LOGGER.debug("[ARMS-Core] 客户端{}装配体 {}", created ? "创建" : "复用", coreId);
     }
 
     /**

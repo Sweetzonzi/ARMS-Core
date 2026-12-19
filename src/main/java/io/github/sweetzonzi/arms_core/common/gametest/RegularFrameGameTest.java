@@ -15,6 +15,7 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaModelPreset;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimGroups;
@@ -28,11 +29,17 @@ import io.github.sweetzonzi.arms_core.common.part.ArmsBodyAssembly;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrameModule;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
+import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
+import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
+import io.netty.buffer.Unpooled;
 import jme3utilities.math.MyQuaternion;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
@@ -49,6 +56,42 @@ import java.util.concurrent.CompletableFuture;
 @GameTestHolder(ARMS.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class RegularFrameGameTest {
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
+    public static void assemblySyncIncludesMixedPartsAndPendingChanges(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular_wheel"), new Transform());
+        var members = core.getPartMap().values().stream().flatMap(part -> part.subParts.values().stream()).toList();
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
+        try {
+            members.forEach(ObjectManager::addDestroyableObject);
+            var root = core.getRootSubPart();
+            float initial = root.getDurability();
+            root.setDurability(initial * 0.5f);
+            var common = AssemblySync.collectChanges(core);
+            var packet = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY, common,
+                    core.withPoseHeartbeat(core.getSyncedData().packDirty()), List.of(MotionEvent.JUMP), false);
+            ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, packet);
+            var decoded = ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer);
+            helper.assertTrue(decoded.equals(packet) && !buffer.isReadable(), "机体、子件与跳跃事件应在同一个包中完整往返");
+            helper.assertTrue(common.entries().size() == members.size() && members.stream().allMatch(member ->
+                    common.entries().stream().anyMatch(entry -> entry.id() == member.getId())), "机体包必须覆盖全部子件");
+            var pending = new ArmsAssemblySyncPayload.Pending();
+            pending.merge(decoded);
+            pending.merge(new ArmsAssemblySyncPayload(packet.entityId(), AssemblySync.collectChanges(core),
+                    core.withPoseHeartbeat(null), List.of(), false));
+            root.setDurability(initial);
+            pending.apply(core, List.of());
+            helper.assertTrue(initial > 0 && root.getDurability() == initial * 0.5f,
+                    "等待定义期间后到的位姿心跳不能冲掉子件耐久变化");
+            helper.succeed();
+        } finally {
+            buffer.release();
+            members.forEach(ObjectManager::removeDestroyableObject);
+            core.disposeBody();
+        }
+    }
+
     /** 同一次起跳广播中，无本地动画的部件应使用标准集，常规型应保留含小腿甲的本地动作。 */
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 300)
     public static void humanoidAnimationFallback(GameTestHelper helper) {

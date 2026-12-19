@@ -1,0 +1,109 @@
+package io.github.sweetzonzi.arms_core.network.payload;
+
+import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
+import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
+import io.github.sweetzonzi.arms_core.network.SyncedDataCodec;
+import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.network.syncher.SynchedEntityData.DataValue;
+import net.minecraft.resources.ResourceLocation;
+import net.neoforged.neoforge.network.handling.IPayloadContext;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** 主线程同轮发布核心、动作与所有身体子件。只有实体拥有的机体携带壳 ID。 */
+public record ArmsAssemblySyncPayload(
+        int entityId, AssemblySync common, List<DataValue<?>> dirty, List<MotionEvent> events, boolean reset
+) implements CustomPacketPayload {
+    public static final Type<ArmsAssemblySyncPayload> TYPE = new Type<>(
+            ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "arms_assembly_sync"));
+
+    public ArmsAssemblySyncPayload {
+        dirty = List.copyOf(dirty);
+        events = List.copyOf(events);
+    }
+
+    public static final StreamCodec<RegistryFriendlyByteBuf, ArmsAssemblySyncPayload> STREAM_CODEC = new StreamCodec<>() {
+        @Override
+        public @NotNull ArmsAssemblySyncPayload decode(RegistryFriendlyByteBuf buffer) {
+            int entityId = buffer.readVarInt() - 1;
+            var sync = AssemblySync.STREAM_CODEC.decode(buffer);
+            var values = AssemblySync.readValues(buffer);
+            var motion = SyncedDataCodec.readMotionBatch(buffer);
+            return new ArmsAssemblySyncPayload(entityId, sync, values, motion.events(), motion.reset());
+        }
+
+        @Override
+        public void encode(RegistryFriendlyByteBuf buffer, ArmsAssemblySyncPayload payload) {
+            buffer.writeVarInt(payload.entityId + 1);
+            AssemblySync.STREAM_CODEC.encode(buffer, payload.common);
+            AssemblySync.writeValues(buffer, payload.dirty);
+            SyncedDataCodec.writeMotionBatch(buffer, payload.events, payload.reset);
+        }
+    };
+
+    @Override
+    public @NotNull Type<ArmsAssemblySyncPayload> type() {
+        return TYPE;
+    }
+
+    public static void handle(ArmsAssemblySyncPayload payload, IPayloadContext context) {
+        var level = context.player().level();
+        ArmsCore core;
+        if (payload.entityId == ArmsCoreCreatePayload.NO_HOST_ENTITY) {
+            if (MechaCoreRegistry.queuePendingSync(level, payload)) return;
+            core = MechaCoreRegistry.get(level, payload.common.assemblyId());
+            if (core == null) {
+                MechaCoreRegistry.reportUnknownSync(payload.common.assemblyId());
+                return;
+            }
+        } else {
+            if (!(level.getEntity(payload.entityId) instanceof ArmsEntity shell)) return;
+            core = shell.getControlledArmsCore();
+            if (core == null) {
+                shell.queueClientDelta(payload);
+                return;
+            }
+        }
+        if (core.getLevel() == level && payload.common.applyTo(core, core.getSyncedData(), payload.dirty)) {
+            core.receiveMotion(payload.events, payload.reset);
+        }
+    }
+
+    /** 客户端定义就绪前按字段保存末值，建成时一次应用。首次呈现只恢复持续动作。 */
+    public static final class Pending {
+        private final Map<Integer, DataValue<?>> host = new LinkedHashMap<>();
+        private final Map<Integer, Map<Integer, DataValue<?>>> members = new LinkedHashMap<>();
+
+        public void merge(ArmsAssemblySyncPayload payload) {
+            for (var value : payload.dirty) host.put(value.id(), value);
+            for (var entry : payload.common.entries()) {
+                var fields = members.computeIfAbsent(entry.id(), ignored -> new LinkedHashMap<>());
+                for (var value : entry.values()) fields.put(value.id(), value);
+            }
+        }
+
+        public void apply(ArmsCore core, @Nullable List<DataValue<?>> initial) {
+            if (initial != null) {
+                for (var value : initial) host.putIfAbsent(value.id(), value);
+            }
+            List<AssemblySync.Entry> entries = new ArrayList<>(members.size());
+            members.forEach((id, fields) -> entries.add(new AssemblySync.Entry(id, List.copyOf(fields.values()))));
+            var sync = new AssemblySync(core.getAssemblyId(), entries);
+            if (!sync.applyTo(core, core.getSyncedData(), List.copyOf(host.values()))) {
+                throw new IllegalArgumentException("机体初值与当前组成不匹配");
+            }
+            core.receiveMotion(List.of(), true);
+        }
+    }
+}

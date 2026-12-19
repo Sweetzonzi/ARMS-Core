@@ -1506,7 +1506,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         boolean entityOwned = getHost() instanceof ArmsEntity;
         if (authoritative && bodyDirty && !entityOwned && MechaCoreRegistry.get(level, assemblyId) == this) {
             MechaCoreRegistry.syncBody(this);
-            // 先发送组成及初始位姿，再允许 MM 按整数 ID 广播增量。
+            // 先发布组成，再登记子件。本轮机体同步包按这些运行时 ID 寻址。
             collectSubParts(partMap.values()).forEach(ObjectManager::addDestroyableObject);
             if (level instanceof ServerLevel serverLevel) {
                 for (var player : serverLevel.players()) {

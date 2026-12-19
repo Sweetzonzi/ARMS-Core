@@ -33,7 +33,7 @@
 
 ### 1.4 特性载体按实体类型选择
 
-`ArmsEntity` 用 NeoForge 的 `IEntityWithComplexSpawn`（`ArmsEntity#writeSpawnData` / `readSpawnData`）把完整客户端初值放在自己的生成数据里；后续增量用专用的 `ArmsEntitySyncPayload` 按实体网络 id 寻址，与玩家宿主一样经维度广播发送，未追踪该实体的客户端按 id 查不到壳即丢弃。玩家宿主仍走原 `ArmsCoreCreatePayload` / `MechaCoreSyncPayload` 路径。核心切换、远程接管和附件复制均不属于本阶段；实体范围投递留待网络专项优化。
+`ArmsEntity` 用 NeoForge 的 `IEntityWithComplexSpawn`（`ArmsEntity#writeSpawnData` / `readSpawnData`）在实体生成数据中传递客户端初值。玩家宿主和独立机体用 `ArmsCoreCreatePayload` 传递初值。三类机体共用 `ArmsAssemblySyncPayload` 逐 tick 广播增量。实体机体附带壳的网络 ID，未跟踪该壳的客户端直接丢弃。实体范围投递属于兴趣管理阶段。
 
 ## 二、客户端同步
 
@@ -42,19 +42,19 @@
 对 `ArmsEntity` 拥有的核心，实体生成包是唯一创建边界：
 
 1. 服务端在 `common/entity/ArmsEntity.java#spawn` 先建立 `ArmsBodyData` 的完整初值快照与 `ArmsCore`，绑定壳后再把实体加入世界。
-2. 生成数据包含生成数据版本、`coreId`、带 `schema_version` 的身体 NBT，以及原版 `SynchedEntityData` 的非默认初值（强制包含位置与偏航）。同步字段列表由 `common/network/SyncedDataCodec.java#writeValues` 与 `SyncedDataCodec#readValues` 编解码，实体增量与玩家宿主增量共用同一格式；同一份 `ArmsCoreSnapshot` 的磁盘投影则是 `ArmsEntitySnapshot#toDiskTag`。
+2. 生成数据包含生成数据版本、`coreId`、带 `schema_version` 的身体 NBT，以及原版 `SynchedEntityData` 的非默认初值（强制包含位置与偏航）。字段表用 MM 的 `AssemblySync.writeValues` 与 `AssemblySync.readValues` 编解码。磁盘格式由 `ArmsEntitySnapshot#toDiskTag` 定义。
 3. 客户端 `ArmsEntity#readSpawnData` 只暂存数据；在 `ArmsEntity#ensureClientMirror` 中等待部件定义就绪后解码 `ArmsBodyData`，用 `ArmsCore.newClientInstance` 建立只读镜像，写入实体字段并登记到 `MechaCoreRegistry` 的实体镜像表。镜像不参加本地玩家绑定、输入采集、`sendAllTo` 或全局创建/移除包。镜像入世之前不绘制原版替代模型。
-4. 部件定义未就绪时，`ArmsEntity#queueClientDelta` 把针对该实体的增量并入待物化初值，事件也暂存；这不会创建核心。定义就绪物化后一次性应用，过后增量直接应用。若物化失败，壳保持惰性，增量不再接收。
+4. 部件定义未就绪时，`ArmsEntity#queueClientDelta` 按字段暂存核心与子件末值。镜像物化后一次性应用，首次呈现只恢复持续状态。后续动作按批次播放。若物化失败，壳保持惰性并拒收增量。
 
 ### 2.2 增量、位姿与子系统
 
 | 内容 | 机制 |
 | --- | --- |
-| 核心同步字段增量 | `common/ArmsCoreServerEvents.java#syncToClients` 在服务端主线程稳定采样后，对 `ArmsEntity` 宿主构造 `ArmsEntitySyncPayload(entityId, coreId, dirty, events, reset)`，随维度广播发送。客户端 `ArmsEntitySyncPayload#handle` 先按实体网络 id 找到本地追踪中的壳，再核对该壳镜像的 `coreId`；实体或匹配镜像不存在时不解码成新核心。 |
-| 位姿心跳 | 每个同步拍仍至少携带 `DATA_POS` 与 `DATA_YAW`；客户端镜像按原 `PoseDelayBuffer` 节奏推进，`MechaPoseDelayTick` 同时推进玩家核心与实体镜像。 |
+| 机体与子件增量 | `common/ArmsCoreServerEvents.java#syncToClients` 在服务端主线程将壳 ID、装配体 UUID、子件、核心字段和动作放入一个 `ArmsAssemblySyncPayload`。客户端 `network/payload/ArmsAssemblySyncPayload.java#handle` 按实体网络 ID 寻址，核对核心 UUID 与子件归属。只有实体生成数据能创建镜像。 |
+| 位姿心跳 | 每个同步拍携带核心的 `DATA_POS` 和 `DATA_YAW` 及各子件的位置和旋转。`MechaPoseDelayTick` 同时推进玩家核心与实体镜像。 |
 | 客户端摆放与渲染 | `common/entity/ArmsEntity.java#applyClientPresentation` 把实体脚底、偏航和速度对齐到镜像呈现区间的右端；`client/ArmsEntityRenderer.java#ArmsEntityRenderer` 在渲染期按插值位置绘制。`client/ArmsBodyRenderer.java#renderBodyParts` 是从原玩家渲染器抽出的共用部件绘制，玩家与壳走同一套 SubPart 呈现位姿。 |
 | 子系统同步 | `ArmsCore#tickBody` 统一经 `SubsystemController#flushSync` 向所在维度广播增量 `SubsystemSyncPayload`；客户端镜像物化完成后发 `ArmsEntityMirrorReadyPayload`，服务端收到后经 `SubsystemController#pushAllTo` 向该玩家补发子系统全量值，避免早期批次在镜像尚未物化时丢失。当前不做实体范围投递，同维度未追踪该实体的客户端可能对未知子部件记录错误日志，留待网络专项优化处理。 |
-| 核心进表与清理 | `MechaCoreRegistry#addServer` 不为实体拥有的核心向维度广播创建包；`removeServer` 对这类核心不发维度移除包，而由实体自身的移除让客户端收掉壳；`MechaCoreRegistry#addClientEntityMirror` 的镜像生命周期由实体移除/注销关闭。协议版本为 `arms_core:11`。 |
+| 核心进表与清理 | `MechaCoreRegistry#addServer` 与 `removeServer` 跳过实体机体的维度创建包和退场包。`MechaCoreRegistry#addClientEntityMirror` 登记的镜像在壳离开世界时注销。协议版本为 `arms_core:12`。 |
 
 ## 三、持久化
 

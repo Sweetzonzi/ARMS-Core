@@ -12,11 +12,10 @@ import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.HostPositionIntake;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
-import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyData;
-import io.github.sweetzonzi.arms_core.network.payload.ArmsEntitySyncPayload;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsEntityMirrorReadyPayload;
-import io.github.sweetzonzi.arms_core.network.SyncedDataCodec;
+import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import io.github.sweetzonzi.machine_max.common.mech.part.PartDefinitions;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
@@ -40,9 +39,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -60,9 +56,7 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
     private boolean hydrationFailed;
     private @Nullable String dormantReason;
     /** 客户端实体已收到、但镜像仍等待部件定义就绪时暂存的最新同步值；不创建核心。 */
-    private final Map<Integer, SynchedEntityData.DataValue<?>> pendingInitialValues = new LinkedHashMap<>();
-    private final List<MotionEvent> pendingMotionEvents = new ArrayList<>();
-    private boolean pendingMotionReset;
+    private @Nullable ArmsAssemblySyncPayload.Pending pendingSync;
 
     public ArmsEntity(EntityType<? extends LivingEntity> type, Level level) {
         super(type, level);
@@ -114,17 +108,11 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
      * 客户端：实体已持有自己的生成快照、但镜像尚待定义就绪时，把增量并入这份待物化初值。
      * 已失败的实体不接受增量，也不会由增量创建镜像。
      */
-    public boolean queueClientDelta(ArmsEntitySyncPayload payload) {
+    public boolean queueClientDelta(ArmsAssemblySyncPayload payload) {
         if (!level().isClientSide() || hydrationFailed || controlledCore != null || savedSnapshot == null
-                || coreId == null || !coreId.equals(payload.coreId())) return false;
-        for (SynchedEntityData.DataValue<?> value : payload.dirty()) {
-            pendingInitialValues.put(value.id(), value);
-        }
-        if (payload.reset()) {
-            pendingMotionEvents.clear();
-            pendingMotionReset = true;
-        }
-        if (pendingMotionEvents.size() < 256) pendingMotionEvents.addAll(payload.events());
+                || coreId == null || !coreId.equals(payload.common().assemblyId())) return false;
+        if (pendingSync == null) pendingSync = new ArmsAssemblySyncPayload.Pending();
+        pendingSync.merge(payload);
         return true;
     }
 
@@ -425,20 +413,9 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
             mirror = ArmsCore.newClientInstance(level(), data);
             MechaCoreRegistry.addClientEntityMirror(this, mirror);
             try {
-                List<SynchedEntityData.DataValue<?>> initial = savedSnapshot.initial();
-                if (!pendingInitialValues.isEmpty()) {
-                    Map<Integer, SynchedEntityData.DataValue<?>> merged = new LinkedHashMap<>();
-                    for (var value : initial) merged.put(value.id(), value);
-                    merged.putAll(pendingInitialValues);
-                    initial = List.copyOf(merged.values());
-                }
-                List<MotionEvent> events = List.copyOf(pendingMotionEvents);
-                boolean reset = pendingMotionReset;
-                mirror.getSyncedData().assignValues(initial);
-                mirror.receiveMotion(events, reset);
-                pendingInitialValues.clear();
-                pendingMotionEvents.clear();
-                pendingMotionReset = false;
+                if (pendingSync == null) pendingSync = new ArmsAssemblySyncPayload.Pending();
+                pendingSync.apply(mirror, savedSnapshot.initial());
+                pendingSync = null;
             } catch (RuntimeException failure) {
                 MechaCoreRegistry.removeClientEntityMirror(level(), mirror.getAssemblyId(), mirror);
                 throw failure;
@@ -448,8 +425,7 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
         } catch (RuntimeException | Error failure) {
             hydrationFailed = true;
             dormantReason = "客户端建立镜像失败：" + failure.getMessage();
-            pendingInitialValues.clear();
-            pendingMotionEvents.clear();
+            pendingSync = null;
             ARMS.LOGGER.error("[ARMS-Core] ArmsEntity {} 客户端建立装配体 {} 镜像失败",
                     getId(), coreId, failure);
             if (mirror != null) {
@@ -514,7 +490,7 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
         ArmsEntitySnapshot effective = snapshot.initial().isEmpty()
                 ? snapshot.withPlacementSeed(position(), getYRot()) : snapshot;
         buffer.writeNbt(effective.body());
-        SyncedDataCodec.writeValues(buffer, effective.initial());
+        AssemblySync.writeValues(buffer, effective.initial());
     }
 
     @Override
@@ -532,7 +508,7 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
         }
         CompoundTag body = buffer.readNbt();
         if (body == null) throw new IllegalArgumentException("ArmsEntity 生成数据缺少身体快照");
-        List<SynchedEntityData.DataValue<?>> initial = SyncedDataCodec.readValues(buffer);
+        List<SynchedEntityData.DataValue<?>> initial = AssemblySync.readValues(buffer);
         savedSnapshot = new ArmsEntitySnapshot(ArmsEntitySnapshot.SCHEMA_VERSION, id, initial, body);
     }
 

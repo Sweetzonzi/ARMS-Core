@@ -155,7 +155,7 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 | `common/command/ArmsCoreDebugCommand.java` | `/arms` 调试命令。无参 `/arms spawn` 使用 `common/ArmsCore.java#DEFAULT_FRAME_ID`（`arms_core:allbody_joint_test`），显式素体 ID 走同一装配路径。 |
 | `common/control/attr/MechaBodyPreset.java` | 碰撞体几何的唯一来源（圆柱半径 / 全高 / `HALF_TOTAL` / 由脚底算控制器碰撞体中心 / 各姿态高度），服务端出生点与客户端锚点共用。 |
 | `common/control/attr/MechaModelPreset.java` | `FRAME_MODEL` 是 AllBody 的 bmpt 源骨架及动画集索引。部件模型与贴图取各自的零件定义。 |
-| `network/ARMSNetwork.java` | 载荷注册与协议版本串；四个载荷为下行 `ArmsCoreCreatePayload` / `ArmsCoreRemovePayload` / `MechaCoreSyncPayload` 与上行 `MechaInputPayload`。 |
+| `network/ARMSNetwork.java` | 协议 `arms_core:12`。下行 `ArmsCoreCreatePayload`、`ArmsCoreRemovePayload` 与 `ArmsAssemblySyncPayload`，上行 `MechaInputPayload` 与 `ArmsEntityMirrorReadyPayload`。独立、玩家与实体机体共用机体包，同一批提交核心、动作和所有子件。 |
 | `client/ARMSClient.java` | 客户端输入采集与上行发送（`ClientTickEvent.Pre`）。客户端不构造角色物理控制器，只运行表现层状态机。 |
 | `common/control/presentation/MechaBodyAnimation.java` | `ArmsCore` 两端各持有一个 AllBody 动画体，通过表现层编排器推进 bmpt 动画。服务端混合结果驱动关节，客户端混合结果提供装饰骨骼增量。接线见 `docs/BodyPart与素体装配实施方案.md` §6.3。 |
 | `client/MechaPlayerRenderer.java` | `RenderPlayerEvent.Pre` 中为绑定装配体的玩家发布头部朝向，取消玩家模型并绘制各零件。`renderBodyParts` 使用 SubPart 插值刚体矩阵和零件自身的模型姿态。 |

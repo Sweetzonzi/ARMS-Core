@@ -15,8 +15,9 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
 import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
-import io.github.sweetzonzi.arms_core.network.payload.ArmsEntitySyncPayload;
-import io.github.sweetzonzi.arms_core.network.payload.MechaCoreSyncPayload;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
+import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import net.minecraft.core.Rotations;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
@@ -176,7 +177,7 @@ public final class ArmsCoreServerEvents {
         MechaCharacter body = control.getBody();
         if (body == null) return;
         var stateForSync = body.syncState();
-        // 根位姿在入世时已按出生点初始化，随后与 MM 发给客户端的子部件位姿一起推进。
+        // 入世时用出生点初始化根位姿，随后与子件位姿一起写入机体同步包。
         HostPositionIntake.PinView pin = core.getPositionIntake().getPin();
         Vector3f position = pin == null
                 ? stateForSync.bottomCenterAt(core.getRootSubPart().transform.getTranslation(), MechaBodyPreset.HALF_TOTAL)
@@ -223,11 +224,10 @@ public final class ArmsCoreServerEvents {
         // 于是模型锚点与机体的呈现滞后逐渐分叉。
         SynchedEntityData syncedData = core.getSyncedData();
         List<SynchedEntityData.DataValue<?>> payload = core.withPoseHeartbeat(syncedData.packDirty());
+        int shellId = entityHost == null ? ArmsCoreCreatePayload.NO_HOST_ENTITY : entityHost.getId();
         PacketDistributor.sendToPlayersInDimension((ServerLevel) core.getLevel(),
-                entityHost != null
-                        ? new ArmsEntitySyncPayload(entityHost.getId(), core.getAssemblyId(),
-                                payload, motion.events(), motion.reset())
-                        : new MechaCoreSyncPayload(core.getAssemblyId(), payload, motion.events(), motion.reset()));
+                new ArmsAssemblySyncPayload(shellId, AssemblySync.collectChanges(core),
+                        payload, motion.events(), motion.reset()));
 
         // 物理交接可能因过载跳过，传送超时仍按游戏 tick 计。
         core.getPositionIntake().tickPinBudget();
