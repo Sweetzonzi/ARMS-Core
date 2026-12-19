@@ -1526,6 +1526,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public synchronized CompletableFuture<Void> disposeBody() {
         if (isRemoved) return bodyReleased;
         isRemoved = true;
+        // 物理空间异步拆除前就撤销中枢操作权，旧机体不能继续持锁。
+        controllerSubsystem.unbindRuntime(mechaControl);
         if (terrainHold != null) {
             terrainHold.release();
             terrainHold = null;

@@ -65,7 +65,7 @@
           },
           "subsystem.arms_core.motion_control": {
             "type": "arms_core:mecha_controller",
-            "definition": "arms_core:humanoid_control"
+            "definition": "arms_core:regular_control"
           }
         }
       },

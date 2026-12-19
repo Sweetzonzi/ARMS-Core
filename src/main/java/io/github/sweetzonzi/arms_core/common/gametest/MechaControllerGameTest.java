@@ -40,8 +40,11 @@ public final class MechaControllerGameTest {
                     "核心内中枢应以 arms_core:mecha_controller 的安装属性构造");
             helper.assertTrue(selected.getAttr().getType().equals(ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "mecha_controller"))
                             && selected.getControllerAttr().getModelName().equals(
-                                    ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "humanoid_control")),
-                    "中枢类型与共享型号应与内容定义一致");
+                                    ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular_control")),
+                    "常规型应使用独立的机体中枢型号");
+            helper.assertTrue(selected.currentTargeting() != null && selected.currentTargeting().canLock()
+                            && !selected.canHoldTargetLock(),
+                    "常规型具备虚拟传感器，未入世且无玩家时不能持锁");
             helper.assertTrue(selected.getControllerAttr().getControlOutputs().isEmpty(),
                     "未配置 control_outputs 时默认空表，本轮不建立任何信号输出");
             helper.assertTrue(selected.getSubPart() == core.getRootSubPart()
@@ -64,7 +67,8 @@ public final class MechaControllerGameTest {
                     .filter(subsystem -> ((MechaControllerSubsystem) subsystem).getRuntime() != null)
                     .count();
             helper.assertTrue(core.findPart(extra.uuid) == extra && extraController.getSubPart().part == extra
-                            && extraController.getRuntime() == null && runtimeOwners == 1
+                            && extraController.getRuntime() == null && !extraController.canHoldTargetLock()
+                            && runtimeOwners == 1
                             && core.getControllerSubsystem() == selected
                             && core.getRootSubPart() == selected.getSubPart()
                             && selected.getRuntime() == core.getMechaControl(),
@@ -137,6 +141,8 @@ public final class MechaControllerGameTest {
                             && selected.getSubPart().name.equals("body")
                             && selected.getRuntime() == core.getMechaControl(),
                     "无 Frame 身体应按类型选中核心体内的中枢并绑定运行时");
+            helper.assertTrue(selected.currentTargeting() == null,
+                    "未安装传感器的共享中枢不能借用常规型的获取能力");
             helper.assertTrue(core.getMechaControl().initialSupportOffsetY() == 0f
                             && core.getMechaControl().getLocomotion().supportedMass() > 0f,
                     "未声明支撑几何的机体初始站高偏移为零，兼容步行仍由连通质量提供");

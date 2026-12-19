@@ -11,6 +11,7 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.machine_max.mixin_interface.IEntityMixin;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
@@ -162,9 +163,19 @@ public class PlayerHostMixin implements IArmsHost, BFHitResolver {
      */
     @Override
     public void setControlledArmsCore(ArmsCore core) {
-        if (!IArmsHost.rebind(this, this.armsCore$controlledCore, core,
+        ArmsCore previous = this.armsCore$controlledCore;
+        if (!IArmsHost.rebind(this, previous, core,
                 value -> this.armsCore$controlledCore = value)) return;
         Player player = getHostEntity();
+        // 自身传感器随实际归属交接。座位占用、镜头模式与玩家手持物都不写这一绑定。
+        if (!player.level().isClientSide()) {
+            if (previous != null) previous.getControllerSubsystem().targetLock().clear();
+        } else if (player.isLocalPlayer() && player instanceof IEntityMixin binding) {
+            if (previous != null) binding.machine_Max$unbindIntrinsicLockHost(previous.getControllerSubsystem());
+            if (core != null && core.getControllerSubsystem().currentTargeting() != null) {
+                binding.machine_Max$bindIntrinsicLockHost(core.getControllerSubsystem());
+            }
+        }
         CollisionFuncApplier.refreshDefaultBody(player, player.level());
         armsCore$syncFlightAbility(core != null);
     }

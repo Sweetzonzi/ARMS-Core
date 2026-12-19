@@ -1,30 +1,52 @@
 package io.github.sweetzonzi.arms_core.common.mech.subsystem;
 
 import cn.solarmoon.spark_core.pack.diagnostic.PackContentException;
+import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.IArmsHost;
+import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.AbstractSubsystem;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.AbstractViewpointSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.BasicSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.ISubsystemHost;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.ITargetLockHost;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.TargetLock;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.static_attr.ViewpointTargeting;
+import io.github.sweetzonzi.machine_max.common.mech.target.EntityTarget;
+import io.github.sweetzonzi.machine_max.common.mech.target.Target;
+import io.github.sweetzonzi.machine_max.common.mech.target.TargetIdentity;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
-import io.github.sweetzonzi.machine_max.common.mech.subsystem.AbstractSubsystem;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.interact.HitBox;
+import io.github.sweetzonzi.machine_max.common.registry.MMEntityDataSerializers;
+import io.github.sweetzonzi.machine_max.mixin_interface.IEntityMixin;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * 机娘的运动控制中枢。作为 MM 子系统提供安装身份、损伤与启停状态，并在被装配体选中后持有唯一的
- * {@link MechaControl}。普通回调只履行 {@link BasicSubsystem} 的职责；逻辑推进与身体步进由持有该
- * 运动编排器的装配体在明确的物理步位置调度，不会因子系统成员顺序被再次推进。
+ * {@link MechaControl}。主线程维护玩家目标锁定。运动与身体步进由装配体在物理步调度，
+ * 只使用操作者的运动与观察意图，锁定点由需要瞄准的消费者独立采样。
  *
  * <p>只有核心 Part 内的实例可以成为运行时中枢。非核心成员上的同类实例保持普通子系统状态，
  * 不创建也不接受运行时。</p>
  */
-public class MechaControllerSubsystem extends BasicSubsystem {
+public class MechaControllerSubsystem extends BasicSubsystem implements ITargetLockHost {
 
+    private static final EntityDataAccessor<Optional<TargetIdentity>> DATA_TARGET_LOCK_ID =
+            SynchedEntityData.defineId(MechaControllerSubsystem.class, MMEntityDataSerializers.getOPTIONAL_TARGET_IDENTITY());
+    private final TargetLock targetLock = new TargetLock(this);
     private final MechaControllerSubsystemAttr mechaAttr;
     /** 被选中的装配体发布的唯一运行时；主线程绑定与解绑，物理线程只读。 */
     private volatile @Nullable MechaControl runtime;
@@ -60,13 +82,128 @@ public class MechaControllerSubsystem extends BasicSubsystem {
      * 仅解除指定运行时的绑定；传入 {@code null} 时无条件解除。重复调用无副作用。
      */
     public synchronized void unbindRuntime(@Nullable MechaControl expected) {
-        if (expected == null || runtime == expected) runtime = null;
+        if (runtime == null || expected != null && runtime != expected) return;
+        runtime = null;
+        releaseTargeting();
     }
 
     @Override
     public void onDetach() {
-        runtime = null;
+        unbindRuntime(null);
         super.onDetach();
+    }
+
+    @Override
+    protected void defineSynchedData(SynchedEntityData.Builder builder) {
+        super.defineSynchedData(builder);
+        builder.define(DATA_TARGET_LOCK_ID, Optional.empty());
+    }
+
+    @Override
+    public void onSyncedDataUpdated(@NotNull EntityDataAccessor<?> key) {
+        super.onSyncedDataUpdated(key);
+        if (key == DATA_TARGET_LOCK_ID && getLevel().isClientSide()) {
+            targetLock.acceptSyncedIdentity(synchedData.get(DATA_TARGET_LOCK_ID).orElse(null));
+        }
+    }
+
+    @Override
+    public void onTargetLockChanged(@Nullable TargetIdentity identity) {
+        synchedData.set(DATA_TARGET_LOCK_ID, Optional.ofNullable(identity));
+    }
+
+    @Override
+    public void onTick() {
+        super.onTick();
+        targetLock.tick();
+    }
+
+    @Override
+    public void onDisabled() {
+        super.onDisabled();
+        stopObservation();
+    }
+
+    @Override
+    public void onDestroyed() {
+        super.onDestroyed();
+        stopObservation();
+    }
+
+    /** 停用时保留玩家绑定。客户端只释放观测，同步身份由服务端维护。 */
+    private void stopObservation() {
+        if (getLevel().isClientSide()) targetLock.invalidateContacts();
+        else targetLock.clear();
+    }
+
+    /** 实例退场时的主线程收尾。释放按实例核对，不能影响同一玩家刚取得的新机体。 */
+    private void releaseTargeting() {
+        if (getLevel().isClientSide() && targetSensorObserver() instanceof IEntityMixin binding) {
+            binding.machine_Max$unbindIntrinsicLockHost(this);
+        }
+        targetLock.clear();
+    }
+
+    @Override
+    public TargetLock targetLock() {
+        return targetLock;
+    }
+
+    /** 客户端镜像由登记表管理。只有服务端的物理机体会设置入世标记。 */
+    @Override
+    public boolean canHoldTargetLock() {
+        if (runtime == null || currentTargeting() == null || !isActive()
+                || !(getSubPart().part.assembly instanceof ArmsCore core)
+                || core.getControllerSubsystem() != this || core.getMechaControl() != runtime
+                || MechaCoreRegistry.get(getLevel(), core.getAssemblyId()) != core
+                || !getLevel().isClientSide() && !core.isInLevel()) return false;
+        IArmsHost host = core.getHost();
+        return host != null && host.getControlledArmsCore() == core && host.getHostEntity() instanceof Player player
+                && player.level() == getLevel() && player.isAlive() && !player.isSpectator()
+                && (!getLevel().isClientSide() || player.isLocalPlayer())
+                && player instanceof IEntityMixin binding
+                && !(binding.machine_Max$getControllingSubsystem() instanceof ITargetLockHost);
+    }
+
+    @Override
+    public boolean isControlledBy(Player player) {
+        return !getLevel().isClientSide() && player == targetSensorObserver() && canHoldTargetLock();
+    }
+
+    @Override
+    public @Nullable Player targetSensorObserver() {
+        if (!(getSubPart().part.assembly instanceof ArmsCore core)) return null;
+        IArmsHost host = core.getHost();
+        return host != null && host.getHostEntity() instanceof Player player ? player : null;
+    }
+
+    @Override
+    public boolean isOwnTarget(Target target) {
+        if (target instanceof EntityTarget entity) return entity.entity() == targetSensorObserver();
+        return target instanceof HitBox box && box.getSubPart().part.assembly == getSubPart().part.assembly;
+    }
+
+    @Override
+    public @Nullable ViewpointTargeting currentTargeting() {
+        return mechaAttr.getControllerStaticAttr().getTargeting();
+    }
+
+    /** 机体仅使用随逻辑眼位移动的虚拟观察者，视角切换不改变获取来源。 */
+    @Override
+    public @Nullable AbstractViewpointSubsystem currentEntityViewpoint() {
+        return null;
+    }
+
+    @Override
+    public @Nullable Vec3 targetLockAnchor() {
+        Player player = targetSensorObserver();
+        return player == null ? null : player.getEyePosition();
+    }
+
+    @Override
+    public boolean isTargetLockOwnerValid(@Nullable AbstractViewpointSubsystem owner) {
+        ViewpointTargeting targeting = currentTargeting();
+        return owner == null && targeting != null && targeting.canLock();
     }
 
     @Override
