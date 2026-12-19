@@ -17,7 +17,6 @@ import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
 import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
-import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import net.minecraft.core.Rotations;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
@@ -35,7 +34,6 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.List;
 import java.util.Locale;
 
 /**
@@ -215,19 +213,10 @@ public final class ArmsCoreServerEvents {
         ArmsEntity entityHost = host instanceof ArmsEntity entity ? entity : null;
         if (entityHost != null) entityHost.updateServerCheckpoint(core);
 
-        // 位姿心跳：这条包同时喂客户端的呈现缓冲，而缓冲按「每 tick 一个样本」播放，
-        // 样本只认「包里出现过 DATA_POS 或 DATA_YAW」，不认值有没有变（见
-        // `common/ArmsCore.java#onSyncedDataUpdated(List)`）。判断因此必须落在键上：
-        // 按「脏列表是否为空」不够——只有速度或逻辑项在变的 tick 会发出包、却不含位姿，
-        // 客户端不入队样本，缓冲挨饿；挨饿会把它已积累的呈现滞后吃掉一格且不再补回
-        // （见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/PoseDelayBuffer.java#advance`），
-        // 于是模型锚点与机体的呈现滞后逐渐分叉。
-        SynchedEntityData syncedData = core.getSyncedData();
-        List<SynchedEntityData.DataValue<?>> payload = core.withPoseHeartbeat(syncedData.packDirty());
+        // 每 tick 发送一次，核心与身体共用位姿复用标志，动作事件随本轮样本投递。
         int shellId = entityHost == null ? ArmsCoreCreatePayload.NO_HOST_ENTITY : entityHost.getId();
         PacketDistributor.sendToPlayersInDimension((ServerLevel) core.getLevel(),
-                new ArmsAssemblySyncPayload(shellId, AssemblySync.collectChanges(core),
-                        payload, motion.events(), motion.reset()));
+                ArmsAssemblySyncPayload.collectChanges(core, shellId, motion.events(), motion.reset()));
 
         // 物理交接可能因过载跳过，传送超时仍按游戏 tick 计。
         core.getPositionIntake().tickPinBudget();
@@ -353,6 +342,15 @@ public final class ArmsCoreServerEvents {
         if (event.getLevel().isClientSide()) return;
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
         MechaCoreRegistry.sendAllTo(player);
+    }
+
+    /** 实体生成数据与逐 tick 采样各有时点，开始跟踪后用下一轮完整位姿对齐。 */
+    @SubscribeEvent
+    public static void onStartTracking(PlayerEvent.StartTracking event) {
+        if (event.getEntity() instanceof ServerPlayer && event.getTarget() instanceof ArmsEntity entity) {
+            ArmsCore core = entity.getControlledArmsCore();
+            if (core != null) core.getSyncPoses().invalidate();
+        }
     }
 
     /** 换维度 / 重生：清掉该玩家的绑定，再补发新维度。 */

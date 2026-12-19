@@ -52,6 +52,18 @@ class PoseMotionBufferTest {
     }
 
     @Test
+    void repeatedPoseStillAdvancesTransitionsOncePerSample() {
+        push(GROUND);
+        assertTrue(pose.repeatLatest());
+        motion.push(pose, new Frame(AIR, List.of(JUMP), false), control);
+        assertTrue(pose.repeatLatest());
+        motion.push(pose, new Frame(GROUND, List.of(LAND), false), control);
+        tick(AIR, JUMP);
+        tick(GROUND, LAND);
+        tick(GROUND);
+    }
+
+    @Test
     void skippedSamplesAndTeleportsNeverReplayTransitions() {
         push(GROUND);
         push(GROUND);

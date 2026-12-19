@@ -60,6 +60,7 @@ import io.github.sweetzonzi.machine_max.common.mech.vehicle.collision.CollisionP
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.connector.AbstractConnector;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.data.MMDamageExtensions;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.interact.HitBox;
+import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import lombok.Getter;
 import lombok.Setter;
 import net.minecraft.core.Rotations;
@@ -245,11 +246,14 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     /** 同步数据容器（服务端为唯一写入方，客户端只读） */
     @Getter
     private final SynchedEntityData syncedData;
+    @Getter
+    private final AssemblySync.PoseBaseline syncPoses = new AssemblySync.PoseBaseline();
 
     /**
      * 客户端呈现位姿的抖动缓冲；服务端为 {@code null}。
      * <p>
-     * 服务端按 20 Hz 发 {@link #DATA_POS} / {@link #DATA_YAW}，客户端也按 20 Hz 走 tick，
+     * 服务端按 20 Hz 发送位姿样本（{@link #DATA_POS} 和 {@link #DATA_YAW} 或整组复用标志），
+     * 客户端也按 20 Hz 走 tick，
      * 两者相位不同步：某些 tick 里一个包都没有、另一些 tick 里挤进两个。呈现位姿若直接取
      * {@code DATA_POS}，就会出现「冻结一帧 + 下一帧补两倍」的拍频，表现是角色与相机一起顿。
      * 本缓冲让呈现位姿按<b>客户端 tick</b>前进、与到达事件无关；规则与三档余量的取舍见
@@ -601,32 +605,28 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         if (!level.isClientSide()) return;
     }
 
-    /**
-     * 客户端处理整批同步数据。
-     * <p>
-     * 位姿样本从这里入队：一个包一个样本，样本序号因此就是服务端 tick 序号的镜像，呈现缓冲
-     * （{@link #presentationPose}）才能按「每 tick 一个样本」的节奏播放。整批回调而不是单字段回调，
-     * 是因为一次应用里 {@code DATA_POS} 与 {@code DATA_YAW} 会各自触发一次单字段回调，
-     * 按后者入队会多出一个「新位置 + 旧朝向」的幻影样本；包内两者都没有时则不入队，
-     * 否则只是把一个与上一个完全相同的样本再压一遍，白拉慢一帧。
-     * <p>
-     * 本方法仍不把同步数据推回物理体（客户端没有控制器刚体）。
-     */
+    /** 核心位姿完整写入同步表后入队一次。重复位姿由机体包显式推进。 */
     @Override
     public void onSyncedDataUpdated(@NotNull List<SynchedEntityData.DataValue<?>> dataValues) {
-        PoseDelayBuffer buffer = this.presentationPose;
-        if (buffer == null) return;
-        int positionId = DATA_POS.id();
-        int yawId = DATA_YAW.id();
+        if (presentationPose != null && containsPose(dataValues)) pushSyncedPose();
+    }
+
+    public static boolean containsPose(List<SynchedEntityData.DataValue<?>> dataValues) {
         for (SynchedEntityData.DataValue<?> value : dataValues) {
-            int id = value.id();
-            if (id == positionId || id == yawId) {
-                org.joml.Vector3f position = getSyncedData().get(DATA_POS);
-                float yaw = getSyncedData().get(DATA_YAW).getY();
-                buffer.push(new Vector3f(position.x, position.y, position.z), yawQuaternion(yaw));
-                return;
-            }
+            if (value.id() == DATA_POS.id() || value.id() == DATA_YAW.id()) return true;
         }
+        return false;
+    }
+
+    private void pushSyncedPose() {
+        org.joml.Vector3f position = syncedData.get(DATA_POS);
+        float yaw = syncedData.get(DATA_YAW).getY();
+        presentationPose.push(new Vector3f(position.x, position.y, position.z), yawQuaternion(yaw));
+    }
+
+    /** 先推进核心位姿样本，再关联本 tick 动作。 */
+    public void repeatPresentationPose() {
+        if (presentationPose != null && !presentationPose.repeatLatest()) pushSyncedPose();
     }
 
     // ==========================================
@@ -663,7 +663,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
 
     /**
      * 在现有同步字段上补齐 {@code DATA_POS} 与 {@code DATA_YAW}。
-     * 增量包靠这两个字段判断是否喂给客户端呈现缓冲一帧，实体快照也用它保证新追踪者拿到初始位姿；
+     * 完整位姿批次和实体生成快照都要携带这两个字段。
      * 入参可以为 {@code null}，返回新列表，不修改调用方的脏列表。
      */
     public List<SynchedEntityData.DataValue<?>> withPoseHeartbeat(

@@ -483,6 +483,7 @@ public final class MechaCoreRegistry {
     }
 
     private static ArmsCoreCreatePayload createPayload(ArmsCore core, int hostEntityId) {
+        core.getSyncPoses().invalidate();
         return new ArmsCoreCreatePayload(
                 core.getLevel().dimension(),
                 core.getAssemblyId(),

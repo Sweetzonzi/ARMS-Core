@@ -34,7 +34,6 @@ import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
-import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import io.netty.buffer.Unpooled;
 import jme3utilities.math.MyQuaternion;
 import net.minecraft.gametest.framework.GameTest;
@@ -68,9 +67,9 @@ public final class RegularFrameGameTest {
             var root = core.getRootSubPart();
             float initial = root.getDurability();
             root.setDurability(initial * 0.5f);
-            var common = AssemblySync.collectChanges(core);
-            var packet = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY, common,
-                    core.withPoseHeartbeat(core.getSyncedData().packDirty()), List.of(MotionEvent.JUMP), false);
+            var packet = ArmsAssemblySyncPayload.collectChanges(core, ArmsCoreCreatePayload.NO_HOST_ENTITY,
+                    List.of(MotionEvent.JUMP), false);
+            var common = packet.common();
             ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, packet);
             var decoded = ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer);
             helper.assertTrue(decoded.equals(packet) && !buffer.isReadable(), "机体、子件与跳跃事件应在同一个包中完整往返");
@@ -78,12 +77,36 @@ public final class RegularFrameGameTest {
                     common.entries().stream().anyMatch(entry -> entry.id() == member.getId())), "机体包必须覆盖全部子件");
             var pending = new ArmsAssemblySyncPayload.Pending();
             pending.merge(decoded);
-            pending.merge(new ArmsAssemblySyncPayload(packet.entityId(), AssemblySync.collectChanges(core),
-                    core.withPoseHeartbeat(null), List.of(), false));
+            core.getSyncedData().set(ArmsCore.DATA_ENERGY, 17f);
+            var idle = ArmsAssemblySyncPayload.collectChanges(core, packet.entityId(), List.of(MotionEvent.LAND), false);
+            helper.assertTrue(idle.common().repeatPose() && idle.common().entries().isEmpty()
+                            && idle.dirty().size() == 1 && idle.dirty().getFirst().id() == ArmsCore.DATA_ENERGY.id(),
+                    "身体与核心静止时仍发送能量和落地事件");
+            buffer.clear();
+            ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, idle);
+            var repeat = ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer);
+            helper.assertTrue(repeat.equals(idle) && !buffer.isReadable(), "复用标志和动作应完整往返");
+            pending.merge(repeat);
+            core.getSyncedData().set(ArmsCore.DATA_ENERGY, 0f);
             root.setDurability(initial);
             pending.apply(core, List.of());
-            helper.assertTrue(initial > 0 && root.getDurability() == initial * 0.5f,
+            helper.assertTrue(initial > 0 && root.getDurability() == initial * 0.5f
+                            && core.getSyncedData().get(ArmsCore.DATA_ENERGY) == 17f && repeat.applyTo(core),
                     "等待定义期间后到的位姿心跳不能冲掉子件耐久变化");
+            var look = new net.minecraft.core.Rotations(0f, 90f, 0f);
+            core.getSyncedData().set(ArmsCore.DATA_HEAD, look);
+            var head = ArmsAssemblySyncPayload.collectChanges(core, packet.entityId(), List.of(), false);
+            helper.assertTrue(head.common().repeatPose() && head.dirty().stream().anyMatch(value ->
+                    value.id() == ArmsCore.DATA_HEAD.id() && value.value().equals(look)), "转头可随复用标志发送");
+            core.getSyncedData().set(ArmsCore.DATA_YAW, look);
+            var turn = ArmsAssemblySyncPayload.collectChanges(core, packet.entityId(), List.of(), false);
+            helper.assertTrue(!turn.common().repeatPose() && turn.common().entries().size() == members.size()
+                    && ArmsCore.containsPose(turn.dirty()), "仅核心转向也必须带全体位姿");
+            var reset = ArmsAssemblySyncPayload.collectChanges(core, packet.entityId(), List.of(), true);
+            helper.assertTrue(!reset.common().repeatPose() && reset.common().entries().size() == members.size()
+                    && ArmsCore.containsPose(reset.dirty()), "复位应同时重建核心和身体位姿");
+            helper.assertTrue(!new ArmsAssemblySyncPayload(packet.entityId(), repeat.common(), turn.dirty(),
+                    List.of(), false).applyTo(core), "复用包不能携带核心位姿");
             helper.succeed();
         } finally {
             buffer.release();

@@ -202,7 +202,7 @@ class ARMSNetworkCodecTest {
     void steadyHeartbeatCarriesNoAnimationProgressOrEvents() {
         var buffer = newBuffer();
         var original = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY,
-                new AssemblySync(UUID.randomUUID(), List.of()), List.of(), List.of(), false);
+                new AssemblySync(UUID.randomUUID(), true, List.of()), List.of(), List.of(), false);
         ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, original);
         assertEquals(1 + 16 + 1 + 1 + 1, buffer.readableBytes(), "壳地址、UUID、成员数、字段终结符和空事件头");
         assertEquals(original, ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer));

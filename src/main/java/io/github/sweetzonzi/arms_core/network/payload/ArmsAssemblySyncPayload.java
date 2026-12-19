@@ -33,6 +33,15 @@ public record ArmsAssemblySyncPayload(
         events = List.copyOf(events);
     }
 
+    public static ArmsAssemblySyncPayload collectChanges(ArmsCore core, int entityId,
+                                                         List<MotionEvent> events, boolean reset) {
+        var dirty = core.getSyncedData().packDirty();
+        if (dirty == null) dirty = List.of();
+        var common = AssemblySync.collectChanges(core, reset || ArmsCore.containsPose(dirty));
+        return new ArmsAssemblySyncPayload(entityId, common,
+                common.repeatPose() ? dirty : core.withPoseHeartbeat(dirty), events, reset);
+    }
+
     public static final StreamCodec<RegistryFriendlyByteBuf, ArmsAssemblySyncPayload> STREAM_CODEC = new StreamCodec<>() {
         @Override
         public @NotNull ArmsAssemblySyncPayload decode(RegistryFriendlyByteBuf buffer) {
@@ -75,9 +84,16 @@ public record ArmsAssemblySyncPayload(
                 return;
             }
         }
-        if (core.getLevel() == level && payload.common.applyTo(core, core.getSyncedData(), payload.dirty)) {
-            core.receiveMotion(payload.events, payload.reset);
-        }
+        if (core.getLevel() == level) payload.applyTo(core);
+    }
+
+    /** 核心和子件的样本必须先入队，动作才能绑定同一个样本序号。 */
+    public boolean applyTo(ArmsCore core) {
+        if (common.repeatPose() && (reset || ArmsCore.containsPose(dirty))) return false;
+        if (!common.applyTo(core, core.getSyncedData(), dirty)) return false;
+        if (common.repeatPose()) core.repeatPresentationPose();
+        core.receiveMotion(events, reset);
+        return true;
     }
 
     /** 客户端定义就绪前按字段保存末值，建成时一次应用。首次呈现只恢复持续动作。 */
