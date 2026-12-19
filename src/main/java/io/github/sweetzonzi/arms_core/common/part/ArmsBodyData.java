@@ -17,24 +17,16 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-/** 身体组成快照。素体以资源 ID 引用，成员和连接记录实际实例状态。 */
-public record ArmsBodyData(String name, UUID corePartId, List<AbstractPartData> parts, List<ConnectionData> connections,
-                           Optional<ResourceLocation> frameId) {
+/** 装配体快照。装配体身份、身体组成与各子零件已声明保存的状态都在同一份记录中。 */
+public record ArmsBodyData(UUID assemblyId, String name, UUID corePartId, List<AbstractPartData> parts,
+                           List<ConnectionData> connections, Optional<ResourceLocation> frameId) {
     private static final Codec<ArmsBodyData> SERVER_CODEC = createCodec(false);
     private static final Codec<ArmsBodyData> CLIENT_CODEC = createCodec(true);
 
     public ArmsBodyData {
+        java.util.Objects.requireNonNull(assemblyId, "assemblyId");
         parts = List.copyOf(parts);
         connections = List.copyOf(connections);
-    }
-
-    /** 旧存档没有连接字段，仍按独立成员恢复。 */
-    public ArmsBodyData(String name, UUID corePartId, List<AbstractPartData> parts) {
-        this(name, corePartId, parts, List.of());
-    }
-
-    public ArmsBodyData(String name, UUID corePartId, List<AbstractPartData> parts, List<ConnectionData> connections) {
-        this(name, corePartId, parts, connections, Optional.empty());
     }
 
     /** 以本端已发布的部件定义分派成员 Codec。 */
@@ -56,6 +48,7 @@ public record ArmsBodyData(String name, UUID corePartId, List<AbstractPartData> 
             }
         };
         return RecordCodecBuilder.<ArmsBodyData>create(instance -> instance.group(
+                UUIDUtil.CODEC.fieldOf("assembly_id").forGetter(ArmsBodyData::assemblyId),
                 Codec.STRING.optionalFieldOf("name", "ArmsCore").forGetter(ArmsBodyData::name),
                 UUIDUtil.CODEC.fieldOf("core_part").forGetter(ArmsBodyData::corePartId),
                 partCodec.listOf().optionalFieldOf("parts", List.of()).forGetter(ArmsBodyData::parts),

@@ -43,7 +43,7 @@ public final class MechaPoseDelayTick {
     public static void onClientTickPre(ClientTickEvent.Pre event) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null || minecraft.isPaused()) return;
-        for (ArmsCore core : MechaCoreRegistry.all(minecraft.level)) {
+        for (ArmsCore core : MechaCoreRegistry.clientPresentationCores(minecraft.level)) {
             core.advancePresentationPose();
         }
     }

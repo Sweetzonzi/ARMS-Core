@@ -94,7 +94,7 @@ public final class ClientHostPoseEvents {
         HostPositionIntake intake = core.getPositionIntake();
         int outerDepth = intake.enterScope(HostPositionIntake.SCOPE_RUNTIME_WRITEBACK);
         try {
-            player.setPos(target.x, target.y - MechaBodyPreset.HALF_TOTAL, target.z);
+            player.setPos(target.x, MechaBodyPreset.feetYFromControllerCenter(target.y), target.z);
         } finally {
             intake.exitScope(outerDepth);
         }

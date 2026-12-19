@@ -14,6 +14,8 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
+import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsEntitySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaCoreSyncPayload;
 import net.minecraft.core.Rotations;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -32,7 +34,6 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -137,7 +138,7 @@ public final class ArmsCoreServerEvents {
         Level level = event.getLevel();
         if (level.isClientSide()) {
             MechaCoreRegistry.flushClientSnapshots(level);
-            for (ArmsCore core : MechaCoreRegistry.all(level)) {
+            for (ArmsCore core : MechaCoreRegistry.clientPresentationCores(level)) {
                 core.tickBody();
                 MechaTelemetry.onClientMainTick(core);
             }
@@ -149,6 +150,9 @@ public final class ArmsCoreServerEvents {
             core.tickBody();
             syncToClients(core);
             MechaTelemetry.onServerMainTick(core);
+            // Machine-Max 在同一 Post 相位的 NORMAL 优先级结算全部 SubPart 并回调 onPartDamage；
+            // 本订阅者是 LOW，因此到这里本 tick 的零件伤害已经全部入账，可以汇总投递回壳。
+            core.deliverPendingDamage();
         }
         MechaTelemetry.flushServer();
         MechaStateTrace.flush();
@@ -207,6 +211,8 @@ public final class ArmsCoreServerEvents {
         if (host != null) {
             host.applySprinting(core.isSprintGait());
         }
+        ArmsEntity entityHost = host instanceof ArmsEntity entity ? entity : null;
+        if (entityHost != null) entityHost.updateServerCheckpoint(core);
 
         // 位姿心跳：这条包同时喂客户端的呈现缓冲，而缓冲按「每 tick 一个样本」播放，
         // 样本只认「包里出现过 DATA_POS 或 DATA_YAW」，不认值有没有变（见
@@ -216,22 +222,12 @@ public final class ArmsCoreServerEvents {
         // （见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/PoseDelayBuffer.java#advance`），
         // 于是模型锚点与机体的呈现滞后逐渐分叉。
         SynchedEntityData syncedData = core.getSyncedData();
-        List<SynchedEntityData.DataValue<?>> dirty = syncedData.packDirty();
-        List<SynchedEntityData.DataValue<?>> payload =
-                dirty == null ? new ArrayList<>(2) : new ArrayList<>(dirty);
-        int positionId = ArmsCore.DATA_POS.id();
-        int yawId = ArmsCore.DATA_YAW.id();
-        boolean hasPosition = false;
-        boolean hasYaw = false;
-        for (SynchedEntityData.DataValue<?> value : payload) {
-            int id = value.id();
-            if (id == positionId) hasPosition = true;
-            else if (id == yawId) hasYaw = true;
-        }
-        if (!hasPosition) payload.add(SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, syncedData.get(ArmsCore.DATA_POS)));
-        if (!hasYaw) payload.add(SynchedEntityData.DataValue.create(ArmsCore.DATA_YAW, syncedData.get(ArmsCore.DATA_YAW)));
+        List<SynchedEntityData.DataValue<?>> payload = core.withPoseHeartbeat(syncedData.packDirty());
         PacketDistributor.sendToPlayersInDimension((ServerLevel) core.getLevel(),
-                new MechaCoreSyncPayload(core.getAssemblyId(), payload, motion.events(), motion.reset()));
+                entityHost != null
+                        ? new ArmsEntitySyncPayload(entityHost.getId(), core.getAssemblyId(),
+                                payload, motion.events(), motion.reset())
+                        : new MechaCoreSyncPayload(core.getAssemblyId(), payload, motion.events(), motion.reset()));
 
         // 物理交接可能因过载跳过，传送超时仍按游戏 tick 计。
         core.getPositionIntake().tickPinBudget();

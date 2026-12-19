@@ -187,7 +187,7 @@ public final class BodyPartGameTest {
             source.addPart(armor);
             var tag = source.saveBodyTag();
             var saved = ArmsBodyData.codec(false).parse(NbtOps.INSTANCE, tag).getOrThrow();
-            restored = new ArmsCore(level, UUID.randomUUID(), saved);
+            restored = new ArmsCore(level, saved);
             helper.assertTrue(restored.saveBody().frameId().orElseThrow().equals(id)
                             && tag.getString("arms_frame").equals(id.toString()) && !tag.contains("core_height_offset"),
                     "存档应保留素体 ID，站高由装配与姿态推导而不写入存档");
@@ -196,8 +196,8 @@ public final class BodyPartGameTest {
             var missingFrame = tag.copy();
             missingFrame.putString("arms_frame", "arms_core:missing_frame");
             try {
-                new ArmsCore(level, UUID.randomUUID(),
-                        ArmsBodyData.codec(false).parse(NbtOps.INSTANCE, missingFrame).getOrThrow()).disposeBody();
+                new ArmsCore(level, ArmsBodyData.codec(false).parse(NbtOps.INSTANCE, missingFrame).getOrThrow())
+                        .disposeBody();
                 helper.fail("找不到素体定义时不能恢复");
             } catch (IllegalArgumentException expected) {
                 helper.assertTrue(expected.getMessage().contains("arms_core:missing_frame"), "错误应指出缺失的素体");
@@ -206,7 +206,8 @@ public final class BodyPartGameTest {
                             && restoredArmor.variantName.equals("left_1") && restoredArmor.materialProgress == 2,
                     "混装恢复应保留普通部件的种类、变体与材料进度");
             var edge = saved.connections().getFirst();
-            helper.assertTrue(new ArmsBodyData(saved.name(), saved.corePartId(), saved.parts(), List.of(edge, edge))
+            helper.assertTrue(new ArmsBodyData(saved.assemblyId(), saved.name(), saved.corePartId(), saved.parts(),
+                            List.of(edge, edge), saved.frameId())
                             .validate().error().isPresent(),
                     "存档不能重复占用同一端点");
             var restoredKnee = restored.getBodyLinks().stream()
@@ -344,7 +345,7 @@ public final class BodyPartGameTest {
         ArmsCore core;
         try {
             var saved = ArmsBodyData.codec(false).parse(NbtOps.INSTANCE, source.saveBodyTag()).getOrThrow();
-            core = new ArmsCore(level, UUID.randomUUID(), saved);
+            core = new ArmsCore(level, saved);
         } finally {
             source.disposeBody();
         }
@@ -556,7 +557,7 @@ public final class BodyPartGameTest {
             ArmsBodyData saved = ArmsBodyData.codec(false).parse(NbtOps.INSTANCE, source.saveBodyTag()).getOrThrow();
             helper.assertTrue(saved.frameId().isEmpty(), "直接构造的身体不需要素体引用");
             // 反序列化入口只接收保存数据，从其中恢复核心与成员。
-            restored = new ArmsCore(helper.getLevel(), UUID.randomUUID(), saved);
+            restored = new ArmsCore(helper.getLevel(), saved);
             helper.assertTrue(restored.getPartMap().size() == 2 && restored.getCorePart().uuid.equals(first.uuid),
                     "Membership and selected core survive NBT");
             helper.assertTrue(restored.getCorePart() == restored.findPart(first.uuid)
@@ -573,7 +574,8 @@ public final class BodyPartGameTest {
             var previous = restored.getPartMap();
             boolean rejected = false;
             try {
-                restored.applyBodySnapshot(new ArmsBodyData("invalid", first.uuid, List.of(incomplete)));
+                restored.applyBodySnapshot(new ArmsBodyData(saved.assemblyId(), "invalid", first.uuid,
+                        List.of(incomplete), List.of(), saved.frameId()));
             } catch (IllegalArgumentException expected) { rejected = true; }
             helper.assertTrue(rejected && restored.getPartMap() == previous && !restoredFirst.isDisposed(),
                     "Invalid replacement preserves the previous body");
@@ -584,7 +586,10 @@ public final class BodyPartGameTest {
             catch (IllegalArgumentException expected) { coreRemovalRejected = true; }
             helper.assertTrue(coreRemovalRejected && source.getCorePart() == first, "核心随装配体存在，不能单独移除");
             boolean coreReplacementRejected = false;
-            try { restored.applyBodySnapshot(new ArmsBodyData(saved.name(), second.uuid, saved.parts())); }
+            try {
+                restored.applyBodySnapshot(new ArmsBodyData(saved.assemblyId(), saved.name(), second.uuid,
+                        saved.parts(), saved.connections(), saved.frameId()));
+            }
             catch (IllegalArgumentException expected) { coreReplacementRejected = true; }
             helper.assertTrue(coreReplacementRejected && restored.getCorePart() == restoredFirst,
                     "快照不能更换核心身份");

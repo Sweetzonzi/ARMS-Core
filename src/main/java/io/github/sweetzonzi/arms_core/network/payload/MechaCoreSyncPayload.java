@@ -4,6 +4,7 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.network.SyncedDataCodec;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -12,7 +13,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -46,37 +46,21 @@ public record MechaCoreSyncPayload(
     public static final Type<MechaCoreSyncPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "mecha_core_sync"));
 
-    /** DataValue 列表的终结符 */
-    private static final int TERMINATOR = 255;
-
     public static final StreamCodec<RegistryFriendlyByteBuf, MechaCoreSyncPayload> STREAM_CODEC =
             new StreamCodec<>() {
                 @Override
                 public @NotNull MechaCoreSyncPayload decode(@NotNull RegistryFriendlyByteBuf buffer) {
                     UUID coreId = buffer.readUUID();
-                    List<SynchedEntityData.DataValue<?>> dirty = new ArrayList<>();
-                    int id;
-                    while ((id = buffer.readUnsignedByte()) != TERMINATOR) {
-                        dirty.add(SynchedEntityData.DataValue.read(buffer, id));
-                    }
-                    // 低位为重置标识，其余位为事件数量。没有事件时只占一字节。
-                    int header = buffer.readVarInt();
-                    int count = header >>> 1;
-                    if (count > buffer.readableBytes()) throw new IllegalArgumentException("截断的运动事件列表");
-                    List<MotionEvent> events = count == 0 ? List.of() : new ArrayList<>(count);
-                    for (int i = 0; i < count; i++) events.add(buffer.readEnum(MotionEvent.class));
-                    return new MechaCoreSyncPayload(coreId, dirty, events, (header & 1) != 0);
+                    List<SynchedEntityData.DataValue<?>> dirty = SyncedDataCodec.readValues(buffer);
+                    var motion = SyncedDataCodec.readMotionBatch(buffer);
+                    return new MechaCoreSyncPayload(coreId, dirty, motion.events(), motion.reset());
                 }
 
                 @Override
                 public void encode(@NotNull RegistryFriendlyByteBuf buffer, @NotNull MechaCoreSyncPayload value) {
                     buffer.writeUUID(value.coreId());
-                    for (SynchedEntityData.DataValue<?> dataValue : value.dirty()) {
-                        dataValue.write(buffer);
-                    }
-                    buffer.writeByte(TERMINATOR);
-                    buffer.writeVarInt((value.events().size() << 1) | (value.reset() ? 1 : 0));
-                    for (MotionEvent event : value.events()) buffer.writeEnum(event);
+                    SyncedDataCodec.writeValues(buffer, value.dirty());
+                    SyncedDataCodec.writeMotionBatch(buffer, value.events(), value.reset());
                 }
             };
 

@@ -39,7 +39,7 @@ import java.util.Map;
 /**
  * 机娘表现层编排器 —— 常驻并行动画层与四台姿态状态机的持有者与推进者。
  * <p>
- * {@link io.github.sweetzonzi.arms_core.common.control.MechaControl#finishPhysicsStep(float)} 在物理线程
+ * {@link io.github.sweetzonzi.arms_core.common.control.MechaControl#finishPhysicsStep} 在物理线程
  * 推进表现图，条件读取本步已提交的逻辑状态。
  * 装配体构造时通过 {@link #attach(List)} 注入 {@link IAnimatable} 动画目标。
  *

@@ -3,6 +3,8 @@ package io.github.sweetzonzi.arms_core.network;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreRemovePayload;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsEntitySyncPayload;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsEntityMirrorReadyPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaCoreSyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -27,7 +29,7 @@ public final class ARMSNetwork {
     }
 
     /** 线上协议版本；字段表或载荷集合发生变化时必须提升 */
-    public static final String PROTOCOL_VERSION = "arms_core:10";
+    public static final String PROTOCOL_VERSION = "arms_core:11";
 
     @SubscribeEvent
     public static void register(final RegisterPayloadHandlersEvent event) {
@@ -46,6 +48,10 @@ public final class ARMSNetwork {
                 MechaCoreSyncPayload.TYPE,
                 MechaCoreSyncPayload.STREAM_CODEC,
                 new MainThreadPayloadHandler<>(MechaCoreSyncPayload::handle));
+        registrar.playToClient(
+                ArmsEntitySyncPayload.TYPE,
+                ArmsEntitySyncPayload.STREAM_CODEC,
+                new MainThreadPayloadHandler<>(ArmsEntitySyncPayload::handle));
 
         // 上行：客户端 → 服务端。处理器写入的是 volatile 快照与原子事件闩锁，
         // 与 MechaConditionSnapshot 现有的跨线程纪律一致。
@@ -53,5 +59,9 @@ public final class ARMSNetwork {
                 MechaInputPayload.TYPE,
                 MechaInputPayload.STREAM_CODEC,
                 new MainThreadPayloadHandler<>(MechaInputPayload::handle));
+        registrar.playToServer(
+                ArmsEntityMirrorReadyPayload.TYPE,
+                ArmsEntityMirrorReadyPayload.STREAM_CODEC,
+                new MainThreadPayloadHandler<>(ArmsEntityMirrorReadyPayload::handle));
     }
 }

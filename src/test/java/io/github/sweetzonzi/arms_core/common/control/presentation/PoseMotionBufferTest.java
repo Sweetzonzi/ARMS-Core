@@ -4,6 +4,7 @@ import com.jme3.math.Quaternion;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl.LogicStateSnapshot;
+import io.github.sweetzonzi.arms_core.common.control.ControllerState;
 import io.github.sweetzonzi.arms_core.common.control.MotionChannel.Frame;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
@@ -33,7 +34,7 @@ class PoseMotionBufferTest {
     private void tick(LogicStateSnapshot state, MotionEvent... events) {
         pose.advance();
         motion.advance(pose, control);
-        control.beginPhysicsStep(.01f);
+        control.beginPhysicsStep(.01f, false, ControllerState.ACTIVE);
         assertEquals(state, control.snapshotLogicState());
         assertEquals(List.of(events), control.motionEvents());
     }

@@ -20,6 +20,7 @@ class VirtualCharacterRig extends MechaCharacter {
     final PhysicsRigidBody root;
     MechaRootConstraint joint;
     boolean driving;
+    ControllerState state = ControllerState.ACTIVE;
     float offset;
 
     VirtualCharacterRig(CollisionShape shape, PhysicsSpace space) {
@@ -65,6 +66,6 @@ class VirtualCharacterRig extends MechaCharacter {
 
     void prePhysicsTick(float dt) {
         prePhysicsTick(dt, motion, root, joint, Transform.IDENTITY, offset, true, driving, true, null,
-                driving ? LocomotionMode.DRIVE : LocomotionMode.WALK);
+                driving ? LocomotionMode.DRIVE : LocomotionMode.WALK, List.of(), state);
     }
 }

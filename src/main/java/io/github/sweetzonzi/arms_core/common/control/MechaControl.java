@@ -165,7 +165,7 @@ public class MechaControl {
     /**
      * 表现层编排器：常驻并行动画层与四台姿态状态机。
      * <p>
-     * 两端都由 {@link #onPhysicsStep(float)} 推进。AllBody 姿态图广播到中央动画目标及各 Part，
+     * 两端都由 {@link #onPhysicsStep(float, ControllerState)} 推进。AllBody 姿态图广播到中央动画目标及各 Part，
      * 关节执行由 Part 自身的 Machine-Max 子系统负责。
      */
     @Getter
@@ -441,19 +441,27 @@ public class MechaControl {
     // ==========================================
 
     /** 无外部关节驱动时推进逻辑与表现。装配体在伺服写入后单独提交物理控制。 */
-    public void onPhysicsStep(float dt) {
-        beginPhysicsStep(dt);
-        finishPhysicsStep(dt);
+    public void onPhysicsStep(float dt, ControllerState state) {
+        beginPhysicsStep(dt, false, state);
+        finishPhysicsStep(dt, state);
     }
 
-    /** 在子系统读取输入前，双端先确定本步的逻辑状态。 */
-    public void beginPhysicsStep(float dt) {
-        beginPhysicsStep(dt, false);
-    }
-
-    public void beginPhysicsStep(float dt, boolean warped) {
+    /**
+     * 控制器失能时冻结逻辑树并丢弃本步与积压的输入事件，不让旧输入和新事件进入状态机；
+     * 原有表现层继续推进，物理步仍由 {@link #updateRootConstraint(MechaRootConstraint, float,
+     * IPartAssembly, ControllerState)} 释放约束并采样。
+     */
+    public void beginPhysicsStep(float dt, boolean warped, ControllerState state) {
         if (!hasBody()) {
             applySyncedLogicState();
+            return;
+        }
+        if (state == ControllerState.DISABLED) {
+            pendingEventBuffer.getAndSet(EMPTY_BATCH);
+            pendingDodge = WorldDirection.NONE;
+            pendingEvents = NO_EVENTS;
+            motionEvents = List.of();
+            resetPresentation = warped;
             return;
         }
         // 上一次求解的运动结果与本步逻辑图读取的接地状态属于同一物理样本。
@@ -466,7 +474,7 @@ public class MechaControl {
     }
 
     /** 动画与地面驱动共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
-    public void finishPhysicsStep(float dt) {
+    public void finishPhysicsStep(float dt, ControllerState state) {
         Rotations look = hasBody()
                 ? (conditionSnapshot.isDead() ? REST_HEAD
                     : solveLook((float) Math.toDegrees(body.getCurrentYaw()), conditionSnapshot.lookWorld()))
@@ -475,19 +483,28 @@ public class MechaControl {
         presentation.setHeadRotation(headRotation);
         presentation.progress(dt, motionEvents, resetPresentation);
 
-        if (hasBody()) pushDriveInput(dt);
+        if (hasBody()) {
+            if (state == ControllerState.ACTIVE) {
+                pushDriveInput(dt);
+            } else {
+                driveWeights = null;
+                body.clearActiveControl();
+            }
+        }
     }
 
     /**
      * 各部件已经写入本步关节目标，此时才可计算腿长。损坏但连通的腿保留被动支撑，
-     * 已脱落的腿不能用默认高度隔空托住身体。
+     * 已脱落的腿不能用默认高度隔空托住身体。{@code state == ControllerState.DISABLED} 时
+     * 仍采样支撑与动画目标，但身体不施加主动力，根关节六个自由度全部放开且偏航伺服关闭。
      *
-     * @param constraint 绑定运动参考根的根约束
-     * @param dt         物理步长（s）
+     * @param constraint     绑定运动参考根的根约束
+     * @param dt             物理步长（s）
      * @param riddenAssembly 本步宿主乘坐的载具装配体，没有则为 {@code null}；由宿主每步解析一次
+     * @param state          本步控制器状态
      */
     public void updateRootConstraint(MechaRootConstraint constraint, float dt,
-                                     @Nullable IPartAssembly riddenAssembly) {
+                                     @Nullable IPartAssembly riddenAssembly, ControllerState state) {
         var root = locomotion.reference();
         if (root == null) throw new IllegalStateException("运动参考根尚未绑定");
         var pose = rootPose.sample(root);
@@ -508,7 +525,7 @@ public class MechaControl {
         }
         body.prePhysicsTick(dt, locomotion.motion, root.body, constraint, pose, rawOffset,
                 canSupport, mode == LocomotionMode.DRIVE, mode.availableIn(variables.get(LOCOMOTION_MODES)),
-                riddenAssembly, mode, locomotion.driveSupports());
+                riddenAssembly, mode, locomotion.driveSupports(), state);
         locomotion.clearDriveContacts();
     }
 

@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.event.SparkPackageReaderRegisterEvent;
 import com.mojang.logging.LogUtils;
 import io.github.sweetzonzi.arms_core.common.mech.subsystem.MechaSubsystemTypes;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrameModule;
+import io.github.sweetzonzi.arms_core.common.entity.ArmsEntities;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModContainer;
@@ -33,6 +34,8 @@ public class ARMS {
     public ARMS(IEventBus modEventBus, ModContainer modContainer) {
         // 子系统类型表在内容包装载开始时封表，必须赶在 FMLCommonSetup 的延迟任务之前登记。
         MechaSubsystemTypes.register();
+        ArmsEntities.register(modEventBus);
+        modEventBus.addListener(ArmsEntities::onAttributeCreation);
         modEventBus.addListener(this::commonSetup);
         modEventBus.addListener((SparkPackageReaderRegisterEvent event) -> event.register(ArmsFrameModule.INSTANCE));
 

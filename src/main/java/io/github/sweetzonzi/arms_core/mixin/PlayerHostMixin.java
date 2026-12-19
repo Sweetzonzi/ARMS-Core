@@ -4,7 +4,6 @@ import cn.solarmoon.spark_core.physics.body.CollisionFuncApplier;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
-import io.github.sweetzonzi.arms_core.common.MechaInputHandler;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
@@ -82,30 +81,8 @@ public class PlayerHostMixin implements IArmsHost {
      */
     @Override
     public void setControlledArmsCore(ArmsCore core) {
-        ArmsCore previous = this.armsCore$controlledCore;
-        if (previous == core) return;
-        if (previous != null) {
-            previous.setHost(null);
-        }
-        if (core != null) {
-            IArmsHost oldHost = core.getHost();
-            if (oldHost != null && oldHost != this) {
-                oldHost.setControlledArmsCore(null);
-            }
-        }
-        this.armsCore$controlledCore = core;
-        if (core != null) {
-            core.setHost(this);
-        } else {
-            MechaInputHandler.resetInput(previous);
-            // 冲刺旗标交还原版：绑定期间它由机体决定，解绑后若留着冲刺修饰符，玩家会带着 +30%
-            // 的移动速度加成离开机体。此时绑定字段已清空，本模组不再改写这一笔写入。
-            getHostEntity().setSprinting(false);
-            if (previous != null) {
-                // 解绑时清空分类状态：作用域栈与 pin 都属于这一次绑定，不该留给下一次
-                previous.getPositionIntake().reset();
-            }
-        }
+        if (!IArmsHost.rebind(this, this.armsCore$controlledCore, core,
+                value -> this.armsCore$controlledCore = value)) return;
         Player player = getHostEntity();
         CollisionFuncApplier.refreshDefaultBody(player, player.level());
         armsCore$syncFlightAbility(core != null);
@@ -127,7 +104,8 @@ public class PlayerHostMixin implements IArmsHost {
     @Override
     public void applyPose(Vec3 controllerCenter, float yRot, float yHeadRot) {
         Player self = (Player) (Object) this;
-        self.setPos(controllerCenter.x, controllerCenter.y - MechaBodyPreset.HALF_TOTAL, controllerCenter.z);
+        self.setPos(controllerCenter.x, MechaBodyPreset.feetYFromControllerCenter(controllerCenter.y),
+                controllerCenter.z);
         self.resetFallDistance();
     }
 

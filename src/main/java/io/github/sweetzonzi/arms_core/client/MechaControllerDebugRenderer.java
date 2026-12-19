@@ -35,8 +35,8 @@ public final class MechaControllerDebugRenderer extends CustomDebugRenderer {
     public void render(Minecraft mc, Vec3 camera, PoseStack poses, MultiBufferSource buffers, float partialTick) {
         var level = mc.level;
         if (level == null || !mc.getEntityRenderDispatcher().shouldRenderHitBoxes()) return;
-        for (var core : MechaCoreRegistry.all(level)) {
-            if (core.getLevel() != level || !core.lerpPresentationPosition(partialTick, center)) continue;
+        for (var core : MechaCoreRegistry.clientPresentationCores(level)) {
+            if (!core.lerpPresentationPosition(partialTick, center)) continue;
             var attr = core.getControlAttr();
             transform.translation((float) (center.x - camera.x), (float) (center.y - camera.y),
                     (float) (center.z - camera.z));

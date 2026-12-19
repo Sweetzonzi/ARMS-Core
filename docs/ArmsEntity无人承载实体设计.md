@@ -1,213 +1,105 @@
-# ArmsEntity：无人承载实体的客户端同步与持久化设计（方案）
+# ArmsEntity：无人承载实体的客户端同步与持久化（实现说明）
 
-> 状态：设计探索，尚未实施。类名定为 `ArmsEntity`，建议实体 id 为 `arms_core:arms_entity`。现阶段它只作为**无人承载实体**：机体在世界里的专用壳，不承担玩家接管、释放或远程驾驶。本文说明它的边界、客户端怎样看到它，以及存档和重启怎样恢复它。
+> 状态：已按选定的 A 方案落地。`ArmsEntity` 是只做无人承载的专用宿主实体，注册 id 为
+> `arms_core:arms_entity`。本阶段不含玩家接管、远程驾驶、释放或跨维度携带核心。
 
-## 一、结论
+## 一、边界与宿主
 
-1. **`ArmsEntity` 是壳，`ArmsCore` 仍是唯一的运动权威。** 宿主是显式实现 `IArmsHost` 的具体实体：`Player` 经 Mixin 实现，`ArmsEntity` 在自己的类上实现。`LivingEntity` 是宿主实体的类型约束，不是“所有生物自动具备宿主状态”。`ArmsEntity` 不自己行走、不建 Spark 默认刚体；核心继续由服务端注册表逐物理步推进，再把权威位姿回写给壳。
-2. **客户端同步：对 `ArmsEntity` 承载的核心，以实体为唯一的创建与生命周期边界。** 服务端把客户端镜像所需的完整初值随实体生成数据一次发到客户端；客户端实体收到时自己拥有一个只读的客户端 `ArmsCore`，不需要再等另一条“核心创建包”来做配对。后续增量以这个已存在的实体镜像为唯一接收者。模型、部件动画与可视锚点都取镜像的呈现位姿，原版实体位置只是服务端的受击/追踪镜像。
-3. **持久化：现阶段以 `ArmsEntity` 自己的实体 NBT 为唯一存档根。** 装配体存档直接使用已有的 `ArmsBodyData` 编解码，并让它本身包含稳定 `assemblyId`，不再另包一层只重复身体数据的外壳；`ArmsCore` 是可重建的运行期对象。读档时先读出数据，等实体真正加入服务端世界后再用同一 UUID 重建核心、绑定并入世。不序列化 Bullet 刚体与求解器内部状态。
-4. **存档即停步。** 核心只在拥有它的服务端 `ArmsEntity` 已加入世界、物理空间可用时登记并步进；实体卸载或服务器关闭时注销运行期核心，实体重载时重建。区块未加载期间机体不会自行运动。若以后要求“没有任何玩家在线时仍持续模拟”，需要常驻区块票据与独立的常驻存储，不能靠实体 NBT 单独完成。
+### 1.1 核心与壳的职责
 
-## 二、现阶段的边界
-
-### 2.1 只做无人壳
-
-| 项 | 本阶段约定 |
+| 项 | 实现 |
 | --- | --- |
-| 谁占着机体 | 只能是 `ArmsEntity`；不把核心改绑到玩家，也不实现“玩家实体替换壳” |
-| 谁写输入 | 默认为空，核心按自己的物理与状态机下落、站立或停住；服务端命令、脚本或 AI 可继续使用现有快照/事件入口驱动，不是本阶段新增的网络功能 |
-| 既有玩家宿主 | `PlayerHostMixin`、`ClientHostPoseEvents`、本地驾驶绑定与镜头继续服务原有路径，不纳入 `ArmsEntity` 的生命周期 |
-| 未来扩展 | 稳定 `coreId` 与版本化存档给以后留了余地，但本阶段不预埋接管协议、控制会话或宿主变更包；实现时无需为未请求的流程增加分支 |
+| 身份 | 实体保存稳定 `coreId`（`UUID`）；它与壳自己的原版实体 UUID 分开，装配完成、读档、重启后都不更换。`common/entity/ArmsEntity.java#getCoreId` |
+| 绑定 | `ArmsEntity` 直接实现 `common/IArmsHost.java#IArmsHost`；服务端字段指向活核心，客户端字段指向只读镜像。`setControlledArmsCore` 保持双向唯一绑定，解绑清输入、位置摄入作用域与冲刺旗标。 |
+| 不建默认物理体 | `ArmsEntity#shouldCreateDefaultPhysicsBody` 返回 `false`；自身 `noPhysics = true`、`setNoGravity(true)`，`move` 忽略所有位移，绑定后的 `lerpTo` 清插值步数。真实接触由 `ArmsCore` 的控制器与 SubPart 刚体承担。 |
+| 位置与朝向回写 | 核心主线程采样经 `ArmsEntity#applyPose` 写成 `实体脚底 = 探针中心 − MechaBodyPreset.HALF_TOTAL`，同时写身体偏航与头部目标偏航；`applyVelocity` 把 m/s 换算成每 tick 位移镜像。快照、存档与渲染都以这份回写为准。 |
+| 生命值与受击 | 真正原版 `LivingEntity` 生命值，默认与最大生命值均为 500，便于累计伤害测试。带命中几何的 incoming 伤害先由零件装甲结算，再汇总投递回壳的原版 `hurt`；无源位置伤害（虚空、饥饿等）没有可复检几何，仍直接走壳的原版流程。死亡、掉落禁用与移除规则见下文。 |
+| 玩家宿主 | `mixin/PlayerHostMixin.java#PlayerHostMixin` 与玩家玩家路径保持原职责，仍用全局核心通道，不参与本实体的 NBT 持久化。 |
 
-### 2.2 壳的职责
+### 1.2 伤害路由与生命值落地
 
-建议形态与上游载具代理 `MMVehicleEntity` 同型：它是 Minecraft 能生成、追踪、选取和伤害的 `LivingEntity`，运动与部件状态的来源仍然是核心。区别在于载具核心有自己的全局存储与乘员逻辑，本阶段的 `ArmsEntity` 只服务无人承载。
-
-| 项 | 约定 | 理由或参照 |
-| --- | --- | --- |
-| 身份 | 持久字段 `coreId`（`UUID`），生成时确定，之后不变；服务端另有可空的运行期 `ArmsCore` 引用 | 存档、网络关联和诊断都以 UUID 为准，实体网络数字 id 不落盘 |
-| 绑定 | 服务端实现 `IArmsHost`；`getControlledArmsCore()` 返回当前核心，`applyPose` / `applyVelocity` 是核心位姿的落地口 | 复用 `common/IArmsHost.java#setControlledArmsCore` 与 `common/ArmsCoreServerEvents.java#applyPoseToHost`，核心的同步采样不需要知道宿主类型 |
-| 是否建默认物理体 | 否，`shouldCreateDefaultPhysicsBody()` 返回 `false` | Spark 的判据见 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/body/CollisionFuncApplier.kt#addBodyForEntity`；真实接触由核心控制器与 SubPart 刚体承担 |
-| 自身运动 | `noPhysics = true`、`setNoGravity(true)`；`move` 不消费位移，已绑定时 `lerpTo` 不接受原版插值目标 | 对应 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/entity/MMVehicleEntity.java#move`、同文件 `#lerpTo`。只设 `noPhysics` 挡不住追踪插值直接写位置 |
-| 服务端回写 | 实体脚底 = 核心探针中心 `− MechaBodyPreset.HALF_TOTAL`；位置、身体偏航、头目标偏航都来自核心本 tick 采样 | `HALF_TOTAL` 见 `common/control/attr/MechaBodyPreset.java#HALF_TOTAL`；`common/ArmsCoreServerEvents.java#syncToClients` 已把探针中心、速度与朝向交给宿主入口 |
-| 碰撞箱与生命值 | 原版 AABB 按站立轮廓供选取/追踪；真实原版生命值，无护甲、无状态效果，实体死亡按原版规则 | 原版伤害可直接测真实生命值变化。壳的 `deltaMovement` 只是核心速度 `÷ 20` 的镜像，原版击退不会推动控制器；要推动机体须另加物理冲量 |
-
-### 2.3 宿主是显式实现的接口，不是所有 `LivingEntity` 的状态
-
-`common/IArmsHost.java#IArmsHost` 是能力接口，不是要给所有生物加的基类或字段。只有准备承担“把核心机体放进世界”的实体才实现它；`getHostEntity()` 返回 `LivingEntity` 表示宿主实体必须是生物实体，这样位姿回写、受击、状态效果与原版交互才有落点。普通牛、僵尸或苦力怕没有理由实现宿主，也不应在它们身上注入可空核心、关闭 AI 或改物理体。宿主所需的共同契约是接口里的绑定读写、实体自身、位姿/速度落地与冲刺落地；具体实现按实体类型写。
-
-现有两个实现可以并存，不要求统一继承或统一存储：
-
-| 宿主 | 怎样实现 | 自己负责的差异 |
-| --- | --- | --- |
-| `Player` | `mixin/PlayerHostMixin.java#PlayerHostMixin` 给玩家注入 `armsCore$controlledCore` 并实现 `IArmsHost`，客户端玩家实体持有客户端核心引用 | `setControlledArmsCore` 双向解除旧关系，并处理输入重置、冲刺旗标、位置摄入状态、服务端飞行许可与 Spark 默认刚体刷新；`applyPose` 把控制器中心减 `HALF_TOTAL` 写成玩家位置并重置坠距，`applyVelocity` 除 20。客户端创建包只在 `hostEntityId` 等于本地玩家实体 id 时绑定本地玩家，供本地输入、镜头与玩家渲染使用 |
-| `ArmsEntity` | 自己的类直接实现 `IArmsHost`，服务端实体持有实际核心；客户端是否实现该接口不承担驾驶含义 | 无人策略：不重置玩家坠距、不授予飞行；无原版 AI；`move` 与绑定后的追踪插值不改变位置；保留真实生命值与自有渲染、同步、存档。客户端镜像属于实体本身，不写入本地玩家绑定 |
-
-接口已经给出调用方的统一词汇：`common/ArmsCoreServerEvents.java#syncToClients` 只认识 `IArmsHost`，`common/ArmsCore.java#bindHostOf` 只对实现了接口的实体生效；没有实现接口的生物完全不参与。新增另一种宿主（例如某个专门的 Doll 实体）时，由该实体类自行决定是否 `implements IArmsHost`，并显式处理自己的运动、外观、生命周期与持久化。可以抽出无状态的辅助工具复用“双向清旧关系”等代码，但不必把字段铺到 `LivingEntity`，也不必给所有生物注册策略。
-
-“是宿主”回答谁在物理世界代表这台机体，不自动回答谁有权驾驶它。当前 `common/MechaInputHandler.java#isController` 把“玩家自己的绑定等于该核心”当作授权，是因为既有实现里本地玩家亲自成为宿主；`ArmsEntity` 无人阶段没有玩家上行，输入默认空，服务端脚本直接写快照。未来若要玩家遥控一个并非自己成为宿主的机体，应单独引入控制源授权，而不扩充 `IArmsHost` 去表示所有驾驶者。
-
-### 2.4 接口不规定传输与存档形态
-
-- **网络按宿主类型选入口。** `ArmsEntity` 是本模组的专用实体类型，能控制自己的生成数据，因此把完整客户端快照直接随生成包下发；客户端实体拥有只读镜像。玩家宿主继续走现有的本地玩家路径与全局核心通道。接口本身不提供也不要求一套“所有生物通用”的完整 NBT 广播；未来若新增其它宿主类型，再按该实体能用什么同步机制接入同一份核心数据语义。
-- **存档按宿主类型选归属。** 本阶段只有 `ArmsEntity` 承诺持久化，检查点保存在自己的实体 NBT；玩家宿主仍按现有的会话内路径，不因接口存在就自动把核心写入玩家存档。接口定义的是当前实体身上如何绑定与回写，不定义任何类型都自动可存档。
-
-## 三、客户端怎样同步
-
-### 3.1 权威怎样分工
-
-当前的 `ArmsCore` 有自己的 `SynchedEntityData` 容器，但它不是世界实体：服务端在 `common/ArmsCoreServerEvents.java#syncToClients` 每 tick 写入最新状态，发送 `MechaCoreSyncPayload`；客户端从创建包恢复组成，位姿样本进入 `PoseDelayBuffer`，由 `common/ArmsCore.java#advancePresentationPose` 每客户端 tick 推进一次。客户端 `ArmsCore` 的 `MechaControl` 没有刚体与逻辑树，只做表现层。`ArmsEntity` 可以继续使用这套客户端表现形态，但**不必沿用它的独立创建与全局广播**：无人壳只由实体承载，实体生成包就是最自然的完整首帧载体。
-
-| 关注点 | 唯一权威 | 到客户端的载体 |
-| --- | --- | --- |
-| 控制器位置、速度、偏航、头部、逻辑状态 | 服务端 `ArmsCore` 与物理线程产出的主线程采样 | 随 `ArmsEntity` 生成的一次性完整客户端快照，以及此后只更新该实体已存在镜像的增量 |
-| “世界里是否存在这个可受击的代理壳” | 服务端 `ArmsEntity` 的生成、追踪、移除 | 原版实体追踪；生成即创建壳及其客户端镜像，移除即两者一起消失 |
-| 壳与哪台机体对应 | 服务端 `ArmsEntity` 持有的核心 | 生成数据内同时携带 `coreId` 与完整快照，一体到达，不靠事后配对 |
-| 客户端可视世界原点 | 实体所拥有的客户端 `ArmsCore` 镜像之呈现缓冲 | `lerpPresentationPosition(partialTick)` 与 `lerpPresentationYaw(partialTick)` |
-| 本地玩家是否在驾驶 | 本地玩家自己的 `IArmsHost` 绑定 | 维持现有玩家路径；`ArmsEntity` 不写本地玩家绑定，也不成为本地驾驶目标 |
-
-当前核心同步中可复用的是客户端表现机制：完整初值加逐字段脏发增量，`syncToClients` 的手写心跳每 tick 带 `DATA_POS` 与 `DATA_YAW`，`client/MechaPoseDelayTick.java#onClientTickPre` 保证呈现推进早于实体 tick。改变的是这些数据的**所有权与入口**：对无人壳，客户端镜像由生成它的实体拥有，不再先有一个悬空的全局核心再找壳。
-
-### 3.2 生成数据直接携带完整客户端快照
-
-**可以直接把完整状态放到生成数据里，在客户端实体出生时重建它的镜像。** Minecraft 客户端生成实体时只调用 `(EntityType, Level)` 构造器，拿不到存档 NBT；网络初值走实体的自定义生成数据。NeoForge 的 `IEntityWithComplexSpawn` 就是为这类附加数据准备的，上游 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/entity/MMVehicleEntity.java#writeSpawnData` 只写了一个 UUID，这里把它扩展为一份自足的客户端快照即可。典型载荷如下：
-
-| 生成快照字段 | 用在哪里 |
+| 阶段 | 实现 |
 | --- | --- |
-| 协议版本、`coreId` | 客户端校验并作为镜像的 `assemblyId`；它就是实体自己的核心身份，不是去全局表里找关联的线索 |
-| 身体组成 NBT | 客户端服务端/客户端侧解码现有 `common/part/ArmsBodyData.java#codec` 数据，再用 `common/ArmsCore.java#newClientInstance` 建立只读镜像、运动学 SubPart 与表现层；编解码实际字段与创建包使用的身体快照一致 |
-| 全部非默认镜像状态 | 对应 `ArmsCore` 的初值，例如初始 `DATA_POS`、`DATA_VEL`、`DATA_YAW`、头部与逻辑状态。它让镜像从出生就有第一份完整状态，但不必等下一 tick 心跳 |
+| 宿主代理识别 | `common/entity/ArmsEntity.java#ArmsEntity` 直接实现 `BallisticsFramework` 的 `BFHitResolver`，不实现 `BFHurtTarget`。带几何的 incoming 原始 `hurt` 由协议的 `BFHurtInterceptor` 按情况 3 交给代理解析；没有源位置、无法构造复检射线的原版伤害留给壳自己处理。 |
+| 几何复检 | `ArmsEntity#resolveHit` 只在服务端且核心绑定于自身时转给 `common/ArmsCore.java#resolveHitFor`。后者用 `RayQueryContext` 对只读物理快照发射 `hitPoint + delta` 射线，只接受属于本装配体、未移除且命中箱激活的 SubPart，并把命中箱写入 `MMDamageExtensions.HIT_BOX`；已摧毁但未移除的残骸仍可命中并继续推进摧毁倒计时，未激活的命中箱不命中，结果带修正命中点与法线。无可用核心、射线无效或只命中其他几何时返回 `null`。 |
+| 零件结算 | 协议把第一趟伤害交给命中的 `SubPart#hurt`，由 Machine-Max 的装甲、耐久、子系统、`SubPartDamageEvent` 和冲击结算处理。协议外伤害经 `SubPart#createContextFromVanilla` 补出与来源一致的入射方向（爆炸径向、投射物飞行方向、活体视线、其余来源位置径向），使物理冲量同时生效。每个零件的 `postTick` 在本 tick 的 `LevelTickEvent.Post`（NORMAL）结算，然后调用 `IPartAssembly#onPartDamage(AbstractPart, List<SubPartHitDamage>)`。 |
+| 汇总与投递 | `ArmsCore#onPartDamage` 把每条 `vehicleDamage` 与按命中箱和当前耐久算出的残余穿深入账，并记录本批第一条命中的协议上下文。本仓库 `ArmsCoreServerEvents#onPostTick` 的 `EventPriority.LOW` 晚于零件结算，调用 `ArmsCore#deliverPendingDamage` 将本 tick 同一核心的全部零件伤害求和后只投递一次；来源、命中几何、扩展与回调沿用第一条命中。投递走 `BFDamageApi.deliverTo(shell, ctx)`，因此壳的原版护甲、附魔、伤害事件、无敌帧、死亡与致命伤注销核心流程照常生效，且不会再次路由回零件。 |
 
-这里的“完整”指**客户端镜像完整**，不建议把 `saveWithoutId` 得到的整份磁盘实体标签原样当协议。磁盘检查点还包含只为服务端恢复服务的信息，未来也可能出现奖励、归属或管理字段，客户端既不用也不该因同步而读到。实现上可让磁盘检查点与网络快照共用 `ArmsBodyData` 和版本常量，各自有明确字段表与版本号；不要因为当前两者恰好长得像就共用一个随存档迁移而变的裸 blob。
+当前只有 `ArmsEntity` 这条宿主代理接线；`PlayerHostMixin` 尚未实现 `BFHitResolver`，玩家宿主不经过本节的零件路由与账本。壳没有 `BFArmorMaterial` 时投递数值只由汇总后的 `vehicleDamage` 决定。投递一次后即清空，不重试；核心被移除或摧毁时清空未投递项。
 
-客户端在 `readSpawnData` 或随后的客户端主线程首次物化时消费快照，建议**先挂数据、再在资源就绪时重建**，不在纯解码阶段构造依赖部件定义的运行时对象。若 `PartDefinitions.isReady(true)` 尚未成立，就由这个实体自己暂存待建数据，客户端 tick 重试；这只是局部资源未就绪，重连早期可能发生，与“等另一条核心包再配对”是两回事。正常进入视野时生成包一到即可重建，拥有者就是自己，没有全局 `coreId → host` 表、没有收包先后分支，也没有未知增量该挂到谁的问题。
+### 1.3 宿主是显式能力，不是所有生物的状态
 
-大小上也没有新增一类负担：客户端本来就要在首次看到机体时收到一次完整组成，现在只是把这份初值从独立创建包移进只跟踪该实体的生成数据。之后只传变化项与位姿心跳；生成数据是每个客户端每次开始追踪时一次，不是每 tick 发送。若将来身体快照大到生成包不可接受，应优先做部件模板引用/压缩，并同时减少原创建包，而不是再做一次配对握手。
+`common/IArmsHost.java#IArmsHost` 只规定宿主实体必须是 `LivingEntity`，并给出绑定、位姿、速度、冲刺的落地口。只有准备放入机体的实体类才实现它：当前是玩家（经玩家 Mixin）和 `ArmsEntity`。普通生物不获得宿主字段、无人策略、默认物理体改写或存档字段。未来的专用宿主自行实现接口与生命周期。接口定义“谁承载这台机体”，不提出“谁有权驾驶”；无人阶段没有玩家上行，服务端脚本、命令或 AI 继续经核心的快照/事件入口驱动。
 
-生成包夹带整份快照是 `ArmsEntity` 这个专用实体的运输方式，不需要为了接口通用而给所有 `LivingEntity` 增加这条通道。玩家实体的本地输入、镜头与远端玩家渲染仍按玩家宿主现有路径处理；只有将来确实新增另一种需要该能力的宿主实体时，才为那个具体实体设计它的传输。
+### 1.4 特性载体按实体类型选择
 
-### 3.3 后续增量只更新已有镜像
+`ArmsEntity` 用 NeoForge 的 `IEntityWithComplexSpawn`（`ArmsEntity#writeSpawnData` / `readSpawnData`）把完整客户端初值放在自己的生成数据里；后续增量用专用的 `ArmsEntitySyncPayload` 按实体网络 id 寻址，与玩家宿主一样经维度广播发送，未追踪该实体的客户端按 id 查不到壳即丢弃。玩家宿主仍走原 `ArmsCoreCreatePayload` / `MechaCoreSyncPayload` 路径。核心切换、远程接管和附件复制均不属于本阶段；实体范围投递留待网络专项优化。
 
-服务端在 `syncToClients` 已有采样点上，把同一 tick 的状态变化送到正在追踪该实体的玩家。传输可以复用现有增量条目 `SynchedEntityData.DataValue` 的编解码与位姿心跳，但寻址必须是**这台实体或其专属镜像**；载荷带 `coreId` 作身份校验，不能把旧实体网络数字 id 当长期键。客户端处理器只把增量应用到已存在且 `coreId` 相符的镜像；镜像不存在就丢弃，绝不由增量反向创建核心。同一连接上的生成与后续增量有序到达，所以正常首帧无需等待；完整性由初始快照负责，不靠“第一条增量恰好在”。
+## 二、客户端同步
 
-这套方案下，`ArmsEntity` 承载的核心不参加现有那套“无主的客户端核心由维度创建包/移除包管理”的流程：
+### 2.1 单一创建载体与镜像所有权
 
-- 对该类核心，服务端注册表不再向维度广播 `ArmsCoreCreatePayload` / 全局 `ArmsCoreRemovePayload`，`sendAllTo` 也跳过它们；创建只随实体生成发生。全局增量发送改为上面的追踪范围增量，避免同一状态既走核心包又走实体范围。
-- 开始追踪、重连、换维度后客户端没有旧实体，原版会发新的生成包，快照随之重建。停止追踪或服务端移除时，原版移除客户端实体，实体 dispose 自己的镜像与呈现缓冲即可，无需再等另一条核心移除包；重复清理幂等。客户端永不落盘镜像。
-- 服务端需要主动校正某个仍被追踪的客户端（例如以后能在线热重载部件定义）时，可以重发一份完整快照，仍投递给同一实体的镜像并整份替换；这不是创建新核心，也不引入额外配对状态。
-- 既有玩家宿主继续使用原来的全局核心通道；两类核心由其所有者区分，不因 `ArmsEntity` 的生成数据改变就开始给玩家核心发两份初值。
-- 新增实体同步数据、改变核心载荷含义或所有者约定时，按仓库既有纪律提升 `network/ARMSNetwork.java#PROTOCOL_VERSION`（当前为 `arms_core:8`）。
+对 `ArmsEntity` 拥有的核心，实体生成包是唯一创建边界：
 
-### 3.4 一个壳只跟一条时间轴：客户端摆放与渲染
+1. 服务端在 `common/entity/ArmsEntity.java#spawn` 先建立 `ArmsBodyData` 的完整初值快照与 `ArmsCore`，绑定壳后再把实体加入世界。
+2. 生成数据包含生成数据版本、`coreId`、带 `schema_version` 的身体 NBT，以及原版 `SynchedEntityData` 的非默认初值（强制包含位置与偏航）。同步字段列表由 `common/network/SyncedDataCodec.java#writeValues` 与 `SyncedDataCodec#readValues` 编解码，实体增量与玩家宿主增量共用同一格式；同一份 `ArmsCoreSnapshot` 的磁盘投影则是 `ArmsEntitySnapshot#toDiskTag`。
+3. 客户端 `ArmsEntity#readSpawnData` 只暂存数据；在 `ArmsEntity#ensureClientMirror` 中等待部件定义就绪后解码 `ArmsBodyData`，用 `ArmsCore.newClientInstance` 建立只读镜像，写入实体字段并登记到 `MechaCoreRegistry` 的实体镜像表。镜像不参加本地玩家绑定、输入采集、`sendAllTo` 或全局创建/移除包。镜像入世之前不绘制原版替代模型。
+4. 部件定义未就绪时，`ArmsEntity#queueClientDelta` 把针对该实体的增量并入待物化初值，事件也暂存；这不会创建核心。定义就绪物化后一次性应用，过后增量直接应用。若物化失败，壳保持惰性，增量不再接收。
 
-核心同步与实体追踪都会给出位置。如果客户端模型跟核心镜像、实体碰撞箱或受击粒子跟原版插值，两者会差一份样本，行走时肉眼可见模型与命中位置分离。沿用本地玩家宿主的解法：**客户端实体本身也由自己镜像的呈现缓冲摆放**。
+### 2.2 增量、位姿与子系统
 
-每客户端 tick 的既有顺序是：`ClientTickEvent.Pre` 推进全部核心的呈现样对，然后才 tick 实体、最后渲染。对已经由生成快照建好镜像的 `ArmsEntity`：
+| 内容 | 机制 |
+| --- | --- |
+| 核心同步字段增量 | `common/ArmsCoreServerEvents.java#syncToClients` 在服务端主线程稳定采样后，对 `ArmsEntity` 宿主构造 `ArmsEntitySyncPayload(entityId, coreId, dirty, events, reset)`，随维度广播发送。客户端 `ArmsEntitySyncPayload#handle` 先按实体网络 id 找到本地追踪中的壳，再核对该壳镜像的 `coreId`；实体或匹配镜像不存在时不解码成新核心。 |
+| 位姿心跳 | 每个同步拍仍至少携带 `DATA_POS` 与 `DATA_YAW`；客户端镜像按原 `PoseDelayBuffer` 节奏推进，`MechaPoseDelayTick` 同时推进玩家核心与实体镜像。 |
+| 客户端摆放与渲染 | `common/entity/ArmsEntity.java#applyClientPresentation` 把实体脚底、偏航和速度对齐到镜像呈现区间的右端；`client/ArmsEntityRenderer.java#ArmsEntityRenderer` 在渲染期按插值位置绘制。`client/ArmsBodyRenderer.java#renderBodyParts` 是从原玩家渲染器抽出的共用部件绘制，玩家与壳走同一套 SubPart 呈现位姿。 |
+| 子系统同步 | `ArmsCore#tickBody` 统一经 `SubsystemController#flushSync` 向所在维度广播增量 `SubsystemSyncPayload`；客户端镜像物化完成后发 `ArmsEntityMirrorReadyPayload`，服务端收到后经 `SubsystemController#pushAllTo` 向该玩家补发子系统全量值，避免早期批次在镜像尚未物化时丢失。当前不做实体范围投递，同维度未追踪该实体的客户端可能对未知子部件记录错误日志，留待网络专项优化处理。 |
+| 核心进表与清理 | `MechaCoreRegistry#addServer` 不为实体拥有的核心向维度广播创建包；`removeServer` 对这类核心不发维度移除包，而由实体自身的移除让客户端收掉壳；`MechaCoreRegistry#addClientEntityMirror` 的镜像生命周期由实体移除/注销关闭。协议版本为 `arms_core:11`。 |
 
-1. 用 `lerpPresentationPosition(1f)` 取本 tick 的右端探针中心，减 `HALF_TOTAL` 后 `setPos` 到实体；偏航取 `lerpPresentationYaw(1f)`。首个样本未到时可退到 `DATA_POS` 同步值，不能读服务端物理对象。
-2. 清掉原版把自己推走的位移来源；`move` 对所有移动类型为空实现，已绑定壳的 `lerpTo` 清 `lerpSteps` 后返回。原版追踪包仍更新其它字段，但不能覆盖已绑定的代理位姿。服务端同理，只有 `applyPose` 写入的那一份是镜像权威。
-3. 渲染阶段取消 `ArmsEntity` 的 `LivingEntity` 默认模型。把当前只在 `client/MechaPlayerRenderer.java#renderBodyParts` 中为玩家服务的内容抽成不依赖 `Player` 的“按核心绘制全部 SubPart”函数，玩家渲染器与壳体渲染器共用。绘制仍用 `partialTick` 对呈现区间两端插值；实体自己的 `xo → x` 也是相邻两次客户端右端，所以模型、AABB、粒子与相机看到的是同一时刻。不要用核心位置直接覆盖实体却保留原版追踪插值步数。
-4. 生成快照已到但资源尚未就绪、镜像还在本实体上等待物化时，壳保持不可见，不画原版模型作为替代外观；物化成功后直接进入上述同一条呈现链。对无人壳不存在“只有核心镜像、没有实体”的合法常态。
+## 三、持久化
 
-这样服务端写回 → 核心专用包 → 客户端呈现缓冲 → 壳实体与共用渲染器是一条链。原版实体追踪的数字位置仍让服务端正确计算追踪范围、原版命令与选取位置，但它不是第二个视觉插值器，更不是物理输入。客户端 `LivingEntity` 的生命值也不反推核心；原版受击反馈由原版事件负责，若以后 HUD 要显示远端血量，再单独同步这一项可见数值，不把 `DATA_HEALTH` 混入运动通道。
+### 3.1 根与落盘格式
 
-## 四、持久化怎么办
+**存档根是 `ArmsEntity` 的实体 NBT。** 选择直接写实体 NBT，不注册 `AttachmentType<ArmsCore>`：后者要求 `ArmsCore` 长期支持一种尚未装配的半成品形态，并把惰性构造拆散到所有核心方法；实体 NBT 把“未入世数据”留在实体自身，入世时构造真正的 `ArmsCore`，不制造占位核心。实体附件与玩家附件仍是未来玩家持久化可评估的路线，不参与本阶段。
 
-### 4.1 先选存档根：本阶段由实体 NBT 拥有，核心是运行期缓存
+`ArmsEntity#addAdditionalSaveData` 写入 `ArmsCoreId` 与 `ArmsCoreSnapshot`；后者包含 `schema_version`、`assembly_id` 和 `body`。`body` 复用服务端 `ArmsBodyData.codec(false)`。实体自身的 `Pos`、`Rotation`、`Health` 等由原版保存。客户端镜像永不落盘。
 
-`MechaCoreRegistry` 的 `SERVER_CORES` / `CLIENT_CORES` 都是内存表；`common/ArmsCore.java#saveBodyTag` 能生成身体组成的 NBT，但其用途是组成快照，当前没有完整的存档恢复流程。引入 `ArmsEntity` 后必须明确谁在关闭和读档后还记得这台机体。
+### 3.2 检查点包含什么
 
-| 方案 | 形态 | 适用判断 |
-| --- | --- | --- |
-| **A. 实体 NBT 为根，推荐本阶段** | 每台机体对应一个普通可存档的 `ArmsEntity`；NBT 保存身份、机体检查点和壳自身的原版状态；运行期核心挂在实体上 | 当前`ArmsCore`只服务玩家或无人壳且运行期不独立于所有实体。实体自然随区块卸载保存、随加载重现，无需额外常驻票据或全维度记录；一个对象只有一个持久来源 |
-| B. 维度级 `SavedData` / Level attachment 为根，实体是临时演员 | 核心记录集中存储，维度开始时加载；代理由核心按需生成与回收 | Machine-Max 的 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/ObjectManager.java#saveVehicles` 与同文件 `#loadVehicles` 属于这一类，因为其载具核心本来就有独立的全局生命周期。适合以后要求无人在线也常驻模拟、跨落区飞行或核心能离开宿主独立存在；代价是实体 NBT 与中心记录必须二选一作权威，不能让两处都复活实体 |
+| 内容 | 处理 |
+| --- | --- |
+| 装配体身份与组成 | `ArmsBodyData` 自身含 `assembly_id`、名称、核心件 UUID、素体引用、成员 DTO 与连接；`ArmsCore#saveBody` 写入自身 `assemblyId`，构造与恢复入口只接受与数据一致的 UUID，`ArmsCore#applyBodySnapshot` 拒绝换 UUID。 |
+| 部件与子零件状态 | `ArmsBodyData` 复用已有 DTO：部件身份/外观/耐久/做旧，连接，子零件 `PosRotVelVel`、连接点数据、子系统已实现的 `saveData`。读取时 `ArmsBodyAssembly#restore` 以 `FULL_STATE` 重建结构。 |
+| 恢复初值 | 壳入世时 `ArmsCore#initializePlacementState` 用实体脚底位置加 `HALF_TOTAL` 得探针中心、实体偏航与种子；清控制器与全部 SubPart 的线/角速度（同时写物理刚体与同步容器），逻辑变量取构造默认值。第一版不恢复保存前速度、输入、动画瞬时状态或控制器刚体/求解器缓存。 |
+| 核心级逻辑变量与壳生命值 | `MechaControl` 自己的能量、模式、逻辑状态变量不在 `ArmsBodyData` 自动覆盖范围，第一版醒来取默认值；壳的真实生命值在其他原版 NBT 字段中随实体保存。 |
+| 瞬时数据与镜像 | 不保存输入、离散事件、呈现缓冲、客户端镜像、Bullet 对象和求解器状态；这些在重启后重建。 |
 
-A 已经把“无人承载”落到实处：没有玩家时实体照样留在存档里，服务器不需要为它保留玩家引用。以后若引入可离体的核心或玩家接管，再评估 B；持有者改变不应靠同时保存两份完整状态实现。接口不要求每个实现者都持久化，存档责任属于实际承担这项承诺的宿主类型。
+### 3.3 主线程稳定采样与读档
 
-### 4.2 放哪里：attachment 的运行时值可以直接是 `ArmsCore`
+- **采样时机。** `ArmsCoreServerEvents#syncToClients` 每 tick 先完成服务端同步字段与宿主位姿写入，再调用 `ArmsEntity#updateServerCheckpoint` 捕获不可变快照。`addAdditionalSaveData` 只写这份主线程缓存，不遍历物理线程对象；一次捕获失败保留上一份完整快照。新生成实体在加入世界前已建立初值检查点。
+- **解码不启动运行。** `ArmsEntity#readAdditionalSaveData` 只校验版本、身份并暂存原始快照。核心、Bullet 刚体与注册表项在 `ArmsEntity#onAddedToLevel` / `ensureServerRuntime` 中，等实体进入服务端世界且 `SparkLevel.getPhysicsLevelOrNull(level)` 可用后才重建。认证是在主线程完成的；尚未就绪的物理级别不会触发半成品核心。
+- **重建同一台机体。** 解码 `ArmsBodyData` 并核对装配体 UUID 后，通过 `ArmsCore(Level, ArmsBodyData)` 构造运行核心，以保存的部件位姿恢复约束，按上表的静止初值布放，登记一次、进入物理空间。运行时对象和 Java 零件对象都是新的，但 `coreId`、成员/零件 UUID、保存的组成/状态与 `coreId` 对应的档案连续。失败时记录原因并让壳保持惰性（不退回默认机体、不生成新 UUID），同时保留原始快照供再次保存。
+- **卸载与死亡。** 区块卸载保存后，`onRemovedFromLevel` 解绑并注销运行期物理核心；重载时从同一 NBT 重建。显式 `/arms remove` 会注销核心并移除壳。致命伤害在 `die` 时立即注销核心，死亡动画结束后壳按原版移除，重载不会复活。客户端实体离开时只释放自己的只读镜像。
+- **无人时的激活语义。** 激活只在实体所载入的服务端区块中被 tick/进入物理空间后发生；无人在线的已卸载机体不自行模拟。若将来要求全服常驻，应改为维度级中心存档与主动区块票据，不能只把 NBT 留在实体上。
 
-**Attachment 的运行时值类型与落盘形态可以不同。** `AttachmentType<T>` 的 `T` 是任意运行时对象；`IAttachmentSerializer<S extends Tag, T>` 分别决定磁盘上的 `S` 与内存里的 `T`。因此完全可以注册 `AttachmentType<ArmsCore>`，配自定义 `IAttachmentSerializer<CompoundTag, ArmsCore>`：运行期间从附件取出的就是活的 `ArmsCore`，`write` 把它的可持久状态投影成带版本的 NBT，`read` 从 NBT 解出新的 `ArmsCore` 值。落盘的是数据，不是 Java 对象序列化。这里用的是自定义序列化器，不是 `AttachmentType.serialize(Codec<T>)` 那种要求 Codec 直接编解码运行时对象的写法。
+## 四、操作入口与保持不变的路径
 
-若运行时引用就由附件持有，绑定和解除可以直接表现为 `setData(ARMS_CORE, core)` 与 `removeData(ARMS_CORE)`，用 `getExistingData` / `hasData` 查询；未绑定时不调用会生成默认值的 `getData`，以免凭空产出空核心。`Player` 与 `ArmsEntity` 仍各自实现 `IArmsHost`，只是背后的核心存储可以共用这一份运行时附件；是否持久化、复制给谁、何时物化仍由宿主类型决定。
+- 新增 `/arms entity spawn [frame]`：在命令源位置生成并绑定一台无人壳；默认素体取 `ArmsCore.DEFAULT_FRAME_ID`。`/arms move`、`stop`、`jump`、`event` 等既有服务端输入仍可驱动该核心。`/arms control` 拒绝把实体拥有的核心改绑给玩家；`/arms remove` 对无人核一并移除其壳。
+- `/arms spawn` 仍是原有的玩家宿主调试路径；`PlayerHostMixin`、`ClientHostPoseEvents`、`MechaPlayerRenderer` 的玩家绑定与镜头路径保留。普通生物不具备宿主行为；玩家登录补发 `sendAllTo` 跳过实体拥有的核心。
+- 当 `ArmsCore` 由 `ArmsEntity` 拥有时，`ArmsCore#tickBody` 不再向维度广播创建包或直接给全部玩家补子系统快照；它仍在首次 tick 把全部 SubPart 加入 `ObjectManager`，使主线程位姿刷新、子系统收尾与客户端呈现照常运行。
 
-| 宿主 | 推荐形态 | 原因与必须一起决定的语义 |
-| --- | --- | --- |
-| `Player`（若以后要支持玩家数据持久化） | 注册可序列化的 `AttachmentType<ArmsCore>`，值就是该玩家当前承载的核心；`getControlledArmsCore` 读取已有附件，`setControlledArmsCore` 写入或移除附件 | 玩家由服务器单独保存玩家数据，框架会把序列化附件写进该记录，不需要用 Mixin 手改玩家存档 NBT。玩家死亡/复活/从末地返回会替换或复制实体：默认不随死亡复制；若机体作为该玩家的随身资产应随重生继承，需显式选择复制策略，并在旧玩家释放旧核心之后让新玩家从落盘状态重建或安全接管，不能出现两个活 `ArmsCore` 同 UUID。若死亡掉机或登出离体，则不复制并清除附件。当前阶段不启用这条路径。 |
-| `ArmsEntity` | 同样可以把 `AttachmentType<ArmsCore>` 当作运行时核心槽；框架自动把附件写进实体 NBT 的 `neoforge:attachments` | 不需要另写一份 `addAdditionalSaveData` / `readAdditionalSaveData` 检查点字段，也不存在“附件之外再挂一份核心引用”的双份运行时状态。直接写自己的实体 NBT 仍然可行，但那是另一条实现路线；若选择运行时值即 `ArmsCore` 的附件，应当只保留这一个权威槽。 |
-| 以后新增的其它宿主 | 由具体类型决定是否持久化、使用附件还是自己的存档钩子 | 只有显式实现 `IArmsHost` 的专用类型参与；接口不规定存储介质，也不因为某个实体实现接口就自动把核心写进任何存档。 |
+## 五、验收与验证
 
-有两条实现约束必须同时满足：
+| 车道 | 内容 |
+| --- | --- |
+| 纯逻辑测试 | `ArmsBodyDataTest` 固定 `assembly_id` 必填与核对；`ArmsEntitySnapshotTest` 固定磁盘版本、身份、原始数据不被外部改写及拒绝非法版本；`ARMSNetworkCodecTest` 固定实体范围增量、生成初值与镜像就绪包的线上字段。 |
+| GameTest（服务端真物理与实体生命周期） | `ArmsEntityGameTest` 覆盖：真实生命值受击、绑定与非默认物理体关闭、带几何的 incoming 伤害经 `BFHitResolver` 命中真实 `ChestHitBox` 并先扣 SubPart 耐久再等额投递壳生命值、NBT 保存后以同 UUID 重建核心（旧核心销毁、新核心入世、成员 UUID 与生命值保留）、致命伤立即注销核心并最终清壳、`/arms entity spawn` 入口、自建地板上的无人壳由服务端输入驱动前进并回写实体位置。 |
+| 运行中的隔离客户端 | 使用独立游戏目录启动开发客户端，验证模型绘制、名称/生命条、生成数据建镜像、位姿增量同步到实体位置与呈现缓冲，以及核心注销时镜像清理。 |
 
-1. **`read` 返回的是可装配的 `ArmsCore`，但此时它只能处于惰性态。** 框架在实体 NBT 还原时调用序列化器，早于实体真正加入世界并可用物理空间。因此 `read` 只能构造一个解码后的 `ArmsCore`：身份、身体数据、待恢复状态已就位，但还没有 Bullet 刚体、物理约束、注册登记与 tick 订阅。等实体加入已加载的服务端世界、进入主线程后再把同一个对象水合为可运行核心并登记。当前 `ArmsCore` 构造器会立刻创建控制器刚体；采用 `AttachmentType<ArmsCore>` 前需要把“解码构造”和“入世装配”拆开。若不拆，退路是让附件运行时值先做惰性包装/纯检查点，加入世界时再建核心，而不是直接存 `AttachmentType<ArmsCore>`。
-2. **`write` 只输出稳定快照，不转储活动对象图。** 写入内容由主线程缓存提供；绝不让 `copyOnDeath` 的默认“序列化再反序列化”在旧核心未释放时复制出第二个同 UUID 的活核心。若以后选择随死亡复制，必须有单独的交接/重建流程。落盘投影包含什么见 §4.3。
+## 六、已确认的玩法语义与后续
 
-附件存放位置仍然跟随宿主。玩家附件只适合“机体作为该玩家的随身资产，登录恢复、离线时不在世界里独立存在”的规则；若玩家登出后机体仍须留世行动，持久主体应在世界里的核心记录或独立无人实体，玩家附件最多保存归属声明。`ArmsEntity` 的附件随区块实体存档；服务器重启后仍要等该实体所在区块被加载并被水合，才会恢复运行。
-
-### 4.3 存什么：检查点不是物理快照
-
-在这种附件方案里，“检查点（checkpoint）”只是对**落盘投影**的泛称，不是一个要在附件里与 `ArmsCore` 并列存放的运行时对象。ARMS 已有自己的装配体数据 `ArmsBodyData`，它才是 Machine-Max `VehicleData` 的主要对应物。`assemblyId` 是装配体的稳定身份，理应和装配体本身的成员、连接、部件状态一起记录，因此建议直接把它纳入 `ArmsBodyData`，而不是另造一个只多了 UUID 的包装记录。持久化所需的格式版本由存档/附件序列化边界携带。`IAttachmentSerializer<CompoundTag, ArmsCore>` 的 `write` 从活核心取得包含 `assemblyId` 的 `ArmsBodyData` 并编码，`read` 解码后用其中的 UUID 与组成建立惰性 `ArmsCore`；对应 `VehicleData(VehicleCore)` 与 `new VehicleCore(level, VehicleData, restoreMode)` 的关系。
-
-`ArmsBodyData` 的内容比“成员名单”多得多：自身记录 `name`、核心部件 UUID、素体 id、成员列表与连接；每个成员经 `PartFactory` 编解码，`BodyPartData` 等 `AbstractPartData` 带注册名、实例 UUID、变体、贴图、共享耐久、做旧与子零件表；每个 `SubPartData` 又带子零件 id、自定义连接点、耐久比例、连接点数据、子系统自己的存档 NBT，以及 `PosRotVelVel`——位置、朝向、线速度和角速度。恢复时 `common/part/ArmsBodyAssembly.java#restore` 用 `PartRestoreMode.FULL_STATE` 按保存位姿和参考系重建约束，并以同一套 `ArmsBodyData` 编解码做客户端创建快照。因此前面把“位姿、速度”整体说成 `ArmsBodyData` 缺少的内容并不准确：各子零件（包括运动参考根）的物理状态已经在里面。
-
-当前 `ArmsBodyData` 没有装配体的 `assemblyId`：`corePartId` 是核心零件的 UUID，不是 `common/ArmsCore.java#assemblyId`；现有创建包也把 `coreId` 与 `saveBodyTag()` 分开携带。这属于可由数据定义本身修掉的缺口。让 `ArmsBodyData` 带上 `assemblyId` 后，保存、恢复和网络创建包都以记录内 UUID 为准，不再保留一个可与之冲突的外部参数。`ArmsCore.saveBody()` 写入自己的 `assemblyId`；恢复入口用数据内 UUID 建核心；`applyBodySnapshot` 要求传入数据属于同一个 `assemblyId`；创建包的独立 `coreId` 可临时保留作冗余校验，协议升级时删除或让二者必须相等。`ArmsFrame` 仍是无 UUID 的模板，`ArmsBodyAssembly.create` 装配时生成部件实例，只有形成某台具体装配体后才带装配体 UUID。
-
-把 UUID 纳入后，`ArmsBodyData` 已覆盖身份与身体、子零件及子系统声明保存的内容，现阶段可以直接作为整份装配体存档，无需再套 `ArmsCoreData`。还有一类内容不会被它自动覆盖：`ArmsCore` 自己的运行编排——`MechaControl` 的逻辑变量（例如能量、模式、状态机内部量）并非都在子零件或子系统 NBT 中，子系统只保存各自实现了 `saveData` 的字段；无人壳的原版生命值属于 `ArmsEntity`，也不进入 `ArmsBodyData`。第一版若确定不持久化这些逻辑变量（醒来取默认值），就无须为它们增设外层；以后确实要保存时，再在同一装配体数据里追加有版本的扩展字段，或届时引入装配体级扩展记录。不要把所有 `syncedData` 镜像写进去。
-
-不能把活的 `ArmsCore` 交给通用 `Codec<ArmsCore>`、NBT 直接写入或 Java 序列化的原因在于它持有的是运行资源，不只是数据：`Level`、`SynchedEntityData`、带 Bullet 刚体与约束的 `MechaControl`、子系统和监听器、物理线程发布的快照、宿主引用、位置摄入状态、异步释放用的 `CompletableFuture` 等，都只对当前 JVM 中的这个实例成立；读档也必然得到新的 Java 对象，不可能复活旧引用。对象里还混有每 tick 的瞬态输入、事件、求解器缓存与线程共享状态，整体转储会把不该恢复的东西带进存档。自定义 `IAttachmentSerializer<CompoundTag, ArmsCore>` 的价值正是把**运行时值**与**落盘投影**分开：`write` 只取主线程稳定采样中明确的持久字段，`read` 据这些字段装配新的惰性对象；运行资源永远不进入 NBT。
-
-实体 NBT 中由原版 `LivingEntity` 保存的 `Pos`、`Health`、属性等是壳的状态；附件承载的投影带独立 `schema_version`（资源/代码升级时按它迁移）。不要直接转储服务端 `SynchedEntityData`：它是每 tick 的同步镜像，不是恢复输入。
-
-| 内容 | 是否保存 | 说明 |
-| --- | --- | --- |
-| `coreId` 与机体身份 | 是 | `ArmsBodyData` 自身的 `assemblyId`，等于 `common/ArmsCore.java#assemblyId`；读档不能换新 UUID，外部数据不能再传一个可能不同的 UUID。组成内各零件/子零件的 UUID 已由部件 DTO 携带，保持引用一致 |
-| 身体组成与部件状态 | 是，复用 `ArmsBodyData` | 用 `common/ArmsCore.java#saveBodyTag` 的服务端编解码输出。覆盖成员、连接、素体引用、部件身份/外观/耐久/做旧，以及子零件位姿、线速度、角速度、连接点数据和子系统 NBT。这就是 ARMS 版的 `VehicleData` 主体 |
-| 控制器恢复提示 | 视恢复规则决定 | `ArmsBodyData` 已有各子零件的物理状态；独立于子零件的控制器探针位姿/速度来自核心主线程采样。若重建时不能从根子零件数据可靠导出初值，就在顶层保存最小锚点（探针中心、偏航、线速度）作为入世种子；不要与子零件保存值形成两套互相覆盖的权威。状态值从可安全读取的主线程采样取得，不用实体派生 `Pos` 反推 |
-| 核心级 gameplay 状态 | 必须逐项定义 | 原版壳血量由 LivingEntity 自行保存；每个子系统或部件 DTO 已实现的 `saveData` 随 `ArmsBodyData` 走。`MechaControl` 的逻辑变量（能量、模式等）及尚未写入 DTO 的业务状态不会因此自动持久化：对要跨存档保留的量在装配体数据里加有版本的扩展字段；不保存的字段醒来取默认值，须明示。 |
-| 输入快照、离散事件闩锁、在途结算、计时边沿 | 否 | 无人阶段的输入默认空、重新启动后从空开始；外部脚本重启后要重新下发自己的指令，不恢复“按住的键”或半次跳跃 |
-| 动画/表现瞬态、呈现缓冲、客户端镜像 | 否 | 两端都可重建；服务端读档从稳定检查点重新起步，不需要逐帧动画历史 |
-| Bullet 刚体、关节约束对象、接触流形、作用力、求解器缓存、warm-start 冲量 | 否 | 不序列化物理引擎内部。`ArmsBodyData` 已保存子零件的位置、速度和角速度，但这只是恢复输入：读档用同 UUID、同组成重建装配体与控制器，按选定规则恢复保存的运动学量，接触和求解器缓存由下一步重新求解。 |
-
-保存时机必须是服务端主线程的稳定采样点，例如复用 `common/ArmsCoreServerEvents.java#syncToClients` 已产出的一拍：那时核心采样已经发布，写回的实体位置与 `DATA_POS` 同一份。把这一拍转换成脱离实体的不可变值/NBT 缓存在核心或其持有者上；`IAttachmentSerializer` 的 `write` 或 `addAdditionalSaveData` 只写缓存，不在可能延后的保存回调里遍历物理线程数据。若允许保存回调直接采集，也必须证明它在服务器主线程且不与注销并发；缓存方案更容易守住线程边界。初始化时先建立完整检查点，之后每服务端 tick 更新候选，世界自动保存与关服取最后一拍。
-
-### 4.4 读档：先有实体，再有运行期核心
-
-1. **解码阶段不启动运行。** 采用 `AttachmentType<ArmsCore>` 时，序列化器 `read` 在实体 NBT 还原期间返回一个惰性的解码对象：只装身份、组成数据和待恢复快照，不创建 Bullet 刚体、不登记注册表、不订阅 tick、不向实体列表补生成第二个壳。若走原生 NBT 路线，则此时只恢复普通实体字段与原始投影，等入世再调用构造器。两条路都校验 UUID、schema、坐标系与数值有限性；原版已经把这个实体放进待加载区块，重复生成会造成双壳。
-2. **加入世界后再水合。** 实体在服务端真正进入已加载区块、且 Spark 物理级别可用时，在服务端主线程按 `ArmsBodyData` 内的 `assemblyId` 与组成数据装配成唯一可运行核心（现有 `common/ArmsCore.java#ArmsCore` 的存档构造器与 `common/part/ArmsBodyAssembly.java#restore` 是组成恢复的基础，接口相应改为从数据取 UUID；附件路线是对已解码的同一对象补齐运行部件，不是再造第二个核心）。把它绑定为该实体的附件或宿主引用、登记一次，并提交到正确物理相位入世。初始位姿与运动状态从保存数据按规定优先级设置；物理线程只在归属相位写刚体。第一个有效步再恢复其它已声明可恢复的状态，之后正常同步。
-3. **失败不能造半成品。** 未知/缺失的素体或零件定义、解码失败、位置非法或同 UUID 已有人占用时，记明原因并让壳保持惰性/可清理，不能退回默认人体模型，也不能自动生成新 UUID 掩盖存档损坏。需要修复时保留原始 NBT。以后角色/内容包移除定义时，读档应能明确报告哪台机体失效。
-
-这里的“同一台机体”指跨存档保持 `coreId`、组成、声明保存的状态与位置连续；`ArmsCore`、Java 零件对象、JME 刚体都是新的运行期实例。`ArmsEntity` 对象也由原版读档重新构造。单机内置服里客户端只是收同步并呈现，不加载一份世界核心，因此不会出现客户端读 NBT 又复活一台的问题。
-
-### 4.5 卸载、重启与“无人时是否还在走”
-
-| 时机 | 保留什么 | 做什么 |
-| --- | --- | --- |
-| 区块正常卸载 | 实体 NBT 与其中最后一拍检查点 | 在实体离开服务端世界时解除运行期核心的归属，注销并释放物理体；**卸载不是销毁**，不删存档记录。客户端收到移除后丢掉镜像 |
-| 区块重新加载 | 同一实体与 UUID | 按 §4.4 重建一个运行期核心并绑定已有实体，重发完整初值；不重新生成第二只 `ArmsEntity` |
-| 世界自动保存 | 实体 NBT | 原版保存所有活实体；缓存检查点必须完整可独立解码，不引用运行中实体 id 或内存地址 |
-| 服务器关闭 | 最后成功写入的实体存档 | 先让原版完成世界/实体保存，再在维度卸载路径释放物理资源；重启后只在实体所在区块被加载时恢复 |
-| 显式销毁、死亡、`/arms discard` | 不保留可复活记录 | 服务端销毁路径注销核心并从世界移除壳，且使用不会再把壳写回的移除语义；`/arms remove` 对无人核须一并处理其拥有实体，不能只删内存注册而把实体留进 NBT；死亡的持久语义需在实现时与测试靶复活策略分开 |
-| 客户端退出/换维度/断线 | 不保存客户端镜像 | 清表；重连由新追踪的初始快照重建 |
-
-这带来两个必须明确的语义：
-
-- **无人在线不保证在走。** 无人驾驶指控制源为空，不等于服务器替它保活。区块没加载时，实体只以数据形式存在，控制器不登记、不推进；加载后从检查点继续。常见情况下，核心一旦活跃，其出生/运行地形持有会调用 Spark 的 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/terrain/PhysicsChunkManager.kt#holdVehicleChunkTerrain` 为附近区块申请区域票据，所以同一服务器会话内它通常不会因玩家走远而卸载，重启后则要等所在区块被重新加载才会恢复活动。不要把这两个现象混为一谈。
-- **要“重启即全员自动模拟”或“跨未加载区域持续行军”，换常驻模型。** 那时必须在维度开始时从中心存档枚举并重建核心，给它明确的区块票据/加载半径和离线策略；`ArmsEntity` 只是可重建的演员，不能又是唯一存档根。是否真需要这种成本应由玩法决定；仅做伤害测试靶、场景摆设与需要时唤醒的无人演示，A 方案足够且更不容易产生孤儿核心或双份机体。
-
-## 五、建议的落地顺序与验收
-
-| 步骤 | 内容 | 验收要点 |
-| --- | --- | --- |
-| 1. 无人壳上线 | 注册 `ArmsEntity` 类型、属性与客户端渲染器；在它的类上直接实现 `IArmsHost` 的无人策略，保留 `PlayerHostMixin` 的玩家实现；抽出通用部件渲染；服务端生成入口；核心登记/注销的解绑清理同时覆盖玩家和 `ArmsEntity` | 玩家原有驾驶与解绑行为不回退；无任何玩家身份也能把核心绑给 `ArmsEntity` 并按物理落地；普通未实现接口的生物不获得宿主行为；无第二个默认刚体；真实原版伤害改变壳生命值；移除后壳与核心都不留 |
-| 2. 实体自带镜像与呈现 | 生成数据携带版本化完整客户端快照；客户端实体在资源就绪时重建自己的只读镜像；增量只寻址实体专属镜像；按呈现缓冲摆壳；协议版本提升 | 新进视野、重连、换维度时生成包一到即可重现且仅一份，无需等待第二个包配对；远端/侧视者可见；移动时模型、命中位置与粒子同拍；没有孤儿镜像或原版人形残影 |
-| 3. 存档与恢复 | 版本化实体检查点；主线程候选缓存；实体载入后延迟重建；核心/实体统一销毁路径；损坏保护 | 存盘再读、关服再启、强制卸载再加载均保持 UUID 与保存状态，只有一台核心一个壳；重启后未载入时没有幽灵物理步，重载后能行动；移除后存档不再复活 |
-| 4. 按需求决定是否常驻 | 只有确认需要无人值守持续模拟时才引入维度级持久索引、区块票据和独立于演员的恢复策略 | 无人服务器启动后可自动恢复指定机体，停机后无重复实体；成本与加载范围可配置 |
-
-步骤 1–2 先解决“无人承载且所有客户端都能正确看见”；步骤 3 是“它真的留在世界里”的组成部分，不是把内存表改个名就能得到。实现时先确认存档语义要“随世界保存、需要时唤醒”，还是“无人值守也一直模拟”，两者对核心生命周期的选择不同。
-
-## 六、仍待实现前确认的玩法语义
-
-1. **检查点恢复到什么状态：** `ArmsBodyData` 已带各子零件的位姿与线/角速度，恢复时究竟把这些速度完整灌回重建后的刚体与控制器，还是第一版刻意清零、空输入稳定站立，需要明确并实测。若要求保存高速飞行或翻倒中的瞬时状态，还要规定独立控制器探针如何从保存的根/锚点恢复；不能不声明地依赖 Bullet 重建结果。
-2. **死亡与测试靶重置：** `ArmsEntity` 按原版真实生命值死亡后会永久销毁，还是提供管理员复活命令；若要“打不死”，由策略层阻止致死或受击后回血/复活，不在读档里把已删实体复活。核心能量/零件状态的保存范围与重置规则也要同时定。
-3. **是否允许常驻激活：** 默认是否接受“没人加载区块就休眠”。如果答案是不接受，应直接选 §4.1 的 B 与步骤 4，不要先做实体 NBT 存档再改根。
-4. **资源 id 与旧调试路径：** 类名 `ArmsEntity` 已定，实体注册 id 建议 `arms_core:arms_entity`；是否保留现有 `/arms spawn` 的玩家宿主语义并另加无人实体子命令，还是统一新流程，实现前确定以免调试工具改变既有玩家体验。
+1. **存档即停步。** 服务器重启后，机体保持休眠直到所在区块加载；不承诺无人离线期间继续模拟。未来真需要常驻激活时再采用维度级存储、区块票据和独立恢复策略。
+2. **读档为布置式恢复。** 身份、组成与已有 DTO 状态保留，位置与朝向按壳 NBT 复位；速度清零、输入为空、核心逻辑变量默认，醒来后从静止收敛稳定。不把高速飞行或翻倒瞬间当作第一版的续接目标。
+3. **原版死亡语义。** 真实生命值、致命伤永久销毁核心与壳，不提供读档复活或自动重置；测试靶重置是独立的后续玩法模式。
+4. **旧玩家调试路径不变。** 无人入口为单独子命令，不改变 `/arms spawn` 的绑定与相机行为。
+5. **伤害先落零件。** 命中零件后壳扣的是零件结算汇总后的同一笔量；零件装甲未击穿时不会凭原版实体生命值绕过 SubPart 结算。没有命中几何的伤害不伪造零件命中。

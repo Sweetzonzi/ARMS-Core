@@ -214,6 +214,26 @@ public class MechaCharacter extends PhysicsRigidBody {
         wheelInput = null;
         this.driveInput = null;
     }
+
+    /**
+     * 控制器失能时丢弃待发动作与持续输入，避免恢复后回放旧油门、闪避或跳跃。
+     * 只清控制请求，不改刚体已有的位置、速度与碰撞状态。
+     */
+    void clearActiveControl() {
+        flight.clearEvents();
+        inputDirX = inputDirZ = 0f;
+        inputHasMove = false;
+        jumpHeld = false;
+        jumpReleased = false;
+        jumpBoostRemainingS = 0f;
+        coyoteRemainingS = 0f;
+        dodgeImpulseX = dodgeImpulseZ = 0f;
+        dodgeImpulsePending = false;
+        dodgeInvulnerableTimer = 0f;
+        invulnerable = false;
+        driveInput = null;
+        wheelInput = null;
+    }
     private final Vector3f deckVelocity = new Vector3f();
     private final Vector3f candidateDeckVelocity = new Vector3f();
     private final Vector3f groundNormal = new Vector3f(0f, 1f, 0f);
@@ -485,16 +505,15 @@ public class MechaCharacter extends PhysicsRigidBody {
      * @param canDrive 是否有仍能主动提供行驶辅助的部件
      * @param riding 正在乘坐的装配，不能作为脚下平台
      */
+    /**
+     * 控制器物理步。{@code state == ControllerState.DISABLED} 时仍采样支撑以维持探针位置与同步，
+     * 但停止全部主动出力与动作事件，并把根约束放开为六个自由轴。
+     */
     void prePhysicsTick(float dt, AssemblyMotion motion, PhysicsRigidBody root, MechaRootConstraint joint,
                         Transform pose, float rawOffset, boolean canSupport, boolean driving, boolean canDrive,
-                        @Nullable IPartAssembly riding, LocomotionMode mode) {
-        prePhysicsTick(dt, motion, root, joint, pose, rawOffset, canSupport, driving, canDrive,
-                riding, mode, List.of());
-    }
-
-    void prePhysicsTick(float dt, AssemblyMotion motion, PhysicsRigidBody root, MechaRootConstraint joint,
-                        Transform pose, float rawOffset, boolean canSupport, boolean driving, boolean canDrive,
-                        @Nullable IPartAssembly riding, LocomotionMode mode, List<LocomotionAssembly.DriveSupport> supports) {
+                        @Nullable IPartAssembly riding, LocomotionMode mode, List<LocomotionAssembly.DriveSupport> supports,
+                        ControllerState state) {
+        boolean active = state == ControllerState.ACTIVE;
         this.riding = riding;
         mass = motion.mass();
         if (!(mass > 0f)) throw new IllegalStateException("控制根必须连接到动态身体");
@@ -520,10 +539,10 @@ public class MechaCharacter extends PhysicsRigidBody {
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
         boolean beforeJump = grounded;
-        boolean launched = updateJump(dt, motion);
+        boolean launched = active && updateJump(dt, motion);
         if (riding != null) resetFlight();
-        else flight.advance(dt, beforeJump, landingSpeed, launched);
-        updateDodge(motion);
+        else if (active) flight.advance(dt, beforeJump, landingSpeed, launched);
+        if (active) updateDodge(motion);
         lastHipForce = 0f;
         lastAppliedForce.zero();
         lastEffectiveLoad = 0;
@@ -531,8 +550,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         lastStepProbeTop = Float.NaN;
         lastStepProbeAccepted = false;
         if (driving) {
-            if (canDrive && !isBoosting()) updateWheels(dt, motion, root);
-            if (supported && canDrive) {
+            if (active && canDrive && !isBoosting()) updateWheels(dt, motion, root);
+            if (active && supported && canDrive) {
                 // 前探只为本步髋弹簧选目标，保留脚下实测表面，供切回 WALK 时复核。
                 lastStepProbeAccepted = tryStepUp(dt, motion, true);
                 float hipTargetY = lastStepProbeAccepted ? lastStepProbeTop : groundY;
@@ -541,12 +560,14 @@ public class MechaCharacter extends PhysicsRigidBody {
                 root.applyCentralForce(tmp1.set(0f, lastHipForce, 0f));
             }
         } else {
-            updateWalk(dt, motion);
-            if (supported && deckSupport == null) steppedUpThisStep = tryStepUp(dt, motion, false);
-            else if (!supported) blockLowWall(motion, dt);
+            if (active) {
+                updateWalk(dt, motion);
+                if (supported && deckSupport == null) steppedUpThisStep = tryStepUp(dt, motion, false);
+                else if (!supported) blockLowWall(motion, dt);
+            }
         }
         float minimum = Float.NaN;
-        if (supported && !driving) {
+        if (active && supported && !driving) {
             float target = bodyHalfTotal + offsetY;
             float measured = root.getPhysicsLocation(tmp1).y - groundY;
             loadHeight = loadHeightValid
@@ -560,7 +581,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         center.y = bottomY + bodyHalfTotal;
         lastFloorY = minimum;
         lastDriving = driving;
-        joint.followControllerStep(pose, minimum, deckVelocity.y, mode, getHSpeed());
+        if (active) joint.followControllerStep(pose, minimum, deckVelocity.y, mode, getHSpeed());
+        else joint.suspend();
         updateInvulnerability(dt);
         // 只更新物理线程读口，跨线程样本等求解完成后再发布。
         setPhysicsLocation(center);

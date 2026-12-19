@@ -10,8 +10,13 @@ import com.jme3.bullet.collision.PhysicsCollisionObject;
 import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
+import io.github.sweetzonzi.ballistics_framework.api.BFDamageApi;
+import io.github.sweetzonzi.ballistics_framework.api.BFDamageContext;
+import io.github.sweetzonzi.ballistics_framework.api.BFDamageExtensions;
+import io.github.sweetzonzi.ballistics_framework.api.BFHitResolveResult;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
+import io.github.sweetzonzi.arms_core.common.control.ControllerState;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
@@ -23,6 +28,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
+import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
 import io.github.sweetzonzi.arms_core.common.mech.subsystem.MechaControllerSubsystem;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyData;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyAssembly;
@@ -42,12 +48,18 @@ import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemControlle
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
+import io.github.sweetzonzi.machine_max.common.mech.ray.RayHit;
+import io.github.sweetzonzi.machine_max.common.mech.ray.RayQueryContext;
+import io.github.sweetzonzi.machine_max.common.mech.ray.SubPartRayHit;
 import io.github.sweetzonzi.machine_max.common.mech.signal.ISignalSender;
 import io.github.sweetzonzi.machine_max.common.mech.signal.SignalTopology;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.RegularPartType;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPartHitDamage;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.collision.CollisionPostSettlement;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.connector.AbstractConnector;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.data.MMDamageExtensions;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.interact.HitBox;
 import lombok.Getter;
 import lombok.Setter;
 import net.minecraft.core.Rotations;
@@ -62,6 +74,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.server.level.ServerLevel;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -329,6 +342,21 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     @Nullable
     private ArmsBodyPhysics bodyPhysics;
     private final CompletableFuture<Void> bodyReleased = new CompletableFuture<>();
+    /**
+     * 已由 SubPart 结算、等待本 tick 零件全部收尾后投递回 {@link ArmsEntity} 的伤害。
+     * <p>
+     * 零件 {@code postTick} 在 Machine-Max 的 NORMAL 相位逐件通告，组装体只能在更晚的 LOW 相位
+     * 统一投递，保证同批多件伤害只落地一次，且投递发生在零件伤害协议帧之外。
+     * 多条命中合并为一次投递：金额与残余穿深求和，来源、命中几何、扩展与回调取本批第一条命中。
+     * 只有 {@link ArmsEntity} 宿主使用这份账本；玩家宿主当前不消费零件伤害。
+     */
+    private final List<HostDamageEntry> pendingHostDamage = new ArrayList<>();
+    /** 本批第一条命中的协议上下文，与 {@link #pendingHostDamage} 同批写入、取出与清空。 */
+    private @Nullable BFDamageContext pendingHostDamageContext;
+
+    /** 一次已入账的零件伤害在命中时刻冻结的金额与残余穿深。 */
+    private record HostDamageEntry(float damage, float residualPenetration) {
+    }
 
     // ==========================================
     // 构造
@@ -367,9 +395,17 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         }
     }
 
-    /** 先解析素体定义，再按存档中的实际成员和连接恢复身体。 */
-    public ArmsCore(Level level, UUID assemblyId, ArmsBodyData data) {
-        this(level, assemblyId, true, data.frameId(), data.frameId().map(ArmsCore::requireFrame).orElse(null),
+    private static UUID requireSameAssembly(UUID assemblyId, ArmsBodyData data) {
+        if (!assemblyId.equals(data.assemblyId())) {
+            throw new IllegalArgumentException("装配体 UUID 与身体快照不一致：" + assemblyId + " / " + data.assemblyId());
+        }
+        return assemblyId;
+    }
+
+    /** 先解析素体定义，再按存档中的实际成员和连接恢复身体；装配体身份取自快照。 */
+    public ArmsCore(Level level, ArmsBodyData data) {
+        this(level, data.assemblyId(), true, data.frameId(),
+                data.frameId().map(ArmsCore::requireFrame).orElse(null),
                 ArmsBodyAssembly.restore(level, data, true));
     }
 
@@ -462,8 +498,41 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * @return 客户端侧实例
      */
     public static ArmsCore newClientInstance(Level level, UUID assemblyId, ArmsBodyData data) {
-        return new ArmsCore(level, assemblyId, false, data.frameId(), null,
+        return new ArmsCore(level, requireSameAssembly(assemblyId, data), false, data.frameId(), null,
                 ArmsBodyAssembly.restore(level, data, false));
+    }
+
+    public static ArmsCore newClientInstance(Level level, ArmsBodyData data) {
+        return newClientInstance(level, data.assemblyId(), data);
+    }
+
+    /**
+     * 服务端存档或新实体入世前建立静态起始状态：保留装配结构与已恢复的部件状态，
+     * 清掉瞬时速度，并把同步位姿种子设为指定探针中心与偏航。
+     * <p>
+     * 只在运行期核心尚未进入物理空间时由主线程调用。控制器与子零件的速度都不续接线，
+     * 控制器内部逻辑变量保持构造时默认值。
+     */
+    public void initializePlacementState(Vector3f controllerCenter, float yawDegrees) {
+        if (!authoritative) throw new IllegalStateException("客户端镜像不能写入服务端种子");
+        if (isInLevel()) throw new IllegalStateException("已入世的装配体不能重置起始位姿");
+        MechaCharacter body = getBody();
+        body.setBodyYaw(yawDegrees);
+        body.setLinearVelocity(Vector3f.ZERO);
+        body.setAngularVelocity(Vector3f.ZERO);
+        for (SubPart child : collectSubParts(partMap.values())) {
+            Vector3f zeroLinear = new Vector3f();
+            Vector3f zeroAngular = new Vector3f();
+            child.setLinearVelocity(zeroLinear);
+            child.setAngularVelocity(zeroAngular);
+            // 输入的门控只允许解锁后的同步写回落到刚体；构造期 updateLock 为真，这里必须同时直写物理体。
+            child.body.setLinearVelocity(zeroLinear);
+            child.body.setAngularVelocity(zeroAngular);
+        }
+        syncedData.set(DATA_POS, new org.joml.Vector3f(controllerCenter.x, controllerCenter.y, controllerCenter.z));
+        syncedData.set(DATA_VEL, new org.joml.Vector3f());
+        syncedData.set(DATA_YAW, new Rotations(0f, yawDegrees, 0f));
+        syncedData.set(DATA_HEAD, new Rotations(0f, 0f, 0f));
     }
 
     /** 客户端注册服务端分配的子部件 ID，并仅将运动学刚体加入物理空间。 */
@@ -590,6 +659,32 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         var state = ArmsCoreServerEvents.readLogicState(syncedData);
         if (state != null) presentationMotion.push(presentationPose,
                 new MotionChannel.Frame(state, events, reset), mechaControl);
+    }
+
+    /**
+     * 在现有同步字段上补齐 {@code DATA_POS} 与 {@code DATA_YAW}。
+     * 增量包靠这两个字段判断是否喂给客户端呈现缓冲一帧，实体快照也用它保证新追踪者拿到初始位姿；
+     * 入参可以为 {@code null}，返回新列表，不修改调用方的脏列表。
+     */
+    public List<SynchedEntityData.DataValue<?>> withPoseHeartbeat(
+            @Nullable List<SynchedEntityData.DataValue<?>> source) {
+        List<SynchedEntityData.DataValue<?>> values = source == null
+                ? new ArrayList<>(2) : new ArrayList<>(source);
+        int positionId = DATA_POS.id();
+        int yawId = DATA_YAW.id();
+        boolean hasPosition = false;
+        boolean hasYaw = false;
+        for (SynchedEntityData.DataValue<?> value : values) {
+            if (value.id() == positionId) hasPosition = true;
+            else if (value.id() == yawId) hasYaw = true;
+        }
+        if (!hasPosition) {
+            values.add(SynchedEntityData.DataValue.create(DATA_POS, syncedData.get(DATA_POS)));
+        }
+        if (!hasYaw) {
+            values.add(SynchedEntityData.DataValue.create(DATA_YAW, syncedData.get(DATA_YAW)));
+        }
+        return values;
     }
 
     /**
@@ -733,17 +828,21 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         if (control == null || isRemoved || authoritative && !isInLevel()) return;
         MechaStateTrace.beginPhysicsStep(this, ++physicsTickCount);
         try {
+            ControllerState controllerState = !authoritative || controllerSubsystem.isActive()
+                    ? ControllerState.ACTIVE : ControllerState.DISABLED;
             boolean warped = authoritative && positionIntake.applyPendingWarp();
-            control.beginPhysicsStep(dt, warped);
+            control.beginPhysicsStep(dt, warped, controllerState);
             if (bodyAnimation != null) {
                 bodyAnimation.ensureModel();
                 if (authoritative) bodyAnimation.updateServerInputs(control, dt);
             }
             subsystemController.prePhysicsTick();
-            control.finishPhysicsStep(dt);
+            control.finishPhysicsStep(dt, controllerState);
             partMap.values().forEach(AbstractPart::onPrePhysicsTick);
             subsystemController.postAnimationPhysicsTick();
-            if (bodyPhysics != null) control.updateRootConstraint(bodyPhysics.rootConstraint(), dt, riddenAssembly);
+            if (bodyPhysics != null) {
+                control.updateRootConstraint(bodyPhysics.rootConstraint(), dt, riddenAssembly, controllerState);
+            }
             MechaStateTrace.recordSnapshotChanges(this, control);
             // 调试录制：未开启时只是一次 volatile 读，开销可忽略（见 common/debug/MechaTelemetry）
             MechaTelemetry.onPhysicsStep(this, dt, warped);
@@ -792,6 +891,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         body.initializeSupportOffset(initialOffset);
         var physicalBody = new ArmsBodyPhysics(getRootSubPart(), partMap.values(), body, initialOffset,
                 controlAttr.locomotion());
+        if (!controllerSubsystem.isActive()) physicalBody.rootConstraint().suspend();
         try {
             physicalBody.enter(space);
             bodyPhysics = physicalBody;
@@ -1028,7 +1128,110 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
 
     @Override
     public void onPartDamage(AbstractPart<?> part, float damage) {
-        // 占位身体不参与世界命中，宿主伤害转发由身体伤害接入阶段定义。
+        // 批次通告走下面的列表重载；这里只保留接口的单值入口。
+    }
+
+    /**
+     * 把一次命中的几何复检到本装配体当前存在的 SubPart，供宿主代理实现 {@code BFHitResolver}。
+     * <p>
+     * 只在只读物理快照上查询，不修改零件、耐久或宿主状态，因此对同一入参可重复调用。只有属于本
+     * 装配体、仍在场且命中箱激活的 SubPart 才是目标；已摧毁但尚未移除的残骸仍可命中，以继续
+     * 推进其摧毁倒计时，未激活的命中箱与其它装配体的形状不参与本次路由。命中箱写入
+     * {@code MMDamageExtensions.HIT_BOX}，使下游按真实命中的装甲箱而不是零件最厚箱结算。
+     *
+     * @param hitPoint 世界坐标射线起点
+     * @param delta    搜索矢量，{@code hitPoint.add(delta)} 为终点
+     * @return 命中目标及修正几何；未绑定可用运行核心、射线非有限或未命中本机零件时为 {@code null}
+     */
+    public @Nullable BFHitResolveResult resolveHitFor(Vec3 hitPoint, Vec3 delta) {
+        if (!authoritative || isRemoved || !isInLevel() || hitPoint == null || delta == null) return null;
+        if (!isFinite(hitPoint) || !isFinite(delta) || delta.lengthSqr() < 1.0e-12) return null;
+        Vec3 end = hitPoint.add(delta);
+        if (!isFinite(end)) return null;
+        for (RayHit hit : RayQueryContext.begin(level, null, hitPoint, end, null).hits()) {
+            if (!(hit instanceof SubPartRayHit target)) continue;
+            SubPart subPart = target.subPart();
+            if (subPart.part.assembly != this || subPart.isRemoved()) continue;
+            HitBox hitBox = target.hitBox();
+            if (!hitBox.isActive()) continue;
+            BFDamageExtensions extensions = new BFDamageExtensions();
+            extensions.set(MMDamageExtensions.HIT_BOX, hitBox);
+            return new BFHitResolveResult(subPart, target.point(), target.normal(), extensions);
+        }
+        return null;
+    }
+
+    private static boolean isFinite(Vec3 value) {
+        return Double.isFinite(value.x) && Double.isFinite(value.y) && Double.isFinite(value.z);
+    }
+
+    /**
+     * 零件结算后的伤害通告入口：只记账，不在这里投递。
+     * <p>
+     * 投递必须排在所有零件完成本 tick 结算之后，否则同一装配体后面的零件尚未通告，宿主只收到
+     * 半批伤害；这里只把每条记录按 {@code vehicleDamage} 与命中时刻算出的残余穿深入账，
+     * 并保留本批第一条命中的协议上下文供汇总投递使用。
+     */
+    @Override
+    public void onPartDamage(AbstractPart<?> part, List<SubPartHitDamage> hits) {
+        if (!authoritative || isRemoved || hits == null || hits.isEmpty()) return;
+        IArmsHost bound = this.host;
+        if (!(bound instanceof ArmsEntity shell) || shell.getControlledArmsCore() != this
+                || shell.isRemoved() || shell.isDeadOrDying()) return;
+        synchronized (pendingHostDamage) {
+            for (SubPartHitDamage hit : hits) {
+                if (hit == null || !(hit.vehicleDamage() > 0f) || !Float.isFinite(hit.vehicleDamage())) continue;
+                BFDamageContext ctx = hit.ctx();
+                if (ctx == null) continue;
+                HitBox hitBox = ctx.extensions().get(MMDamageExtensions.HIT_BOX);
+                float residual = 0f;
+                if (hitBox != null) {
+                    float rha = hitBox.subPart.getRHA(ctx);
+                    if (Float.isFinite(rha) && Float.isFinite(ctx.penetration())) {
+                        residual = Math.max(0f, ctx.penetration() - rha);
+                    }
+                }
+                if (pendingHostDamage.isEmpty()) pendingHostDamageContext = ctx;
+                pendingHostDamage.add(new HostDamageEntry(hit.vehicleDamage(), residual));
+            }
+        }
+    }
+
+    /**
+     * 主线程在零件结算后的 LOW 相位把本 tick 全部零件伤害汇总成一次投递：金额与残余穿深求和，
+     * 来源、命中几何、扩展与回调沿用本批第一条命中。
+     * <p>
+     * 使用 {@link BFDamageApi#deliverTo} 而非直接写生命值：它临时把壳压为协议承载者，让原版
+     * {@code LivingEntity#hurt} 的护甲、事件、无敌帧与死亡流程照常执行，同时不会把这次已归属
+     * 零件的伤害再次路由回零件。每次取出即清空账本，投递失败也不重试。
+     */
+    public void deliverPendingDamage() {
+        if (!authoritative) return;
+        List<HostDamageEntry> batch;
+        BFDamageContext first;
+        synchronized (pendingHostDamage) {
+            if (pendingHostDamage.isEmpty()) return;
+            batch = List.copyOf(pendingHostDamage);
+            pendingHostDamage.clear();
+            first = pendingHostDamageContext;
+            pendingHostDamageContext = null;
+        }
+        if (isRemoved) return;
+        IArmsHost bound = this.host;
+        if (!(bound instanceof ArmsEntity shell) || shell.getControlledArmsCore() != this
+                || shell.isRemoved() || shell.isDeadOrDying()) return;
+        float totalDamage = 0f;
+        float totalResidual = 0f;
+        for (HostDamageEntry entry : batch) {
+            totalDamage += entry.damage();
+            totalResidual += entry.residualPenetration();
+        }
+        if (!(totalDamage > 0f) || !Float.isFinite(totalDamage)) return;
+        if (!Float.isFinite(totalResidual) || totalResidual < 0f) totalResidual = 0f;
+        if (first == null) return;
+        BFDamageContext delivery = new BFDamageContext(first.source(), totalDamage, first.hitVelocity(),
+                first.hitPoint(), first.hitNormal(), totalResidual, first.extensions().copy(), first.handler());
+        BFDamageApi.deliverTo(shell, delivery);
     }
 
     @Override
@@ -1222,7 +1425,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     /** 保存身体组成；核心通过 UUID 引用集合中的唯一实例。 */
     public ArmsBodyData saveBody() {
         if (isRemoved) throw new IllegalStateException("已释放的装配体不能保存");
-        return new ArmsBodyData(assemblyName, corePart.uuid,
+        return new ArmsBodyData(assemblyId, assemblyName, corePart.uuid,
                 partMap.values().stream().map(AbstractPart::save).toList(),
                 bodyLinks.stream().map(ArmsBodyAssembly.Link::save).toList(), frameId);
     }
@@ -1235,6 +1438,9 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     /** 应用同一具机体的组成快照，保持核心实例及成员容器的身份稳定。 */
     public synchronized void applyBodySnapshot(ArmsBodyData data) {
         if (isRemoved) throw new IllegalStateException("装配体已释放");
+        if (!assemblyId.equals(data.assemblyId())) {
+            throw new IllegalArgumentException("组成快照不能更换装配体 UUID");
+        }
         if (!corePart.uuid.equals(data.corePartId())) {
             throw new IllegalArgumentException("组成快照不能更换核心");
         }
@@ -1282,7 +1488,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         partMap.values().forEach(AbstractPart::onTick);
         subsystemController.tick();
         subsystemController.postTick();
-        if (authoritative && bodyDirty && MechaCoreRegistry.get(level, assemblyId) == this) {
+        boolean entityOwned = getHost() instanceof ArmsEntity;
+        if (authoritative && bodyDirty && !entityOwned && MechaCoreRegistry.get(level, assemblyId) == this) {
             MechaCoreRegistry.syncBody(this);
             // 先发送组成及初始位姿，再允许 MM 按整数 ID 广播增量。
             collectSubParts(partMap.values()).forEach(ObjectManager::addDestroyableObject);
@@ -1291,6 +1498,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
                     subsystemController.pushAllTo(assemblyId, player);
                 }
             }
+            bodyDirty = false;
+        } else if (authoritative && entityOwned) {
+            // 实体生成包已经携带完整组成；活动装配体不支持换件，首次 tick 不另发维度创建包。
+            if (bodyDirty) collectSubParts(partMap.values()).forEach(ObjectManager::addDestroyableObject);
             bodyDirty = false;
         }
         subsystemController.flushSync(assemblyId);
@@ -1339,6 +1550,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
 
     private void releaseMembers() {
         if (bodyReleased.isDone()) return;
+        synchronized (pendingHostDamage) {
+            pendingHostDamage.clear();
+            pendingHostDamageContext = null;
+        }
         controllerSubsystem.unbindRuntime(mechaControl);
         subsystemController.destroy();
         var previous = new ArrayList<>(partMap.values());

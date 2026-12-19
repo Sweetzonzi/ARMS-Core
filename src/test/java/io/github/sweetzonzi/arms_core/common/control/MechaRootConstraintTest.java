@@ -227,6 +227,65 @@ class MechaRootConstraintTest {
         constraint.release();
     }
 
+    @Test
+    void suspendFreesAllSixDegreesAndDisablesSteeringUntilResumed() {
+        controller.setPhysicsRotation(new Quaternion().fromAngles(0f, 0.3f, 0f));
+        root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0f));
+        var constraint = new MechaRootConstraint(controller, root);
+        constraint.followControllerStep(Transform.IDENTITY, 0f, 0f);
+        var joint = assertInstanceOf(New6Dof.class, root.listJoints()[0]);
+        var motor = joint.getRotationMotor(1);
+        assertFalse(constraint.isSuspended());
+        assertTrue(motor.isMotorEnabled() && motor.isServoEnabled());
+
+        constraint.suspend();
+        assertTrue(constraint.isSuspended());
+        assertFalse(constraint.isSupporting());
+        for (int axis = 0; axis < 6; axis++) {
+            assertTrue(joint.get(MotorParam.LowerLimit, axis) > joint.get(MotorParam.UpperLimit, axis),
+                    "axis " + axis + " should be free");
+        }
+        assertFalse(motor.isMotorEnabled());
+        assertFalse(motor.isServoEnabled());
+        assertEquals(0f, motor.get(MotorParam.MaxMotorForce));
+        assertEquals(Vector3f.ZERO, constraint.anchorLinearVelocity(null));
+        assertEquals(Vector3f.ZERO, constraint.anchorAngularVelocity(null));
+
+        constraint.followControllerStep(Transform.IDENTITY, 0f, 0f, LocomotionMode.DRIVE);
+        assertFalse(constraint.isSuspended());
+        assertTrue(constraint.isSupporting());
+        assertTrue(motor.isMotorEnabled() && motor.isServoEnabled());
+        assertTrue(motor.get(MotorParam.MaxMotorForce) > 0f);
+        assertTrue(joint.get(MotorParam.LowerLimit, 0) > joint.get(MotorParam.UpperLimit, 0));
+        assertEquals(0f, joint.get(MotorParam.LowerLimit, 1));
+        assertTrue(joint.get(MotorParam.UpperLimit, 1) > 0f);
+        assertTrue(joint.get(MotorParam.LowerLimit, 4) > joint.get(MotorParam.UpperLimit, 4));
+        constraint.release();
+    }
+
+    @Test
+    void suspendedRootMovesAndTurnsFreelyWithoutAnchorResponse() {
+        space.setGravity(Vector3f.ZERO);
+        root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0f));
+        space.addCollisionObject(root);
+        var constraint = new MechaRootConstraint(controller, root);
+        constraint.enter(space);
+        controller.setPhysicsRotation(new Quaternion().fromAngles(0f, 1.2f, 0f));
+        constraint.followControllerStep(Transform.IDENTITY, Float.NaN, 0f);
+        constraint.suspend();
+        root.setLinearVelocity(new Vector3f(1f, 0f, 0f));
+        root.setAngularVelocity(new Vector3f(0f, 2f, 0f));
+        root.activate();
+        for (int i = 0; i < 10; i++) space.update(0.01f, 0);
+
+        assertTrue(root.getPhysicsLocation(null).x > 0.09f, "free translation must keep moving the root");
+        assertEquals(1f, root.getLinearVelocity(null).x, 0.01f);
+        assertEquals(2f, root.getAngularVelocity(null).y, 0.05f,
+                "disabled yaw servo and free rotation must leave angular velocity unchanged");
+        constraint.leave(space);
+        constraint.release();
+    }
+
     private static void assertRotation(Quaternion expected, Quaternion actual) {
         var difference = expected.clone().inverse().mult(actual);
         assertEquals(1f, Math.abs(difference.getW()), 5e-4f, () -> expected + " vs " + actual);

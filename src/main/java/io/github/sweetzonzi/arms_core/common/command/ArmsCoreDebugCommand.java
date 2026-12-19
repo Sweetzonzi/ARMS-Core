@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.common.command;
 
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import com.jme3.math.Transform;
+import com.jme3.math.Vector3f;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.FloatArgumentType;
@@ -17,6 +18,7 @@ import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
+import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrameModule;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -69,6 +71,8 @@ public final class ArmsCoreDebugCommand {
             new SimpleCommandExceptionType(Component.literal("未知事件名；可用 /arms event 查看补全列表"));
     private static final SimpleCommandExceptionType NOT_SERVER =
             new SimpleCommandExceptionType(Component.literal("本命令只能在服务端执行"));
+    private static final SimpleCommandExceptionType ENTITY_OWNED =
+            new SimpleCommandExceptionType(Component.literal("无人承载装配体属于 ArmsEntity，不能把控制权交给玩家"));
 
     @SubscribeEvent
     public static void register(RegisterCommandsEvent event) {
@@ -78,6 +82,12 @@ public final class ArmsCoreDebugCommand {
                 .then(Commands.literal("spawn").executes(ctx -> spawn(ctx, ArmsCore.DEFAULT_FRAME_ID))
                         .then(Commands.argument("frame", ResourceLocationArgument.id())
                                 .executes(ctx -> spawn(ctx, ResourceLocationArgument.getId(ctx, "frame")))))
+                .then(Commands.literal("entity")
+                        .then(Commands.literal("spawn")
+                                .executes(ctx -> spawnEntity(ctx, ArmsCore.DEFAULT_FRAME_ID))
+                                .then(Commands.argument("frame", ResourceLocationArgument.id())
+                                        .executes(ctx -> spawnEntity(ctx,
+                                                ResourceLocationArgument.getId(ctx, "frame"))))))
                 .then(Commands.literal("list").executes(ArmsCoreDebugCommand::list))
                 .then(Commands.literal("remove")
                         .executes(ctx -> remove(ctx, null))
@@ -141,7 +151,7 @@ public final class ArmsCoreDebugCommand {
         ArmsCore.bindHostOf(player, core);
         MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
         MechaCoreRegistry.enterPhysicsSpace(core,
-                new com.jme3.math.Vector3f(center[0], center[1], center[2]));
+                new Vector3f(center[0], center[1], center[2]));
 
         source.sendSuccess(() -> Component.literal("已创建装配体 " + coreId), true);
         return 1;
@@ -170,6 +180,23 @@ public final class ArmsCoreDebugCommand {
                             data.get(ArmsCore.DATA_ENERGY))), false);
         }
         return cores.size();
+    }
+
+    private static int spawnEntity(CommandContext<CommandSourceStack> ctx, ResourceLocation frameId)
+            throws CommandSyntaxException {
+        CommandSourceStack source = ctx.getSource();
+        ServerLevel level = source.getLevel();
+        if (ArmsFrameModule.INSTANCE.get(false, frameId) == null) {
+            throw new SimpleCommandExceptionType(Component.literal("找不到素体 " + frameId)).create();
+        }
+        var position = source.getPosition();
+        float[] center = MechaBodyPreset.controllerCenterFromFeet(
+                (float) position.x, (float) position.y, (float) position.z);
+        ArmsEntity entity = ArmsEntity.spawn(level, frameId,
+                new Vector3f(center[0], center[1], center[2]), source.getRotation().y);
+        source.sendSuccess(() -> Component.literal("已生成无人装配体 " + entity.getCoreId()
+                + "（实体 #" + entity.getId() + "）"), true);
+        return 1;
     }
 
     private static int remove(CommandContext<CommandSourceStack> ctx, String uuidText) throws CommandSyntaxException {
@@ -275,6 +302,7 @@ public final class ArmsCoreDebugCommand {
         ServerPlayer player = source.getPlayer();
         if (player == null) throw NOT_SERVER.create();
         ArmsCore core = resolve(source, StringArgumentType.getString(ctx, "uuid"));
+        if (core.getHost() instanceof ArmsEntity) throw ENTITY_OWNED.create();
         ArmsCore.bindHostOf(player, core);
         source.sendSuccess(() -> Component.literal("已把装配体交给 " + player.getGameProfile().getName()), true);
         return 1;

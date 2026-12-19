@@ -6,6 +6,7 @@ import cn.solarmoon.spark_core.util.PPhase;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.machine_max.common.mech.part.PartDefinitions;
+import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreRemovePayload;
 import net.minecraft.server.level.ServerLevel;
@@ -68,6 +69,12 @@ public final class MechaCoreRegistry {
     /** 客户端：当前维度的装配体 UUID → 实例 */
     private static final Map<UUID, ArmsCore> CLIENT_CORES = new ConcurrentHashMap<>();
 
+    /**
+     * 客户端：由 {@link ArmsEntity} 的生成快照创建、由该实体独家拥有的只读镜像。
+     * 与玩家宿主的本地核心分表，不参与输入认领、全局创建包与全局移除包。
+     */
+    private static final Map<UUID, ArmsCore> CLIENT_ENTITY_MIRRORS = new ConcurrentHashMap<>();
+
     /** 客户端定义就绪前的创建请求；期间到达的状态增量合并进初值。 */
     private static final Map<UUID, PendingClientCore> PENDING_CLIENT_CORES = new ConcurrentHashMap<>();
 
@@ -127,12 +134,30 @@ public final class MechaCoreRegistry {
         return inLevel == null ? List.of() : new ArrayList<>(inLevel.values());
     }
 
+    /**
+     * 客户端主线程：当前维度需要推进呈现、动画与主线程 tick 的全部核心，
+     * 合并玩家宿主的本地核心和 {@link ArmsEntity} 的只读镜像。输入认领等玩家路径仍用 {@link #all(Level)}，
+     * 那里不包含实体镜像。
+     */
+    public static Iterable<ArmsCore> clientPresentationCores(Level level) {
+        if (!level.isClientSide()) return List.of();
+        List<ArmsCore> cores = new ArrayList<>(CLIENT_CORES.size() + CLIENT_ENTITY_MIRRORS.size());
+        for (ArmsCore core : CLIENT_CORES.values()) {
+            if (core.getLevel() == level) cores.add(core);
+        }
+        for (ArmsCore core : CLIENT_ENTITY_MIRRORS.values()) {
+            if (core.getLevel() == level) cores.add(core);
+        }
+        return cores;
+    }
+
     // ==========================================
     // 服务端注册 / 注销
     // ==========================================
 
     /**
-     * 服务端注册一个装配体，并向该维度广播创建包。
+     * 服务端注册一个装配体。玩家宿主的装配体向该维度广播创建包；{@link ArmsEntity} 拥有的
+     * 装配体以实体生成数据为创建载体，不广播独立核心包。
      * <p>
      * 创建包携带 {@code getNonDefaultValues()} 全量初值：增量包只在变化时发出，
      * 后加入的客户端否则永远看不到当前状态。
@@ -152,13 +177,17 @@ public final class MechaCoreRegistry {
             return false;
         }
         // 尚未入世的身体由首个有效 tick 广播，避免把构造坐标作为客户端初始位姿。
-        if (core.isInLevel()) PacketDistributor.sendToPlayersInDimension(serverLevel, createPayload(core, hostEntityId));
-        ARMS.LOGGER.info("[ARMS-Core] 注册装配体 {} 于 {}", core.getAssemblyId(), level.dimension().location());
+        // ArmsEntity 拥有的核心以实体生成包为自己客户端的唯一创建载体。
+        if (core.isInLevel() && !(core.getHost() instanceof ArmsEntity)) {
+            PacketDistributor.sendToPlayersInDimension(serverLevel, createPayload(core, hostEntityId));
+        }
+        ARMS.LOGGER.info("[ARMS-Core][register] 装配体 {} 于 {}", core.getAssemblyId(), level.dimension().location());
         return true;
     }
 
     /**
-     * 服务端注销一个装配体：先解绑宿主，再注销并向该维度广播移除包。
+     * 服务端注销一个装配体：先解绑宿主，再注销；玩家宿主的核心广播移除包，
+     * {@link ArmsEntity} 拥有的核心随壳的移除一起消失。
      * <p>
      * <b>解绑必须在这里做。</b> 宿主实体上的绑定字段不随注册表清理而消失，若只从注册表移除，
      * 玩家仍会认为自己承载着装配体（{@code isController} 为真），而输入路径在注册表里找不到
@@ -168,6 +197,18 @@ public final class MechaCoreRegistry {
      * @return 该 UUID 此前是否已注册
      */
     public static boolean removeServer(ArmsCore core) {
+        return removeServerInternal(core, false);
+    }
+
+    /**
+     * 宿主 {@link ArmsEntity} 自己正在移除时注销运行期核心；外壳的移除由原版回调负责，
+     * 这里不再反向丢弃实体。
+     */
+    public static boolean detachOwnedServerCore(ArmsCore core) {
+        return removeServerInternal(core, true);
+    }
+
+    private static boolean removeServerInternal(ArmsCore core, boolean shellAlreadyRemoving) {
         Level level = core.getLevel();
         if (!(level instanceof ServerLevel serverLevel)) {
             throw new IllegalArgumentException("removeServer 只能在服务端调用");
@@ -176,16 +217,26 @@ public final class MechaCoreRegistry {
         if (inLevel == null || !inLevel.remove(core.getAssemblyId(), core)) {
             return false;
         }
-        unbindHosts(serverLevel, core);
+        IArmsHost bound = core.getHost();
+        ArmsEntity shell = bound instanceof ArmsEntity entity ? entity : null;
+        if (shell != null) {
+            shell.setControlledArmsCore(null);
+        } else {
+            unbindHosts(serverLevel, core);
+        }
         RETIRING_CORES.computeIfAbsent(serverLevel, ignored -> new HashSet<>()).add(core);
         core.disposeBody().thenRun(() -> {
             var retiring = RETIRING_CORES.get(serverLevel);
             if (retiring != null && retiring.remove(core) && retiring.isEmpty()) RETIRING_CORES.remove(serverLevel);
         });
         MechaInputHandler.forget(core.getAssemblyId());
-        PacketDistributor.sendToPlayersInDimension(serverLevel,
-                new ArmsCoreRemovePayload(level.dimension(), core.getAssemblyId()));
-        ARMS.LOGGER.info("[ARMS-Core] 注销装配体 {} 于 {}", core.getAssemblyId(), level.dimension().location());
+        if (shell == null) {
+            PacketDistributor.sendToPlayersInDimension(serverLevel,
+                    new ArmsCoreRemovePayload(level.dimension(), core.getAssemblyId()));
+        } else if (!shellAlreadyRemoving) {
+            shell.discardFromCoreRemoval();
+        }
+        ARMS.LOGGER.info("[ARMS-Core][unregister] 装配体 {} 于 {}", core.getAssemblyId(), level.dimension().location());
         return true;
     }
 
@@ -212,7 +263,13 @@ public final class MechaCoreRegistry {
         if (!(level instanceof ServerLevel serverLevel)) return;
         Map<UUID, ArmsCore> removed = SERVER_CORES.remove(serverLevel);
         var retiring = RETIRING_CORES.remove(serverLevel);
-        if (removed != null) removed.values().forEach(ArmsCore::disposeBodyAfterWorldClosed);
+        if (removed != null) {
+            for (ArmsCore core : removed.values()) {
+                IArmsHost bound = core.getHost();
+                if (bound != null) bound.setControlledArmsCore(null);
+                core.disposeBodyAfterWorldClosed();
+            }
+        }
         if (retiring != null) retiring.forEach(ArmsCore::disposeBodyAfterWorldClosed);
         if (removed != null && !removed.isEmpty()) {
             ARMS.LOGGER.info("[ARMS-Core] 清理维度 {} 的 {} 个装配体",
@@ -285,6 +342,36 @@ public final class MechaCoreRegistry {
         PENDING_CLIENT_CORES.clear();
         CLIENT_CORES.values().forEach(ArmsCore::disposeBody);
         CLIENT_CORES.clear();
+        CLIENT_ENTITY_MIRRORS.values().forEach(core -> {
+            IArmsHost bound = core.getHost();
+            if (bound instanceof ArmsEntity) bound.setControlledArmsCore(null);
+            core.disposeBody();
+        });
+        CLIENT_ENTITY_MIRRORS.clear();
+    }
+
+    /** 客户端：为一台 ArmsEntity 登记它自建并独占的只读镜像。 */
+    public static void addClientEntityMirror(ArmsEntity owner, ArmsCore mirror) {
+        if (!owner.level().isClientSide) throw new IllegalArgumentException("实体镜像只能注册在客户端");
+        if (!owner.getAssemblyId().equals(mirror.getAssemblyId())) {
+            throw new IllegalArgumentException("镜像 UUID 与实体拥有的核心不一致");
+        }
+        try {
+            mirror.enterClientBody();
+        } catch (RuntimeException failure) {
+            mirror.disposeBody();
+            throw failure;
+        }
+        ArmsCore previous = CLIENT_ENTITY_MIRRORS.put(mirror.getAssemblyId(), mirror);
+        if (previous != null && previous != mirror) previous.disposeBody();
+    }
+
+    /** 客户端：仅当记录仍是该镜像时移除并释放它。 */
+    public static boolean removeClientEntityMirror(Level level, UUID coreId, ArmsCore expected) {
+        if (!level.isClientSide()) return false;
+        if (!CLIENT_ENTITY_MIRRORS.remove(coreId, expected)) return false;
+        expected.disposeBody();
+        return true;
     }
 
     /** 暂存最新完整快照，核心与成员均就绪后才允许创建客户端装配体。 */
@@ -336,6 +423,7 @@ public final class MechaCoreRegistry {
         List<ArmsCore> cores = snapshot(serverLevel);
         if (cores.isEmpty()) return;
         for (ArmsCore core : cores) {
+            if (core.getHost() instanceof ArmsEntity) continue;
             if (!core.isInLevel()) continue;
             PacketDistributor.sendToPlayer(player, createPayload(core, core.getBoundHostEntityId()));
             core.getSubsystemController().pushAllTo(core.getAssemblyId(), player);
@@ -407,6 +495,7 @@ public final class MechaCoreRegistry {
     /** 广播身体组成，登录补发与成员变动使用相同的创建包格式。 */
     public static void syncBody(ArmsCore core) {
         if (core.getLevel() instanceof ServerLevel level) {
+            if (core.getHost() instanceof ArmsEntity) return;
             PacketDistributor.sendToPlayersInDimension(level, createPayload(core, core.getBoundHostEntityId()));
         }
     }

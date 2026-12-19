@@ -52,7 +52,7 @@ class MechaControlClientTest {
                 "发布当刻不得生效：写入点是物理步帧首");
         assertEquals(Gait.IDLE, control.getCurrentGait());
 
-        control.onPhysicsStep(DT);
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
 
         assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
         assertEquals(3, control.snapshotLogicState().availableModes());
@@ -98,8 +98,8 @@ class MechaControlClientTest {
         control.postEvent(MechaEvent.DODGE);
         control.postEvent(MechaEvent.JUMP_RELEASE);
 
-        assertDoesNotThrow(() -> control.onPhysicsStep(DT));
-        assertDoesNotThrow(() -> control.onPhysicsStep(DT));
+        assertDoesNotThrow(() -> control.onPhysicsStep(DT, ControllerState.ACTIVE));
+        assertDoesNotThrow(() -> control.onPhysicsStep(DT, ControllerState.ACTIVE));
     }
 
     /** 同一个装配体的表现层编排器在客户端形态下也必须存在（动画推进住在它里面）。 */

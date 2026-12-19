@@ -12,6 +12,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -38,12 +39,18 @@ class ArmsBodyDataTest {
     @Test void compositionRejectsAmbiguousIdentities() {
         UUID first = UUID.randomUUID();
         UUID second = UUID.randomUUID();
-        ArmsBodyData data = new ArmsBodyData("sample", second, List.of(part(first), part(second)));
+        UUID assembly = UUID.randomUUID();
+        ArmsBodyData data = new ArmsBodyData(assembly, "sample", second, List.of(part(first), part(second)),
+                List.of(), Optional.empty());
         assertTrue(data.validate().isSuccess());
-        assertTrue(new ArmsBodyData("", first, List.of(part(first), part(first))).validate().error().isPresent());
-        assertTrue(new ArmsBodyData("", second, List.of(part(first))).validate().error().isPresent());
-        assertTrue(new ArmsBodyData("", null, List.of(part(first))).validate().error().isPresent());
-        assertTrue(new ArmsBodyData("", first, List.of()).validate().error().isPresent());
+        assertTrue(new ArmsBodyData(assembly, "", first, List.of(part(first), part(first)), List.of(), Optional.empty())
+                .validate().error().isPresent());
+        assertTrue(new ArmsBodyData(assembly, "", second, List.of(part(first)), List.of(), Optional.empty())
+                .validate().error().isPresent());
+        assertTrue(new ArmsBodyData(assembly, "", null, List.of(part(first)), List.of(), Optional.empty())
+                .validate().error().isPresent());
+        assertTrue(new ArmsBodyData(assembly, "", first, List.of(), List.of(), Optional.empty())
+                .validate().error().isPresent());
         assertTrue(ArmsBodyData.codec(false).parse(JsonOps.INSTANCE, JsonParser.parseString("{}")).error().isPresent());
     }
 
@@ -53,7 +60,8 @@ class ArmsBodyDataTest {
         var frame = new PosRot(new Transform());
         var connection = new ConnectionData(first, "body", "advanced", frame,
                 second, "body", "simple", frame);
-        var body = new ArmsBodyData("sample", first, List.of(part(first), part(second)), List.of(connection));
+        var body = new ArmsBodyData(UUID.randomUUID(), "sample", first, List.of(part(first), part(second)),
+                List.of(connection), Optional.empty());
 
         assertTrue(body.validate().isSuccess());
         var encoded = ConnectionData.CODEC.encodeStart(JsonOps.INSTANCE, connection).getOrThrow().getAsJsonObject();
@@ -63,6 +71,16 @@ class ArmsBodyDataTest {
         var decoded = ConnectionData.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow();
         assertEquals(first, decoded.getPartUuidA());
         assertEquals(second, decoded.getPartUuidS());
+    }
+
+    @Test void assemblyIdentityIsRequiredByCodec() {
+        UUID assembly = UUID.randomUUID();
+        UUID core = UUID.randomUUID();
+        assertEquals(assembly, new ArmsBodyData(assembly, "persistent", core, List.of(),
+                List.of(), Optional.empty()).assemblyId());
+        var withoutId = com.google.gson.JsonParser.parseString(
+                "{\"name\":\"persistent\",\"core_part\":[0,0,0,0],\"parts\":[],\"connections\":[]}").getAsJsonObject();
+        assertTrue(ArmsBodyData.codec(false).parse(JsonOps.INSTANCE, withoutId).error().isPresent());
     }
 
     @Test void collisionModelIsOneBoneOneCubeWithoutUvOrTextureAssets() throws Exception {

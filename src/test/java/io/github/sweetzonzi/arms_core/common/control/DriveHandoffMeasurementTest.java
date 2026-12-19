@@ -12,9 +12,12 @@ import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Matrix3f;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
+import io.github.sweetzonzi.arms_core.common.control.ControllerState;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -87,7 +90,8 @@ class DriveHandoffMeasurementTest {
         motion.add(root);
         motion.add(rest);
         controller.prePhysicsTick(DT, motion, root, constraint, com.jme3.math.Transform.IDENTITY,
-                0f, true, true, true, null, io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.DRIVE);
+                0f, true, true, true, null, io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.DRIVE,
+                List.of(), ControllerState.ACTIVE);
         float before = root.getLinearVelocity(null).x;
         space.update(DT, 0, 0);
         controller.sampleBody(motion, root);

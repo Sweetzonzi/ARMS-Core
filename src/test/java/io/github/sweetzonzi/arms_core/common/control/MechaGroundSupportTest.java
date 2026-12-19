@@ -6,12 +6,15 @@ import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape;
 import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Vector3f;
+import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -410,6 +413,45 @@ class MechaGroundSupportTest {
         assertTrue(rig.getLinearVelocity(null).z < 0.2f, "朝墙分速度应被截掉");
         assertFalse(rig.isOnGround(), "低墙阻挡不得制造接地");
         assertFalse(rig.isSteppedUpThisStep());
+    }
+
+    @Test
+    void disabledControllerStopsDriveAssistanceAndSuspendsRootConstraint() {
+        var shape = new CompoundCollisionShape();
+        shape.addChildShape(new BoxCollisionShape(new Vector3f(20f, 0.5f, 20f)), new Vector3f(0f, -0.5f, 0f));
+        terrain(space, shape);
+        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.setPhysicsLocation(new Vector3f(0f, H, 0f));
+        rig.enter();
+        step();
+
+        rig.driving = true;
+        rig.root.setPhysicsLocation(new Vector3f(0f, H - 0.1f, 0f));
+        rig.prePhysicsTick(DT);
+        assertTrue(rig.getLastHipForce() > 0f, "active DRIVE must produce hip assistance");
+        assertFalse(rig.joint.isSuspended());
+
+        rig.setMoveIntent(1f, 0f);
+        rig.setJumpInput(true, false);
+        rig.state = ControllerState.DISABLED;
+        rig.clearActiveControl();
+        rig.prePhysicsTick(DT);
+        assertTrue(rig.joint.isSuspended(), "disabled controller must free all root axes");
+        assertEquals(0f, rig.getLastHipForce());
+        assertEquals(0f, rig.getLastAppliedForce().lengthSquared());
+        assertEquals(0, rig.getLastEffectiveLoad());
+        assertFalse(rig.isSteppedUpThisStep());
+        assertFalse(rig.isInputHasMove());
+        assertFalse(rig.isJumpHeld());
+
+        rig.state = ControllerState.ACTIVE;
+        rig.driving = false;
+        rig.setDriveInput(List.of(LocomotionAttr.DEFAULT_LEG, LocomotionAttr.DEFAULT_LEG), new double[]{0, 1, 0});
+        rig.setMoveIntent(1f, 0f);
+        rig.prePhysicsTick(DT);
+        assertFalse(rig.joint.isSuspended(), "reactivation must restore the root constraint and servos");
+        assertTrue(rig.getLastAppliedForce().lengthSquared() > 0f,
+                "reactivation with current move input must apply walk force again");
     }
 
     private void startNearBlockEdge(boolean jumpHeld) {

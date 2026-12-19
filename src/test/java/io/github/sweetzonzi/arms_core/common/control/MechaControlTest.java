@@ -196,6 +196,25 @@ class MechaControlTest {
         assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
     }
 
+    @Test
+    void disabledControllerDropsQueuedEventsAndInputUntilCurrentStepResumes() {
+        applyInput(1f, 0f);
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertTrue(kcc.isInputHasMove());
+        Gait before = control.getCurrentGait();
+
+        control.postEvent(MechaEvent.STUN);
+        control.onPhysicsStep(DT, ControllerState.DISABLED);
+        assertFalse(kcc.isInputHasMove(), "disabled controller must clear stale movement input");
+        assertFalse(control.hasPendingEvent(MechaEvent.STUN), "disabled controller must drop queued events");
+        assertEquals(before, control.getCurrentGait(), "logic tree must stay frozen while disabled");
+
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertTrue(kcc.isInputHasMove(), "reactivation must use the current continuous input");
+        assertFalse(control.hasPendingEvent(MechaEvent.STUN), "dropped events must not replay on reactivation");
+        assertEquals(before, control.getCurrentGait());
+    }
+
     private void applyInput(float forward, float strafe) {
         applyInputWithView(forward, strafe, 0f);
     }

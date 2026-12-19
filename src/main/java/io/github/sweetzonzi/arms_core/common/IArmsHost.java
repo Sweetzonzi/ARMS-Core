@@ -9,6 +9,8 @@ import net.minecraft.world.phys.Vec3;
 
 import org.jetbrains.annotations.Nullable;
 
+import java.util.function.Consumer;
+
 /**
  * 机娘宿主 —— 承载一份 {@link ArmsCore} 的实体。
  * <p>
@@ -45,6 +47,36 @@ public interface IArmsHost {
      * 一个宿主实体至多绑定一个装配体：实现必须先解除旧装配体的绑定，再写入新值。
      */
     void setControlledArmsCore(@Nullable ArmsCore core);
+
+    /**
+     * 建立或解除独占绑定的共用规则：旧核心解除宿主，新核心若已绑定别的宿主先令其解绑，
+     * 写入新绑定后同步 {@link ArmsCore#setHost}。解绑时清理旧核心的输入与位置摄入状态，
+     * 并把宿主实体的冲刺旗标交还原版。
+     *
+     * @param host        当前宿主
+     * @param previous    宿主字段中现有的核心
+     * @param replacement 要写入的新核心；{@code null} 表示解绑
+     * @param store       把新核心写入宿主字段
+     * @return 绑定是否发生变化；新值与旧值相同时不执行任何写入
+     */
+    static boolean rebind(IArmsHost host, @Nullable ArmsCore previous, @Nullable ArmsCore replacement,
+                          Consumer<ArmsCore> store) {
+        if (previous == replacement) return false;
+        if (previous != null) previous.setHost(null);
+        if (replacement != null) {
+            IArmsHost oldHost = replacement.getHost();
+            if (oldHost != null && oldHost != host) oldHost.setControlledArmsCore(null);
+        }
+        store.accept(replacement);
+        if (replacement != null) {
+            replacement.setHost(host);
+        } else if (previous != null) {
+            MechaInputHandler.resetInput(previous);
+            previous.getPositionIntake().reset();
+            host.getHostEntity().setSprinting(false);
+        }
+        return true;
+    }
 
     /**
      * 把控制器刚体的位姿写进宿主实体。由 {@link ArmsCore} 在服务端主线程调用。

@@ -118,12 +118,50 @@ public final class MechaRootConstraint {
     @Getter
     private boolean supporting;
 
+    /**
+     * 根约束已被放开：六个自由度均为自由轴，偏航伺服不输出力矩。
+     * 仍保留关节对象，恢复控制时在原关节上重新接回各轴。
+     */
+    @Getter
+    private volatile boolean suspended;
+
     /** 仅在支撑许可变化时改限位，正常地形高度变化由锚点位置表达。 */
     private void support(boolean enabled) {
         if (supporting == enabled) return;
         rootJoint.set(MotorParam.LowerLimit, 1, enabled ? 0f : 1f);
         rootJoint.set(MotorParam.UpperLimit, 1, enabled ? FREE_HEIGHT : 0f);
         supporting = enabled;
+    }
+
+    /**
+     * 放开根约束：六个自由度的下限均高于上限（Bullet 约定为自由轴），
+     * 并关闭偏航伺服及其最大力矩。锚点保留在空间内，但不再对根刚体施加约束或力矩。
+     */
+    public void suspend() {
+        if (suspended) return;
+        suspended = true;
+        for (int axis = 0; axis < 6; axis++) {
+            rootJoint.set(MotorParam.LowerLimit, axis, 1f);
+            rootJoint.set(MotorParam.UpperLimit, axis, 0f);
+        }
+        var yawMotor = rootJoint.getRotationMotor(1);
+        yawMotor.setMotorEnabled(false);
+        yawMotor.setServoEnabled(false);
+        yawMotor.set(MotorParam.MaxMotorForce, 0f);
+        supporting = false;
+        anchorLinearVelocity.zero();
+        anchor.setLinearVelocity(anchorLinearVelocity);
+        anchorAngularVelocity.zero();
+        anchor.setAngularVelocity(anchorAngularVelocity);
+    }
+
+    /** 恢复受限前重新启用偏航伺服；其余轴的限位由本步写入恢复。 */
+    private void resume() {
+        if (!suspended) return;
+        suspended = false;
+        var yawMotor = rootJoint.getRotationMotor(1);
+        yawMotor.setMotorEnabled(true);
+        yawMotor.setServoEnabled(true);
     }
 
     /**
@@ -141,6 +179,7 @@ public final class MechaRootConstraint {
     /** 按地面相对速率限制轮履转向伺服的角速度，步行仍使用素体的固定上限。 */
     public void followControllerStep(Transform localPose, float floorY, float surfaceVy,
                                      LocomotionMode mode, float horizontalSpeed) {
+        resume();
         var root = rootJoint.getBodyB();
         support(Float.isFinite(floorY));
         controller.getTransform(targetPose);

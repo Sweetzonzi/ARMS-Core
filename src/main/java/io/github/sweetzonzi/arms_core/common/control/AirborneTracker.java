@@ -30,6 +30,10 @@ final class AirborneTracker {
         events = List.of();
     }
 
+    void clearEvents() {
+        events = List.of();
+    }
+
     // grounded 是施加起跳冲量之前的接地结果，允许同一步先触地再起跳。
     void advance(float dt, boolean grounded, float landingSpeed, boolean launched) {
         boolean landed = grounded && (airborne || impactArmed && unsupportedSeconds > 0f && landingSpeed >= IMPACT_SPEED);

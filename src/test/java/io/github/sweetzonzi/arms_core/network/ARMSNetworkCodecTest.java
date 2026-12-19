@@ -6,8 +6,11 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
+import io.github.sweetzonzi.arms_core.network.SyncedDataCodec;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreRemovePayload;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsEntitySyncPayload;
+import io.github.sweetzonzi.arms_core.network.payload.ArmsEntityMirrorReadyPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaCoreSyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
 import io.netty.buffer.Unpooled;
@@ -145,6 +148,51 @@ class ARMSNetworkCodecTest {
         assertEquals(new Vector3f(1.5f, -2.5f, 3.5f), decoded.dirty().get(0).value());
         assertEquals(ArmsCore.DATA_POSTURE.id(), decoded.dirty().get(1).id());
         assertEquals("crouch", decoded.dirty().get(1).value());
+    }
+
+    @Test
+    void entitySyncPayloadRoundTripsEntityScopedAddressAndInitialData() {
+        List<SynchedEntityData.DataValue<?>> dirty = List.of(
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(1f, 2f, 3f)),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_GAIT, "sprint"));
+        var original = new ArmsEntitySyncPayload(77, UUID.randomUUID(), dirty,
+                List.of(MotionEvent.JUMP, MotionEvent.LAND), true);
+        var buffer = newBuffer();
+        ArmsEntitySyncPayload.STREAM_CODEC.encode(buffer, original);
+        var decoded = ArmsEntitySyncPayload.STREAM_CODEC.decode(buffer);
+        assertEquals(77, decoded.entityId());
+        assertEquals(original.coreId(), decoded.coreId());
+        assertEquals(original.events(), decoded.events());
+        assertTrue(decoded.reset());
+        assertEquals(2, decoded.dirty().size());
+        assertEquals(new Vector3f(1f, 2f, 3f), decoded.dirty().getFirst().value());
+        assertEquals("sprint", decoded.dirty().get(1).value());
+        assertEquals(0, buffer.readableBytes());
+    }
+
+    @Test
+    void spawnSnapshotInitialValuesRoundTripIncludingPositionAndYaw() {
+        var values = List.of(
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(4f, 5f, 6f)),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_YAW, new Rotations(0f, 45f, 0f)),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_HEAD, new Rotations(10f, -20f, 0f)));
+        var buffer = newBuffer();
+        SyncedDataCodec.writeValues(buffer, values);
+        var decoded = SyncedDataCodec.readValues(buffer);
+        assertEquals(3, decoded.size());
+        assertEquals(new Vector3f(4f, 5f, 6f), decoded.getFirst().value());
+        assertEquals(45f, ((Rotations) decoded.get(1).value()).getY());
+        assertEquals(-20f, ((Rotations) decoded.get(2).value()).getY());
+        assertEquals(0, buffer.readableBytes());
+    }
+
+    @Test
+    void mirrorReadyPayloadRoundTripsCoreId() {
+        var original = new ArmsEntityMirrorReadyPayload(UUID.randomUUID());
+        var buffer = newBuffer();
+        ArmsEntityMirrorReadyPayload.STREAM_CODEC.encode(buffer, original);
+        assertEquals(original, ArmsEntityMirrorReadyPayload.STREAM_CODEC.decode(buffer));
+        assertEquals(0, buffer.readableBytes());
     }
 
     @Test

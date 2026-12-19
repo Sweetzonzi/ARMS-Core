@@ -91,6 +91,16 @@ public final class MechaBodyPreset {
         return new float[]{feetX, feetY + HALF_TOTAL, feetZ};
     }
 
+    /** 由控制器碰撞体中心的 Y 求宿主实体位置字段的 Y（包围盒底面）。 */
+    public static double feetYFromControllerCenter(double controllerCenterY) {
+        return controllerCenterY - HALF_TOTAL;
+    }
+
+    /** 由宿主实体位置字段的 Y（包围盒底面）求控制器碰撞体中心的 Y。 */
+    public static float controllerCenterYFromFeet(double feetY) {
+        return (float) (feetY + HALF_TOTAL);
+    }
+
     // ==========================================
     // 姿态特化几何
     // ==========================================

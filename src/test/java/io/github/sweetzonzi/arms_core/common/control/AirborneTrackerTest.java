@@ -66,6 +66,19 @@ class AirborneTrackerTest {
     }
 
     @Test
+    void clearedEventsAreNotReplayedButAirborneStateIsKept() {
+        motion.advance(.01f, true, 0f, false);
+        motion.advance(.01f, true, 0f, true);
+        assertTrue(motion.airborne());
+        assertEquals(List.of(JUMP), motion.events());
+
+        motion.clearEvents();
+
+        assertTrue(motion.events().isEmpty());
+        assertTrue(motion.airborne());
+    }
+
+    @Test
     void subTickActionsSurviveSnapshotReplacementAndDrainOnceAtBothEnds() {
         var ground = new MechaControl.LogicStateSnapshot(Posture.STAND, Gait.IDLE, Vertical.GROUND,
                 0f, LocomotionMode.DRIVE, 3);
@@ -83,9 +96,9 @@ class AirborneTrackerTest {
         var control = new MechaControl(MechaControlAttr.DEFAULT, null);
         control.presentLogicState(frame.state(), frame.events(), false);
         control.presentLogicState(ground, List.of(), false);
-        control.beginPhysicsStep(.01f);
+        control.beginPhysicsStep(.01f, false, ControllerState.ACTIVE);
         assertEquals(frame.events(), control.motionEvents());
-        control.beginPhysicsStep(.01f);
+        control.beginPhysicsStep(.01f, false, ControllerState.ACTIVE);
         assertTrue(control.motionEvents().isEmpty());
         assertEquals(ground, control.snapshotLogicState());
         channel.publish(air, List.of(JUMP), false);
