@@ -1,12 +1,19 @@
 package io.github.sweetzonzi.arms_core.mixin;
 
 import cn.solarmoon.spark_core.physics.body.CollisionFuncApplier;
+import io.github.sweetzonzi.ballistics_framework.api.ArmorLevel;
+import io.github.sweetzonzi.ballistics_framework.api.BFDamageContext;
+import io.github.sweetzonzi.ballistics_framework.api.BFHitResolveResult;
+import io.github.sweetzonzi.ballistics_framework.api.BFHitResolver;
+import io.github.sweetzonzi.ballistics_framework.api.BFHurtTarget;
+import io.github.sweetzonzi.ballistics_framework.api.PenetrationResult;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.player.Abilities;
@@ -14,14 +21,19 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.NeoForgeMod;
 import net.neoforged.neoforge.common.extensions.IPlayerExtension;
+import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 
 /**
- * 玩家宿主的 {@link IArmsHost} 实现。
+ * 玩家宿主的 {@link IArmsHost} 与 {@link BFHitResolver} 实现。
  * <p>
  * 一个实体要成为机娘宿主，只需要实现该接口的五个方法；玩家经本 Mixin 获得这一身份，其它宿主
  * 形态（Doll 实体、AI 敌人）在自己的类定义上直接实现即可，不经 Mixin。
+ * <p>
+ * 命中解析只对服务端上承载着可路由核心的玩家生效：带来源位置的 incoming 伤害先按机体零件的真实
+ * 几何解析并交给零件结算，同 tick 结算后的汇总再由 {@code ArmsCore#deliverPendingDamage} 投递回
+ * 玩家自己的原版 {@code hurt}。未承载机体或核心尚未就绪时返回原版直通目标，不能返回 {@code null}。
  * <p>
  * <b>两端都存在。</b> {@link Player} 在客户端同样存在，因此客户端玩家也实现本接口，其绑定字段
  * 填的是客户端 {@link ArmsCore} 实例。区别在 {@code ArmsCore.java#authoritative}：客户端实例不持有
@@ -34,7 +46,7 @@ import org.spongepowered.asm.mixin.Unique;
  * @author Sweetzonzi
  */
 @Mixin(Player.class)
-public class PlayerHostMixin implements IArmsHost {
+public class PlayerHostMixin implements IArmsHost, BFHitResolver {
 
     /** 本宿主当前承载的装配体；{@code null} 表示人类形态 */
 
@@ -67,6 +79,75 @@ public class PlayerHostMixin implements IArmsHost {
 
     public boolean shouldCreateDefaultPhysicsBody() {
         return this.armsCore$controlledCore == null;
+    }
+
+    /**
+     * 把带命中几何的 incoming 伤害解析到本机当前存在的 SubPart。
+     * <p>
+     * 只在服务端、已承载且核心可路由时委托给 {@code ArmsCore#resolveHitFor}；此时返回
+     * {@code null} 表示射线没有命中任何零件，协议据此按假阳性取消这次伤害。人类形态、客户端或
+     * 核心尚未入世时返回原版直通目标：协议拦截器把纯解析器的 {@code null} 当成假阳性并直接取消
+     * 原版 {@code hurt}，若这些情形也返回 {@code null}，所有玩家都会免疫带来源位置的伤害。
+     * <p>
+     * 玩家只实现解析接口，不实现协议伤害目标：第一趟只把伤害交给命中的 SubPart，不在这里扣血。
+     *
+     * @param hitPoint 世界坐标射线起点
+     * @param delta    搜索矢量，{@code hitPoint.add(delta)} 为终点
+     * @return 命中零件及修正几何；核心可路由但未命中零件时为 {@code null}
+     */
+    @Override
+    public @Nullable BFHitResolveResult resolveHit(Vec3 hitPoint, Vec3 delta) {
+        Player self = getHostEntity();
+        ArmsCore core = this.armsCore$controlledCore;
+        if (core == null || core.getHost() != self || !core.isHitRoutingActive()) {
+            return new BFHitResolveResult(new VanillaHitTarget(self), hitPoint, Vec3.ZERO);
+        }
+        return core.resolveHitFor(hitPoint, delta);
+    }
+
+    /**
+     * 未承载可用机体时的原版直通目标。
+     * <p>
+     * {@code createContextFromVanilla} 返回 {@code null} 让协议外伤害退回玩家原版流程；协议内直接
+     * 发起的伤害则按原伤害量转交玩家自己的 {@code hurt}，并在其调用期内沿用玩家身份作为上下文栈顶，
+     * 使拦截器放行原版护甲、附魔与事件。这个包装只负责放行原版语义，不是玩家的装甲目标。
+     */
+    private static final class VanillaHitTarget implements BFHurtTarget {
+        private final Player player;
+
+        private VanillaHitTarget(Player player) {
+            this.player = player;
+        }
+
+        @Override
+        public ArmorLevel getArmorLevel(BFDamageContext ctx) {
+            return ArmorLevel.UNARMORED_1;
+        }
+
+        @Override
+        public PenetrationResult resolvePenetration(BFDamageContext ctx) {
+            return PenetrationResult.PENETRATED;
+        }
+
+        @Override
+        public float calculateFinalDamage(BFDamageContext ctx, PenetrationResult result) {
+            return ctx.baseDamage();
+        }
+
+        @Override
+        public boolean hurt(DamageSource source, float amount) {
+            return this.player.hurt(source, amount);
+        }
+
+        @Override
+        public @Nullable BFDamageContext createContextFromVanilla(DamageSource source, float amount) {
+            return null;
+        }
+
+        @Override
+        public Player getBFEntity() {
+            return this.player;
+        }
     }
 
     /**

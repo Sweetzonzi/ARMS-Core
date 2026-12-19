@@ -144,7 +144,7 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 | `common/control/TerrainSeamContactCorrection.java` | 地形拼缝的窄相接触修正：只处理 owner 为 `PhysicsChunkSection` 的对方，把 `0.2 < \|n.y\| < 0.999` 的接触法线摆正为竖直（挂在本体刚体的 `Collide.Pre` 事件上，窄相里、求解器之前）；Create 装置被这道门排除。判据、深度与接触点的对照读数与三条危险车道见 `docs/角色控制器-刚体原型与引擎约束.md` §11.11。 |
 | `MechaLogicStateMachine.java` | 状态机顶层封装，组合 `PostureLogicGraphs` / `GaitSubGraphs` / `VerticalSubGraphs`。 |
 | `common/IArmsHost.java` | 宿主接口：绑定关系的读写（`getControlledArmsCore` / `setControlledArmsCore`）、`getHostEntity`、位置与速度的落地入口（`applyPose` / `applyVelocity`）、机体状态的落地入口（`applySprinting`，默认实现同时看冲刺旗标与速度属性上的冲刺修饰符，两处都已一致时跳过写入）。玩家经 Mixin 实现它，Doll / AI 敌人可直接实现。 |
-| `mixin/PlayerHostMixin.java` | `@Mixin(Player.class) implements IArmsHost`：注入绑定字段 `armsCore$controlledCore` 并实现五个方法。绑定关系的唯一入口，负责三条换绑路径与输入重置；绑定期间通过 `neoforge:creative_flight` 属性授予飞行许可；解绑时把冲刺旗标置 `false` 交还原版。 |
+| `mixin/PlayerHostMixin.java` | `@Mixin(Player.class) implements IArmsHost, BFHitResolver`：注入绑定字段 `armsCore$controlledCore` 并实现五个宿主方法。绑定关系的唯一入口，负责三条换绑路径与输入重置；绑定期间通过 `neoforge:creative_flight` 属性授予飞行许可；解绑时把冲刺旗标置 `false` 交还原版。`resolveHit` 在服务端核心绑定且可路由时委托 `ArmsCore#resolveHitFor`，未承载可用核心时返回原版直通目标，保留人类形态伤害。 |
 | `common/PlayerHostEvents.java` | 双端共用的 `PlayerTickEvent.Post` 订阅者：置 `noPhysics` 与重置坠距。 |
 | `client/ClientHostPoseEvents.java` | 客户端专属（`Dist.CLIENT`）。按 `common/ArmsCore.java#lerpPresentationPosition` 的呈现位姿摆放本地宿主并清速度。子零件由 `client/MechaPlayerRenderer.java#renderBodyParts` 按各自的呈现位姿绘制。 |
 | `client/MechaPoseDelayTick.java` | `ClientTickEvent.Pre` 中调用 `common/ArmsCore.java#advancePresentationPose`，在实体 tick 前为宿主摆位和动画 LOD 准备呈现样对。与 Machine-Max 的 `PartPoseDelayTick` 同相位，暂停时跳过。 |

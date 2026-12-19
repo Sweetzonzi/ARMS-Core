@@ -343,12 +343,12 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     private ArmsBodyPhysics bodyPhysics;
     private final CompletableFuture<Void> bodyReleased = new CompletableFuture<>();
     /**
-     * 已由 SubPart 结算、等待本 tick 零件全部收尾后投递回 {@link ArmsEntity} 的伤害。
+     * 已由 SubPart 结算、等待本 tick 零件全部收尾后投递回宿主实体的伤害。
      * <p>
      * 零件 {@code postTick} 在 Machine-Max 的 NORMAL 相位逐件通告，组装体只能在更晚的 LOW 相位
      * 统一投递，保证同批多件伤害只落地一次，且投递发生在零件伤害协议帧之外。
+     * 玩家宿主与 {@link ArmsEntity} 宿主共用这份账本，最终都落到宿主实体的原版 {@code hurt}。
      * 多条命中合并为一次投递：金额与残余穿深求和，来源、命中几何、扩展与回调取本批第一条命中。
-     * 只有 {@link ArmsEntity} 宿主使用这份账本；玩家宿主当前不消费零件伤害。
      */
     private final List<HostDamageEntry> pendingHostDamage = new ArrayList<>();
     /** 本批第一条命中的协议上下文，与 {@link #pendingHostDamage} 同批写入、取出与清空。 */
@@ -1141,10 +1141,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      *
      * @param hitPoint 世界坐标射线起点
      * @param delta    搜索矢量，{@code hitPoint.add(delta)} 为终点
-     * @return 命中目标及修正几何；未绑定可用运行核心、射线非有限或未命中本机零件时为 {@code null}
+     * @return 命中目标及修正几何；核心当前不可路由、射线非有限或未命中本机零件时为 {@code null}
      */
     public @Nullable BFHitResolveResult resolveHitFor(Vec3 hitPoint, Vec3 delta) {
-        if (!authoritative || isRemoved || !isInLevel() || hitPoint == null || delta == null) return null;
+        if (!isHitRoutingActive() || hitPoint == null || delta == null) return null;
         if (!isFinite(hitPoint) || !isFinite(delta) || delta.lengthSqr() < 1.0e-12) return null;
         Vec3 end = hitPoint.add(delta);
         if (!isFinite(end)) return null;
@@ -1161,8 +1161,26 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         return null;
     }
 
+    /**
+     * 本核心当前是否能把宿主的 incoming 命中解析到零件：服务端权威实例、已入世且未释放。
+     * <p>
+     * 宿主代理据此区分“射线没打中任何零件”与“当前不是一具可路由的机体”：前者返回
+     * {@code null} 表示假阳性，后者必须交还原版伤害流程。
+     */
+    public boolean isHitRoutingActive() {
+        return authoritative && !isRemoved && isInLevel();
+    }
+
     private static boolean isFinite(Vec3 value) {
         return Double.isFinite(value.x) && Double.isFinite(value.y) && Double.isFinite(value.z);
+    }
+
+    /** 当前绑定且仍可承伤的宿主实体；未绑定、绑定不一致或已移除/濒死时为 {@code null}。 */
+    private @Nullable LivingEntity damageCarrier() {
+        IArmsHost bound = this.host;
+        if (bound == null || bound.getControlledArmsCore() != this) return null;
+        LivingEntity carrier = bound.getHostEntity();
+        return carrier.isRemoved() || carrier.isDeadOrDying() ? null : carrier;
     }
 
     /**
@@ -1175,9 +1193,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     @Override
     public void onPartDamage(AbstractPart<?> part, List<SubPartHitDamage> hits) {
         if (!authoritative || isRemoved || hits == null || hits.isEmpty()) return;
-        IArmsHost bound = this.host;
-        if (!(bound instanceof ArmsEntity shell) || shell.getControlledArmsCore() != this
-                || shell.isRemoved() || shell.isDeadOrDying()) return;
+        if (damageCarrier() == null) return;
         synchronized (pendingHostDamage) {
             for (SubPartHitDamage hit : hits) {
                 if (hit == null || !(hit.vehicleDamage() > 0f) || !Float.isFinite(hit.vehicleDamage())) continue;
@@ -1217,9 +1233,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             pendingHostDamageContext = null;
         }
         if (isRemoved) return;
-        IArmsHost bound = this.host;
-        if (!(bound instanceof ArmsEntity shell) || shell.getControlledArmsCore() != this
-                || shell.isRemoved() || shell.isDeadOrDying()) return;
+        LivingEntity carrier = damageCarrier();
+        if (carrier == null) return;
         float totalDamage = 0f;
         float totalResidual = 0f;
         for (HostDamageEntry entry : batch) {
@@ -1231,7 +1246,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         if (first == null) return;
         BFDamageContext delivery = new BFDamageContext(first.source(), totalDamage, first.hitVelocity(),
                 first.hitPoint(), first.hitNormal(), totalResidual, first.extensions().copy(), first.handler());
-        BFDamageApi.deliverTo(shell, delivery);
+        BFDamageApi.deliverTo(carrier, delivery);
     }
 
     @Override

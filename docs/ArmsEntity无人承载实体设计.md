@@ -14,7 +14,7 @@
 | 不建默认物理体 | `ArmsEntity#shouldCreateDefaultPhysicsBody` 返回 `false`；自身 `noPhysics = true`、`setNoGravity(true)`，`move` 忽略所有位移，绑定后的 `lerpTo` 清插值步数。真实接触由 `ArmsCore` 的控制器与 SubPart 刚体承担。 |
 | 位置与朝向回写 | 核心主线程采样经 `ArmsEntity#applyPose` 写成 `实体脚底 = 探针中心 − MechaBodyPreset.HALF_TOTAL`，同时写身体偏航与头部目标偏航；`applyVelocity` 把 m/s 换算成每 tick 位移镜像。快照、存档与渲染都以这份回写为准。 |
 | 生命值与受击 | 真正原版 `LivingEntity` 生命值，默认与最大生命值均为 500，便于累计伤害测试。带命中几何的 incoming 伤害先由零件装甲结算，再汇总投递回壳的原版 `hurt`；无源位置伤害（虚空、饥饿等）没有可复检几何，仍直接走壳的原版流程。死亡、掉落禁用与移除规则见下文。 |
-| 玩家宿主 | `mixin/PlayerHostMixin.java#PlayerHostMixin` 与玩家玩家路径保持原职责，仍用全局核心通道，不参与本实体的 NBT 持久化。 |
+| 玩家宿主 | `mixin/PlayerHostMixin.java#PlayerHostMixin` 与玩家路径保持原职责，用全局核心通道，不参与本实体的 NBT 持久化。带命中几何的 incoming 伤害同样先由零件装甲结算，再经共享账本投递回玩家自己的原版 `hurt`。 |
 
 ### 1.2 伤害路由与生命值落地
 
@@ -25,7 +25,7 @@
 | 零件结算 | 协议把第一趟伤害交给命中的 `SubPart#hurt`，由 Machine-Max 的装甲、耐久、子系统、`SubPartDamageEvent` 和冲击结算处理。协议外伤害经 `SubPart#createContextFromVanilla` 补出与来源一致的入射方向（爆炸径向、投射物飞行方向、活体视线、其余来源位置径向），使物理冲量同时生效。每个零件的 `postTick` 在本 tick 的 `LevelTickEvent.Post`（NORMAL）结算，然后调用 `IPartAssembly#onPartDamage(AbstractPart, List<SubPartHitDamage>)`。 |
 | 汇总与投递 | `ArmsCore#onPartDamage` 把每条 `vehicleDamage` 与按命中箱和当前耐久算出的残余穿深入账，并记录本批第一条命中的协议上下文。本仓库 `ArmsCoreServerEvents#onPostTick` 的 `EventPriority.LOW` 晚于零件结算，调用 `ArmsCore#deliverPendingDamage` 将本 tick 同一核心的全部零件伤害求和后只投递一次；来源、命中几何、扩展与回调沿用第一条命中。投递走 `BFDamageApi.deliverTo(shell, ctx)`，因此壳的原版护甲、附魔、伤害事件、无敌帧、死亡与致命伤注销核心流程照常生效，且不会再次路由回零件。 |
 
-当前只有 `ArmsEntity` 这条宿主代理接线；`PlayerHostMixin` 尚未实现 `BFHitResolver`，玩家宿主不经过本节的零件路由与账本。壳没有 `BFArmorMaterial` 时投递数值只由汇总后的 `vehicleDamage` 决定。投递一次后即清空，不重试；核心被移除或摧毁时清空未投递项。
+玩家宿主与 `ArmsEntity` 共用这套宿主代理接线：两边的 `resolveHit` 都委托 `common/ArmsCore.java#resolveHitFor`，零件伤害都汇总进同一份账本，再按各自的宿主实体投递。区别只在未承载可用核心时：玩家没有机体，返回原版直通目标以保留人类形态的受击语义；壳没有这种状态。壳与玩家穿戴的 `BFArmorMaterial` 护甲由 `BFDamageApi.deliverTo` 的承载者护甲层处理，没有协议护甲时投递数值只由汇总后的 `vehicleDamage` 决定。投递一次后即清空，不重试；核心被移除或摧毁时清空未投递项。
 
 ### 1.3 宿主是显式能力，不是所有生物的状态
 
