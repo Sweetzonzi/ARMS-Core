@@ -27,8 +27,8 @@ public final class ARMSNetwork {
     private ARMSNetwork() {
     }
 
-    /** 14 包含机体中枢的可空目标身份。版本覆盖机体、子系统字段表与载荷集合。 */
-    public static final String PROTOCOL_VERSION = "arms_core:14";
+    /** 15 的装配体成员包含连接点和根子件的部件状态。版本覆盖机体、子系统字段表与载荷集合。 */
+    public static final String PROTOCOL_VERSION = "arms_core:15";
 
     @SubscribeEvent
     public static void register(final RegisterPayloadHandlersEvent event) {

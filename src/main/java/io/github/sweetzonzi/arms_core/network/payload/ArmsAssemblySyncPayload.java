@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /** 主线程同轮发布核心、动作与所有身体子件。只有实体拥有的机体携带壳 ID。 */
 public record ArmsAssemblySyncPayload(
@@ -99,13 +100,36 @@ public record ArmsAssemblySyncPayload(
     /** 客户端定义就绪前按字段保存末值，建成时一次应用。首次呈现只恢复持续动作。 */
     public static final class Pending {
         private final Map<Integer, DataValue<?>> host = new LinkedHashMap<>();
-        private final Map<Integer, Map<Integer, DataValue<?>>> members = new LinkedHashMap<>();
+        private final Map<Integer, PendingMember> members = new LinkedHashMap<>();
+
+        /** 定义加载期间，子件、各连接点和部件字段可以在不同 tick 到达。 */
+        private static final class PendingMember {
+            private final Map<Integer, DataValue<?>> fields = new LinkedHashMap<>();
+            private final Map<Integer, Map<Integer, DataValue<?>>> connectors = new TreeMap<>();
+            private Float staleness;
+            private AssemblySync.Progress progress;
+
+            void merge(AssemblySync.Entry entry) {
+                for (var value : entry.values()) fields.put(value.id(), value);
+                for (var connector : entry.connectors()) {
+                    var state = connectors.computeIfAbsent(connector.index(), ignored -> new LinkedHashMap<>());
+                    for (var value : connector.values()) state.put(value.id(), value);
+                }
+                if (entry.staleness() != null) staleness = entry.staleness();
+                if (entry.progress() != null) progress = entry.progress();
+            }
+
+            AssemblySync.Entry entry(int id) {
+                var points = new ArrayList<AssemblySync.Connector>(connectors.size());
+                connectors.forEach((index, values) -> points.add(new AssemblySync.Connector(index, List.copyOf(values.values()))));
+                return new AssemblySync.Entry(id, List.copyOf(fields.values()), points, staleness, progress);
+            }
+        }
 
         public void merge(ArmsAssemblySyncPayload payload) {
             for (var value : payload.dirty) host.put(value.id(), value);
             for (var entry : payload.common.entries()) {
-                var fields = members.computeIfAbsent(entry.id(), ignored -> new LinkedHashMap<>());
-                for (var value : entry.values()) fields.put(value.id(), value);
+                members.computeIfAbsent(entry.id(), ignored -> new PendingMember()).merge(entry);
             }
         }
 
@@ -114,7 +138,7 @@ public record ArmsAssemblySyncPayload(
                 for (var value : initial) host.putIfAbsent(value.id(), value);
             }
             List<AssemblySync.Entry> entries = new ArrayList<>(members.size());
-            members.forEach((id, fields) -> entries.add(new AssemblySync.Entry(id, List.copyOf(fields.values()))));
+            members.forEach((id, member) -> entries.add(member.entry(id)));
             var sync = new AssemblySync(core.getAssemblyId(), entries);
             if (!sync.applyTo(core, core.getSyncedData(), List.copyOf(host.values()))) {
                 throw new IllegalArgumentException("机体初值与当前组成不匹配");

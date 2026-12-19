@@ -34,6 +34,7 @@ import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
+import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import io.netty.buffer.Unpooled;
 import jme3utilities.math.MyQuaternion;
 import net.minecraft.gametest.framework.GameTest;
@@ -65,6 +66,11 @@ public final class RegularFrameGameTest {
         try {
             members.forEach(ObjectManager::addDestroyableObject);
             var root = core.getRootSubPart();
+            var point = members.stream().filter(member -> member.getConnector(0) != null
+                    && member.getConnector(0).getIntegrity() > 0).findFirst().orElseThrow().getConnector(0);
+            float integrity = point.getIntegrity();
+            root.part.setStaleness(0.5f);
+            point.changeIntegrity(-integrity / 2);
             float initial = root.getDurability();
             root.setDurability(initial * 0.5f);
             var packet = ArmsAssemblySyncPayload.collectChanges(core, ArmsCoreCreatePayload.NO_HOST_ENTITY,
@@ -77,6 +83,12 @@ public final class RegularFrameGameTest {
                     common.entries().stream().anyMatch(entry -> entry.id() == member.getId())), "机体包必须覆盖全部子件");
             var pending = new ArmsAssemblySyncPayload.Pending();
             pending.merge(decoded);
+            point.changeIntegrity(-integrity);
+            var connector = ArmsAssemblySyncPayload.collectChanges(core, packet.entityId(), List.of(), false);
+            helper.assertTrue(connector.common().repeatPose() && connector.common().entries().size() == 1
+                            && connector.common().entries().getFirst().connectors().size() == 1,
+                    "机体静止时单独变化的连接点也应随子件到达");
+            pending.merge(connector);
             core.getSyncedData().set(ArmsCore.DATA_ENERGY, 17f);
             var idle = ArmsAssemblySyncPayload.collectChanges(core, packet.entityId(), List.of(MotionEvent.LAND), false);
             helper.assertTrue(idle.common().repeatPose() && idle.common().entries().isEmpty()
@@ -89,10 +101,13 @@ public final class RegularFrameGameTest {
             pending.merge(repeat);
             core.getSyncedData().set(ArmsCore.DATA_ENERGY, 0f);
             root.setDurability(initial);
+            point.changeIntegrity(integrity);
+            root.part.setStaleness(0f);
             pending.apply(core, List.of());
             helper.assertTrue(initial > 0 && root.getDurability() == initial * 0.5f
+                            && root.part.getStaleness() == 0.5f && point.getIntegrity() == 0f
                             && core.getSyncedData().get(ArmsCore.DATA_ENERGY) == 17f && repeat.applyTo(core),
-                    "等待定义期间后到的位姿心跳不能冲掉子件耐久变化");
+                    "等待定义期间按字段保留耐久、做旧和最后一次连接点变化");
             var look = new net.minecraft.core.Rotations(0f, 90f, 0f);
             core.getSyncedData().set(ArmsCore.DATA_HEAD, look);
             var head = ArmsAssemblySyncPayload.collectChanges(core, packet.entityId(), List.of(), false);
@@ -107,6 +122,10 @@ public final class RegularFrameGameTest {
                     && ArmsCore.containsPose(reset.dirty()), "复位应同时重建核心和身体位姿");
             helper.assertTrue(!new ArmsAssemblySyncPayload(packet.entityId(), repeat.common(), turn.dirty(),
                     List.of(), false).applyTo(core), "复用包不能携带核心位姿");
+            var progress = new AssemblySync.Progress(0.5f, 0, true);
+            var invalid = new AssemblySync.Entry(root.getId(), List.of(), List.of(), null, progress);
+            helper.assertTrue(!new AssemblySync(core.getAssemblyId(), List.of(invalid))
+                    .applyTo(core, core.getSyncedData(), List.of()), "机体专属部件不能接收普通部件制造状态");
             helper.succeed();
         } finally {
             buffer.release();

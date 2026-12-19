@@ -131,8 +131,11 @@ class ARMSNetworkCodecTest {
         List<SynchedEntityData.DataValue<?>> dirty = List.of(
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(1.5f, -2.5f, 3.5f)),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POSTURE, "crouch"));
+        var connector = new AssemblySync.Connector(6, List.of(new SynchedEntityData.DataValue<>(
+                0, net.minecraft.network.syncher.EntityDataSerializers.FLOAT, 0f)));
+        var member = new AssemblySync.Entry(103, List.of(dirty.getFirst()), List.of(connector), 0.5f, null);
         ArmsAssemblySyncPayload original = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY,
-                new AssemblySync(UUID.randomUUID(), List.of(new AssemblySync.Entry(103, List.of(dirty.getFirst())))), dirty,
+                new AssemblySync(UUID.randomUUID(), List.of(member)), dirty,
                 List.of(MotionEvent.JUMP, MotionEvent.LAND, MotionEvent.JUMP), true);
 
         RegistryFriendlyByteBuf buffer = newBuffer();
@@ -157,7 +160,8 @@ class ARMSNetworkCodecTest {
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(1f, 2f, 3f)),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_GAIT, "sprint"));
         var original = new ArmsAssemblySyncPayload(77,
-                new AssemblySync(UUID.randomUUID(), List.of(new AssemblySync.Entry(204, List.of(dirty.getFirst())))), dirty,
+                new AssemblySync(UUID.randomUUID(), List.of(new AssemblySync.Entry(204, List.of(dirty.getFirst()),
+                        List.of(), 0f, new AssemblySync.Progress(0.625f, 17, false)))), dirty,
                 List.of(MotionEvent.JUMP, MotionEvent.LAND), true);
         var buffer = newBuffer();
         ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, original);

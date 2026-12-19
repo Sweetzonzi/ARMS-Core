@@ -2,7 +2,9 @@
 
 **状态**　进行中。2026-12-20。调研基准为 ARMS-Core `ee36eff` 与 Machine-Max（MM）`e30df0ba6`。两仓联合切换，本文规定 ARMS 的交接点。协议和兴趣算法见同级仓库 `../Machine-Max/docs/plan/进行中/网络同步-装配体合包与分级跟踪实施方案.md` 第 3、4 节。本文的 `common/`、`client/`、`network/` 均从 `src/main/java/io/github/sweetzonzi/arms_core/` 起算。
 
-**已落地的范围**　`network/ARMSNetwork.java#PROTOCOL_VERSION` 管理版本。使用 `network/payload/ArmsAssemblySyncPayload.java#handle` 统一接收独立、玩家和实体机体的核心状态、动作与全部子件。三个宿主共用 MM 的 `AssemblySync`，每个运行中的机体每 tick 广播一包。资源就绪前按字段保存末值，首次呈现恢复持续状态。机体包公共段采用 MM `sync:32.0.0` 的位姿复用格式。核心或子件运动、复位、开始跟踪时发整组位姿，静止期间每 20 tick 完整校正一次。兴趣管理、创建与退场、子系统合包和播放时钟属于后续工作。
+**已落地的范围**　`network/ARMSNetwork.java#PROTOCOL_VERSION` 使用 `arms_core:15`。`network/payload/ArmsAssemblySyncPayload.java#handle` 接收独立、玩家和实体机体的核心状态、动作与子件。每个运行中的机体每 tick 广播一包，公共段采用 MM `sync:34.0.0`。核心或子件运动、复位、开始跟踪时发整组位姿，静止期间每 20 tick 完整校正一次。兴趣管理、创建与退场、子系统合包和播放时钟属于后续工作。
+
+**连接点和部件**　`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/network/payload/assembly/AssemblySync.java#collectMember` 按所属子件采集连接点。做旧随各部件自己的根子件走，制造状态只适用于普通部件。`network/payload/ArmsAssemblySyncPayload.java#Pending` 在定义就绪前按子件、连接点序号和字段 ID 合并末值，做旧和制造状态分别保留最近一次有值的更新。`common/gametest/RegularFrameGameTest.java#assemblySyncIncludesMixedPartsAndPendingChanges` 验证静止期增量、延迟应用和机体专属部件的类型边界。
 
 **合包实测**　`arms_core:12`。独立机体、玩家绑定机体和 `ArmsEntity` 在同一维度各使用一台 `regular_wheel`。以一名模拟玩家接收连续 50 tick 的实际下行包，三者各收到 50 个机体包，每包的 13 个子件均属于对应机体且无重复或遗漏。共 150 包经游戏客户端方向编解码往返一致，收到 MM 车辆包 0 个。这个用例验证发包和编码，不覆盖真实客户端的模型播放。
 
@@ -12,7 +14,7 @@
 
 `common/part/ArmsFrame.java#ArmsFrame` 定义素体的静态装配结构。`AssemblySync` 表示一次运行时同步的公共数据。
 
-**依赖方向只有 ARMS → MM。** ARMS 在 `network/ARMSNetwork.java#register` 自行注册 `ArmsAssemblySyncPayload`，拟用网络 ID 为 `arms_core:arms_assembly_sync`。MM 的车辆使用 `machine_max:vehicle_assembly_sync`。两种包按实际装配体互斥。每条连接对每具机体每个游戏 tick 最多应用一次机体同步。玩家绑定、独立机体和实体机体共用机体包。即使机体挂载 MM 的武器和子系统，全部子件与核心也只进机体包。乘车时机体和车辆各有独立身份。
+**依赖方向只有 ARMS → MM。** ARMS 在 `network/ARMSNetwork.java#register` 自行注册 `ArmsAssemblySyncPayload`，网络 ID 为 `arms_core:arms_assembly_sync`。MM 的车辆使用 `machine_max:vehicle_assembly_sync`。两种包按实际装配体互斥。每条连接对每具机体每个游戏 tick 最多应用一次机体同步。玩家绑定、独立机体和实体机体共用机体包。即使机体挂载 MM 的武器和子系统，全部子件与核心也只进机体包。乘车时机体和车辆各有独立身份。
 
 ### 1.1 复用公共段，独立注册与解码
 
