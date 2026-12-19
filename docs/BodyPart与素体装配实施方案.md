@@ -286,9 +286,11 @@ MM 的关节帧绕 Y 旋转半圈，写入 Bullet 时自动对 `yr` 平衡角取
 
 活动区间参考成人关节测量，并为模型选取独立轴限位。平衡姿态取低头 10°、肩前屈 30° / 外展 20° / 内旋 20°、屈肘 65°、屈髋 30° / 外展 10°、屈膝 40°。这些角度取自 NASA STS‑57 表 1 所展示的姿态趋势，向较舒展、手臂靠近身体的形态取值。见 [CDC 成人关节活动范围](https://archive.cdc.gov/www_cdc_gov/ncbddd/jointrom/index_1715172647.html)、[颈部活动度测量](https://pmc.ncbi.nlm.nih.gov/articles/PMC6341704/)、[肩部主动活动度测量](https://pmc.ncbi.nlm.nih.gov/articles/PMC9937824/) 和 [NASA/TM-2003-104805 表 1](https://ntrs.nasa.gov/api/citations/20040200967/downloads/20040200967.pdf)。
 
-`lower_limit`、`upper_limit` 和 `equilibrium` 用度，`stiffness` 用 N·m/度，`damping` 用 N·m·s/度。未声明的自由度锁定。直伸姿态与 `equilibrium` 的角差提供被动弹簧的初始力矩，大小约为刚度乘角差。弹簧增益按人形零件的估算惯量起步，最终姿态与回弹速度取决于零件惯量、重力和碰撞。`JointDriverSubsystem` 在动画有效时控制配置的伺服轴，释放时恢复接管时保存的马达状态。弹簧由连接点配置，驱动期间也生效。参数写入见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#adjustJoint`。
+`lower_limit`、`upper_limit` 和 `equilibrium` 用度，`stiffness` 用 N·m/度，`damping` 用 N·m·s/度。未声明的自由度锁定。直伸姿态与 `equilibrium` 的角差提供被动弹簧的初始力矩，大小约为刚度乘角差。弹簧增益按人形零件的估算惯量起步，最终姿态与回弹速度取决于零件惯量、重力和碰撞。连接点预设和动画驱动共用 Bullet Spring2 的刚度、阻尼限幅。求解器按物理步长和有效惯量限制实际输出。预设写入见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/connector/AbstractConnector.java#applySpringPreset`。
 
-`common/gametest/RegularFrameGameTest.java#regularFramesAssemble` 检查两种腿型的 `run` 首帧左膝目标 −12.5°。轮足还检查 `drive_idle` 首帧左髋的 Bullet 三轴目标 `(23.788°, −9.552°, −13.704°)`。释放受测伺服、固定腹部、关掉身体重力，在 5.5 秒物理时间后核对十个关节的弹簧、阻尼和实际角度，允许 3° 偏差。双肩另用上臂相对胸部的刚体朝向验证绑定角补偿。此项验收只覆盖被动关节，根约束释放和落地接触另行验证。
+常规型双肘使用 `subsystems/joint_driver/regular_elbow_driver.json`。`XR`、`ZR` 的弹簧平衡角与伺服目标共同跟随动画，刚度为 0.8 N·m/度，阻尼为 0.066 N·m·s/度，伺服上限为 5 N·m 和 900 度/秒。力矩上限只约束伺服，弹簧可以另外出力。`YR` 只移动弹簧平衡角，刚度、阻尼沿用连接点预设。释放时连接点重设被动平衡角和系数，驱动器恢复接管前的电机状态。
+
+`common/gametest/RegularFrameGameTest.java#regularFramesAssemble` 检查两种腿型的 `run` 首帧左膝目标 −12.5°，并核对左肘的驱动模式、目标、限幅开关和释放后的预设。轮足还检查 `drive_idle` 首帧左髋的 Bullet 三轴目标 `(23.788°, −9.552°, −13.704°)`。释放受测驱动、固定腹部、关掉身体重力，在 5.5 秒物理时间后核对十个关节的弹簧、阻尼和实际角度，允许 3° 偏差。双肩另用上臂相对胸部的刚体朝向验证绑定角补偿。根约束释放和落地接触另行验证。
 
 ## 6. 后续字段与动画接线
 
@@ -298,14 +300,14 @@ MM 的关节帧绕 Y 旋转半圈，写入 Bullet 时自动对 `yr` 平衡角取
 |---|---|---|
 | 控制器尺寸、体型锚点、基础移动／跳跃能力 | 素体的整机配置 | 明确控制器如何承载身体、质量如何分摊，避免把同一份质量算两次。 |
 | 默认动画集与整身状态映射 | 素体或其引用的共享动画配置 | 明确动画名、回退资源和表现层选择规则。单个关节用自己的 Locator 取动画目标，见 §6.2。 |
-| 马达限速、力矩、刚度与阻尼 | `joint_driver` 定义伺服限速和力矩，连接点定义被动弹簧和阻尼，见 §5.1 | 先测固定角度和往复目标；驱动上限与视觉混合权重各自独立。 |
+| 马达限速、力矩、刚度与阻尼 | `joint_driver` 定义伺服限速、力矩和动画期间的弹簧参数，连接点定义被动弹簧和阻尼，见 §5.1 | 先测固定角度和往复目标；驱动上限与视觉混合权重各自独立。 |
 | 基础能量上限、宿主基础血量 | 可选整机基础属性 | 明确部件能力如何增量合成，以及宿主生命值和部件耐久的权威边界。 |
 
 控制器尺寸、质量、步高与根偏移由 `common/control/attr/MechaControlAttr.java#MechaControlAttr` 描述，总体分工见 `docs/总体设计文档.md` §3.5。表中内容不进入首版 Codec。
 
 ### 6.2 关节动画驱动：复用 Machine-Max 子系统
 
-关节目标由关节所在 Part 的本地动画姿态提供，驱动生命周期交给 Machine-Max `JointDriverSubsystem`。每个关节驱动定义通过 Part 连接点中的 Locator 读取本地混合姿态，并按子系统定义的轴、力矩和速度限制驱动对应 Connector；没有对应驱动定义的连接点保持被动。骨骼采样和关节换基见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointTargetSampler.java#animatedLocator` 与同文件的 `sample`，伺服写入见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointDriverSubsystem.java#onPostAnimationPhysicsTick`。
+关节目标由关节所在 Part 的本地动画姿态提供，驱动生命周期交给 Machine-Max `JointDriverSubsystem`。每个关节驱动通过 Part 连接点中的 Locator 读取本地混合姿态。每根轴可使用伺服、弹簧或两者共同驱动。没有驱动定义的连接点保持被动。`common/control/JointTargetPose.java#target` 优先读取高级连接点记录的动画目标，避免将被动弹簧的自然角误算成支撑姿态。骨骼采样和关节换基见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointTargetSampler.java#animatedLocator` 与同文件的 `sample`，驱动写入见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointDriverSubsystem.java#onPostAnimationPhysicsTick`。
 
 AllBody 的髋、膝驱动定义位于 `src/main/resources/spark_modules/arms_core.builtin/arms_core/subsystems/joint_driver/`。驱动器与高级连接器都由关节父侧 SubPart 持有：躯干驱动髋关节，大腿驱动膝关节；对应子件提供简单连接器。关节 Locator 绑定到有共享动画轨道的骨骼，子件用独立的实体骨骼承载网格、碰撞与被动插头，具体连接见 §6.3。`ArmsCore` 先推进中央状态机，再推进每个 Part 的动画控制器，最后调用 `SubsystemController#postAnimationPhysicsTick`，使驱动在本物理子步读取已混合的父侧 Part 姿态。关闭、拆卸或切换子系统时由 Machine-Max 管理驱动马达状态恢复。
 

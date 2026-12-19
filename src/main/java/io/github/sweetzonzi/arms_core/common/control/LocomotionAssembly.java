@@ -17,6 +17,7 @@ import io.github.sweetzonzi.arms_core.common.part.BodyPart;
 import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.vehicle.connector.AdvancedConnector;
 import jme3utilities.math.MyQuaternion;
 import org.joml.Matrix4f;
 
@@ -38,6 +39,7 @@ public final class LocomotionAssembly {
         final Matrix4f pose = new Matrix4f();
         Node parent;
         New6Dof joint;
+        AdvancedConnector drive;
         boolean connected;
         boolean powered;
         boolean sampled;
@@ -234,6 +236,7 @@ public final class LocomotionAssembly {
             node.connected = node.powered = false;
             node.parent = null;
             node.joint = null;
+            node.drive = null;
         }
         if (root == null) return 0;
         root.connected = true;
@@ -304,6 +307,9 @@ public final class LocomotionAssembly {
                 next.connected = true;
                 next.parent = node;
                 next.joint = connector.joint;
+                // 从任意一端遍历关节时，动画目标都归高级连接点持有。
+                if (connector instanceof AdvancedConnector drive) next.drive = drive;
+                else if (peer instanceof AdvancedConnector drive) next.drive = drive;
             }
             pending.addLast(next);
         }
@@ -369,7 +375,7 @@ public final class LocomotionAssembly {
     private Matrix4f sample(Node node) {
         if (!node.sampled) {
             var parent = node.parent;
-            solver.compose(sample(parent), node.joint, node.joint.getBodyA() == parent.subPart.body, node.pose);
+            solver.compose(sample(parent), node.joint, node.drive, node.joint.getBodyA() == parent.subPart.body, node.pose);
             node.sampled = true;
         }
         return node.pose;

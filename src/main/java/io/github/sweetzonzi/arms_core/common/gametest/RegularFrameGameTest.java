@@ -372,14 +372,16 @@ public final class RegularFrameGameTest {
         }
     }
 
-    /** run 首帧左髋与左膝反向旋转，仅屈膝曲线应进入大腿所持有的关节。 */
+    /** 采样左膝和左肘的 run 首帧，检查轮足髋部目标，释放驱动后核对自然姿态。 */
     private static CompletableFuture<Double> sampleKneeAndRelease(GameTestHelper helper, ArmsCore core, boolean wheeled) {
         var knee = driverAt(core, wheeled ? "left_wheel_knee_socket" : "left_knee_socket");
         var hip = driverAt(core, "left_hip_socket");
+        var elbow = driverAt(core, "left_elbow_socket");
+        enterFirstFrame(elbow, "run");
         enterFirstFrame(knee, "run");
         if (wheeled) enterFirstFrame(hip, "drive_idle");
         var result = new CompletableFuture<Double>();
-        // 与 enter 同一队列，确保先处理启动事件，再采样首帧和马达目标。
+        // 与 enter 同一队列，确保先处理启动事件，再采样首帧和关节目标。
         var physics = SparkLevel.getPhysicsLevel(helper.getLevel());
         physics.submitImmediateTask(PPhase.ALL, () -> {
             try {
@@ -393,6 +395,7 @@ public final class RegularFrameGameTest {
                 if (Math.abs(footGap) > 0.05f) {
                     throw new AssertionError((wheeled ? "轮足" : "普通腿") + " 初次布放足底/轮底高度偏差 " + footGap + " m");
                 }
+                checkElbowDrive(elbow);
                 double angle = driveAndRelease(knee, 1)[0];
                 if (wheeled) {
                     // drive_idle 的左髋三轴同时有角度，按 BB 局部 ZYX 驱动，Bullet 读数的 Y 反号。
@@ -436,6 +439,61 @@ public final class RegularFrameGameTest {
         clip.setOutTransitionTime(0f);
         clip.setSpeed(0f);
         clip.enter();
+    }
+
+    /** 物理线程检查动画弹簧与伺服共用目标，松手后各轴回到安装预设。 */
+    private static void checkElbowDrive(JointDriverSubsystem driver) {
+        var mount = driver.connector;
+        var joint = mount.joint;
+        var params = List.of(MotorParam.Equilibrium, MotorParam.Stiffness, MotorParam.Damping,
+                MotorParam.LowerLimit, MotorParam.UpperLimit);
+        float[][] preset = new float[3][params.size()];
+        for (int i = 0; i < 3; i++) {
+            var motor = joint.getRotationMotor(i);
+            if (!motor.isStiffnessLimited() || !motor.isDampingLimited()) {
+                throw new AssertionError("肘部预设未启用 Bullet 弹簧限幅");
+            }
+            for (int p = 0; p < params.size(); p++) preset[i][p] = joint.get(params.get(p), 3 + i);
+        }
+        mount.subPart.part.onPrePhysicsTick();
+        driver.onPostAnimationPhysicsTick();
+        for (var entry : driver.attr.staticAttribute.axes.entrySet()) {
+            int axis = entry.getKey().getValue();
+            var config = entry.getValue();
+            var motor = joint.getRotationMotor(axis - 3);
+            float target = mount.animationTarget(axis);
+            boolean servo = config.maxForce() > 0f;
+            if (!Float.isFinite(target) || !joint.isSpringEnabled(axis)
+                    || !motor.isStiffnessLimited() || !motor.isDampingLimited()
+                    || joint.isMotorEnabled(axis) != servo || joint.isServoEnabled(axis) != servo
+                    || joint.get(MotorParam.Equilibrium, axis) != target) {
+                throw new AssertionError("肘部跟随目标或驱动模式异常 " + entry.getKey());
+            }
+            if (servo && (joint.get(MotorParam.ServoTarget, axis) != target
+                    || joint.get(MotorParam.MaxMotorForce, axis) != config.maxForce()
+                    || joint.get(MotorParam.TargetVelocity, axis) != (float) Math.toRadians(config.maxSpeed()))) {
+                throw new AssertionError("肘部伺服目标或上限异常 " + entry.getKey());
+            }
+            float k = config.stiffness().map(v -> (float) Math.toDegrees(v)).orElse(preset[axis - 3][1]);
+            float d = config.damping().map(v -> (float) Math.toDegrees(v)).orElse(preset[axis - 3][2]);
+            if (joint.get(MotorParam.Stiffness, axis) != k || joint.get(MotorParam.Damping, axis) != d) {
+                throw new AssertionError("肘部弹簧系数异常 " + entry.getKey());
+            }
+        }
+        driver.setActive(false);
+        driver.onPostAnimationPhysicsTick();
+        for (int i = 0; i < 3; i++) {
+            int axis = 3 + i;
+            if (!Float.isNaN(mount.animationTarget(axis)) || !joint.isSpringEnabled(axis)
+                    || joint.isMotorEnabled(axis) || joint.isServoEnabled(axis)) {
+                throw new AssertionError("肘部释放异常 " + axis);
+            }
+            for (int p = 0; p < params.size(); p++) {
+                if (joint.get(params.get(p), axis) != preset[i][p]) {
+                    throw new AssertionError("肘部未恢复 " + axis + " " + params.get(p));
+                }
+            }
+        }
     }
 
     private static double[] driveAndRelease(JointDriverSubsystem driver, int axes) {

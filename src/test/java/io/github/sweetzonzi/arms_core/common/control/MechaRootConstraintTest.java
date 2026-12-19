@@ -45,8 +45,8 @@ class MechaRootConstraintTest {
         var start = new org.joml.Matrix4f().translation(2f, 3f, 4f).rotateZ(0.42f);
         var other = new org.joml.Matrix4f();
         var restored = new org.joml.Matrix4f();
-        solver.compose(start, joint, true, other);
-        solver.compose(other, joint, false, restored);
+        solver.compose(start, joint, null, true, other);
+        solver.compose(other, joint, null, false, restored);
         assertFalse(start.equals(other, 1e-5f));
         assertTrue(start.equals(restored, 1e-5f));
     }
