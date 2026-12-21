@@ -62,7 +62,7 @@ class MechaMolangContextTest {
             "q.ground_speed", "q.vertical_speed", "q.body_y_rotation", "q.yaw_speed",
             "q.local_speed_x", "q.local_speed_y", "q.local_speed_z", "q.local_move_yaw",
             "q.head_x_rotation", "q.head_y_rotation",
-            "arms.look_yaw", "arms.look_pitch", "ysm.head_yaw", "ysm.head_pitch",
+            "arms.look_yaw", "arms.look_pitch", "arms.drive_lean", "ysm.head_yaw", "ysm.head_pitch",
             "q.life_time", "q.is_in_water", "q.is_sneaking");
 
     private static double eval(MechaMolangContext context, String expression) {
@@ -72,6 +72,83 @@ class MechaMolangContextTest {
     // ==========================================
     // 第一组：速率与局部移动方向
     // ==========================================
+
+    @Test
+    void motionQueriesAreSmoothedOncePerSampleBeforeEvaluatingAnimations() {
+        var context = new MechaMolangContext();
+        var inputs = new MechaMotionInputs(context);
+        var rightTurn = new MechaMotionInputs.Sample(0, 0, 10, 0, -0.5f);
+        inputs.updateClientInputs(rightTurn);
+        double firstYaw = eval(context, "q.yaw_speed");
+        double firstSpeed = eval(context, "q.ground_speed");
+        assertTrue(firstYaw > 0 && firstYaw < Math.toDegrees(0.5));
+        assertTrue(firstSpeed > 0 && firstSpeed < 10);
+        assertEquals(firstYaw, eval(context, "query.yaw_speed"));
+        assertEquals(firstSpeed, eval(context, "query.ground_speed"));
+
+        for (int tick = 1; tick < 6; tick++) inputs.updateClientInputs(rightTurn);
+        var part = new MechaMolangContext();
+        part.copyCoreValuesFrom(context);
+        double yaw = eval(part, "q.yaw_speed");
+        double speed = eval(part, "q.ground_speed");
+        assertEquals(Math.toDegrees(0.5) * (1 - 5 * Math.exp(-4)), yaw, 1e-5);
+        assertEquals(10 * (1 - Math.exp(-6)), speed, 1e-5);
+        // 缓弯未触及角速度上限，压弯量跟随平滑后的速率与转速。
+        assertEquals(eval(part, "math.clamp(math.atan(q.ground_speed * q.yaw_speed * math.pi / 180 / (2 * 9.80665)), -45, 45)"),
+                eval(part, "arms.drive_lean"), 1e-5);
+
+        var stopped = new MechaMotionInputs.Sample(0, 0, 0, 0, 0);
+        inputs.updateClientInputs(stopped);
+        assertTrue(context.queryYawSpeed() > 0 && context.queryYawSpeed() < yaw);
+        assertTrue(context.queryGroundSpeed() > 0 && context.queryGroundSpeed() < speed);
+        for (int tick = 0; tick < 24; tick++) inputs.updateClientInputs(stopped);
+        assertEquals(0, eval(context, "q.yaw_speed"));
+        assertEquals(0, eval(context, "q.ground_speed"));
+    }
+
+    @Test
+    void driveLeanTakesAtLeastTwelveTicksToReverseAtSprintSpeed() {
+        var context = new MechaMolangContext();
+        var part = new MechaMolangContext();
+        var inputs = new MechaMotionInputs(context);
+        float rate = 2 * 9.80665f / 20;
+        var right = new MechaMotionInputs.Sample(0, 0, 20, 0, -rate);
+        var left = new MechaMotionInputs.Sample(0, 0, 20, 0, rate);
+        for (int tick = 0; tick < 24; tick++) inputs.updateClientInputs(right);
+        double previous = eval(context, "arms.drive_lean");
+        assertEquals(45, previous, 0.001);
+        for (int tick = 1; tick <= 12; tick++) {
+            inputs.updateClientInputs(left);
+            double lean = eval(context, "arms.drive_lean");
+            assertTrue(lean < previous && previous - lean <= 7.50001);
+            part.copyCoreValuesFrom(context);
+            assertEquals(lean, eval(part, "arms.drive_lean"));
+            assertEquals(lean, eval(context, "arms.drive_lean"));
+            if (tick == 4) {
+                assertTrue(context.queryYawSpeed() < 0 && lean > 0, "转速已反向，压弯动作仍在回正");
+            }
+            if (tick == 6) assertEquals(0, lean, 0.001);
+            previous = lean;
+        }
+        // 0.6 秒时转速滤波经过 8 个时间常数，反向 2g 的目标角还在收敛。
+        assertEquals(Math.toDegrees(Math.atan(-1 + 2 * (1 + 8) * Math.exp(-8))), previous, 0.001);
+        for (int tick = 0; tick < 12; tick++) inputs.updateClientInputs(left);
+        assertEquals(-45, eval(context, "arms.drive_lean"), 0.001);
+    }
+
+    @Test
+    void resetDiscardsBothMotionFiltersBeforeTheNextSample() {
+        var context = new MechaMolangContext();
+        var inputs = new MechaMotionInputs(context);
+        var turn = new MechaMotionInputs.Sample(0, 0, 10, 0, -2);
+        for (int tick = 0; tick < 10; tick++) inputs.updateClientInputs(turn);
+        assertTrue(context.queryDriveLean() > 40);
+        inputs.resetMotionFilters();
+        inputs.updateClientInputs(new MechaMotionInputs.Sample(0, 0, 0, 90, 0));
+        assertEquals(0, eval(context, "q.yaw_speed"));
+        assertEquals(0, eval(context, "q.ground_speed"));
+        assertEquals(0, eval(context, "arms.drive_lean"));
+    }
 
     @Test
     void motionQueriesReadBackPublishedValues() {

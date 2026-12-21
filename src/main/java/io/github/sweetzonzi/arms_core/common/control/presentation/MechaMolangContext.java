@@ -26,10 +26,10 @@ import org.jetbrains.annotations.Nullable;
  * <h3>值的来源与线程约定</h3>
  * 每个量都是「一个 volatile 字段 + 一个发布方法 + 一个只读 {@link QueryBinding}」：
  * <ul>
- *   <li><b>客户端主线程写、物理线程读</b>：{@link MechaBodyAnimation#updateClientInputs}
+ *   <li><b>客户端主线程写、物理线程读</b>：{@link MechaMotionInputs#updateClientInputs}
  *       每 tick 发布运动、朝向、寿命和每 tick 位移。头部两项从宿主渲染路径发布
  *       （{@code client/MechaPlayerRenderer.java#onRenderPlayerPre}）。</li>
- *   <li><b>服务端物理线程写和读</b>：{@link MechaBodyAnimation#updateServerInputs} 从控制器及其输入取值。</li>
+ *   <li><b>服务端物理线程写和读</b>：{@link MechaMotionInputs#updateServerInputs} 从控制器及其输入取值。</li>
  *   <li><b>物理线程独占</b>：{@link #attachVariables(StateVariableContainer)} 注入的逻辑层变量容器，
  *       读写都在物理线程，因此不加同步。</li>
  * </ul>
@@ -51,14 +51,16 @@ public class MechaMolangContext extends MechMolangContext {
     private volatile float verticalSpeed;
 
     /** 同一速度样本的三个分量一起发布，供物理线程求方向及复制到各部件。 */
-    private record LocalVelocity(float x, float y, float z) {}
+    record LocalVelocity(float x, float y, float z) {}
     private volatile LocalVelocity localVelocity = new LocalVelocity(0, 0, 0);
+    LocalVelocity localVelocity() { return localVelocity; }
 
     /** 身体偏航角（度，KCC 绝对朝向） */
     private volatile float bodyYRotation;
 
-    /** 偏航角速度（度/秒，已做一阶滤波） */
+    /** 运动参考根的平滑偏航角速度（度/秒，右转为正） */
     private volatile float yawSpeed;
+    private volatile float driveLean;
 
     /** 头部俯仰（度） */
     private volatile float headXRotation;
@@ -109,6 +111,7 @@ public class MechaMolangContext extends MechMolangContext {
         localVelocity = source.localVelocity;
         bodyYRotation = source.bodyYRotation;
         yawSpeed = source.yawSpeed;
+        driveLean = source.driveLean;
         headXRotation = source.headXRotation;
         headYRotation = source.headYRotation;
         lookYaw = source.lookYaw;
@@ -127,7 +130,7 @@ public class MechaMolangContext extends MechMolangContext {
     /**
      * 发布速度。客户端主线程每 tick 从同步的 {@code DATA_VEL} 采样一次。
      *
-     * @param groundSpeed   水平速度模长 (m/s)
+     * @param groundSpeed   平滑后的水平速度模长 (m/s)
      * @param verticalSpeed 垂直速度 (m/s，正为上升)
      */
     public void setMotion(float groundSpeed, float verticalSpeed) {
@@ -147,14 +150,18 @@ public class MechaMolangContext extends MechMolangContext {
     }
 
     /**
-     * 发布朝向。客户端主线程每 tick 从同步的 {@code DATA_YAW} 采样一次。
+     * 控制器提供目标朝向，运动参考根提供实际转速。转向伺服追赶固定目标时仍有角速度。
      *
      * @param bodyYRotation KCC 绝对偏航（度）
-     * @param yawSpeed      偏航角速度（度/秒，调用方已完成一阶滤波）
+     * @param yawSpeed      根刚体绕世界 Y 的平滑角速度，已换算为 Minecraft 右转为正的度/秒
      */
     public void setFacing(float bodyYRotation, float yawSpeed) {
         this.bodyYRotation = bodyYRotation;
         this.yawSpeed = yawSpeed;
+    }
+
+    void setDriveLean(float degrees) {
+        driveLean = degrees;
     }
 
     /**
@@ -217,7 +224,7 @@ public class MechaMolangContext extends MechMolangContext {
     // 运动与朝向
     // ==========================================
 
-    /** 水平速度 (m/s)。内容包用它当转身/摆臂强度。 */
+    /** 平滑水平速率（m/s），可直接控制转身和摆臂强度。 */
     @QueryBinding("ground_speed")
     public double queryGroundSpeed() {
         return groundSpeed;
@@ -263,10 +270,16 @@ public class MechaMolangContext extends MechMolangContext {
         return bodyYRotation;
     }
 
-    /** 偏航角速度（度/秒）。 */
+    /** YSM 偏航角速度（度/秒），右转为正，左转为负。根刚体转速已平滑，可直接用于动画。 */
     @QueryBinding("yaw_speed")
     public double queryYawSpeed() {
         return yawSpeed;
+    }
+
+    /** 轮足压弯量（度），右倾为正，2g 对应 45°，变化速率上限 150°/s。 */
+    @QueryBinding(value = "drive_lean", namespace = "arms")
+    public double queryDriveLean() {
+        return driveLean;
     }
 
     // ==========================================

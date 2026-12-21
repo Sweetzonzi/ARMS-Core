@@ -25,6 +25,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaBodyAnimation;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMotionInputs;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
@@ -331,6 +332,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     private final ArmsFrame.Camera cameraSettings;
     @Getter
     private final @Nullable MechaBodyAnimation bodyAnimation;
+    private final MechaMotionInputs animationMotion;
     private final @Nullable ArmAim armAim;
     @Getter
     private final MechaControlAttr controlAttr;
@@ -455,6 +457,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         }
         mechaControl.getPresentation().setAutoHeadRotation(definition == null || definition.autoHeadRotation());
         this.bodyAnimation = DEFAULT_FRAME_ID.equals(frameId.orElse(null)) ? new MechaBodyAnimation(this) : null;
+        this.animationMotion = new MechaMotionInputs(bodyAnimation != null
+                ? bodyAnimation.getMolangContext() : corePart.getMechaMolangContext());
         this.armAim = authoritative && definition != null ? definition.aimArm().map(ArmAim::new).orElse(null) : null;
         this.syncedData = buildSyncedData(this);
         // 呈现缓冲只在客户端分配：服务端没有呈现路径，{@code DATA_POS} 在那边就是权威值本身
@@ -662,9 +666,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     /** 在整批增量（含位姿）写入后关联事件。首次跟踪仅恢复当前状态。 */
     public void receiveMotion(List<MotionEvent> events, boolean reset) {
         if (presentationMotion == null) return;
+        if (reset) animationMotion.resetMotionFilters();
         var state = ArmsCoreServerEvents.readLogicState(syncedData);
         if (state != null) presentationMotion.push(presentationPose,
-                new MotionChannel.Frame(state, events, reset), mechaControl);
+                new MotionChannel.Frame(state, events, reset), mechaControl, MechaMotionInputs.Sample.read(this));
     }
 
     /**
@@ -839,9 +844,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
                     ? ControllerState.ACTIVE : ControllerState.DISABLED;
             boolean warped = authoritative && positionIntake.applyPendingWarp();
             control.beginPhysicsStep(dt, warped, controllerState);
+            if (authoritative) animationMotion.updateServerInputs(control.getBody(), getRootSubPart().body, dt, warped);
             if (bodyAnimation != null) {
                 bodyAnimation.ensureModel();
-                if (authoritative) bodyAnimation.updateServerInputs(control, dt);
+                if (authoritative) bodyAnimation.updateServerPosition(control);
             }
             subsystemController.prePhysicsTick();
             control.finishPhysicsStep(dt, controllerState);
@@ -1513,9 +1519,13 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public void tickBody() {
         if (isRemoved) return;
         if (armAim != null) armAim.tick(this);
-        if (!authoritative) mechaControl.setSyncedHeadRotation(syncedData.get(DATA_HEAD));
+        if (!authoritative) {
+            mechaControl.setSyncedHeadRotation(syncedData.get(DATA_HEAD));
+            var sample = presentationMotion == null ? null : presentationMotion.presentedMotion();
+            animationMotion.updateClientInputs(sample != null ? sample : MechaMotionInputs.Sample.read(this));
+        }
         if (bodyAnimation != null) {
-            if (!authoritative) bodyAnimation.updateClientInputs();
+            if (!authoritative) bodyAnimation.updateClientPosition();
             bodyAnimation.getAnimController().tick();
         }
         partMap.values().forEach(AbstractPart::onTick);

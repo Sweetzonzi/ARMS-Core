@@ -28,7 +28,7 @@
 |------|------|------|
 | 动画体缓存求值上下文 | AllBody 的每个动画体构造时创建一个 `MechaMolangContext` | `common/control/presentation/MechaBodyAnimation.java#molangContext` |
 | presenter 用的就是这个上下文 | `MechaAnimPresenter` 在建立四台姿态机时取 `readyTargets.get(0).getMolangContext()` 作为 `contextProvider`，所以换掉它的实现类即可同时作用于**图条件**与**骨骼 molang** | `common/control/presentation/MechaAnimPresenter.java#molangContext`、`common/control/presentation/MechaAnimPresenter.java#startPostureMachines` |
-| 客户端运动数据 | 每 tick 采样呈现位姿，无样本时取 `DATA_POS`，运动查询读 `DATA_VEL` 与 `DATA_YAW` | `common/control/presentation/MechaBodyAnimation.java#updateClientInputs`、`common/ArmsCore.java#lerpPresentationPosition` |
+| 客户端运动数据 | 速度、身体朝向和根刚体转速随呈现位姿取样 | `common/control/presentation/MechaMotionInputs.java#updateClientInputs`、`common/control/presentation/PoseMotionBuffer.java#presentedMotion` |
 | 速度已经同步好了 | `DATA_VEL` 是 `Vector3f`，服务端每 tick 由刚体的线速度写入，单位 m/s（`DATA_POS` / `DATA_YAW` 同批） | `common/ArmsCoreServerEvents.java#syncToClients`、`common/ArmsCore.java#DATA_VEL` |
 | 客户端没有宿主实体 | `ArmsCore.host` 在客户端恒为 `null`（绑定关系只在服务端），因此 `head_*_rotation` / `is_in_water` 一类查询在客户端没有现成的源头，见 §6 | `common/ArmsCore.java#host` |
 | 四项逻辑状态已有下行 | 客户端主线程接收快照，物理线程把 `DATA_POSTURE` / `DATA_GAIT` / `DATA_VERTICAL` / `DATA_ENERGY` 投影进 `MechaControl.variables` 的枚举与 one-hot（`IS_CROUCHING` / `IN_WATER_POSTURE` / `IS_FALLING` 等） | `common/ArmsCoreServerEvents.java#readLogicState`、`common/control/state/MechaStateVariableKeys.java#IS_CROUCHING` |
@@ -84,9 +84,9 @@
 
 ### D2 运动量取自同步的 `DATA_VEL`，在客户端主线程发布
 
-`ground_speed` = 水平模长 `sqrt(vx² + vz²)`，`vertical_speed` = `v.y`（正向上，与内容包 `vertical_speed>0` 的用法一致），单位 m/s。取 m/s 而不是格/tick 的理由：内容包的用法是 `math.clamp(ground_speed*3, 0, 30)` 一类**转角**（度），格/tick 下冲刺 0.216 会让转角永远小于 1°，只有 m/s 量级才落在作者想要的 0~30° 区间。
+`ground_speed` 取平滑后的水平模长 `sqrt(vx² + vz²)`，`vertical_speed` 取当前竖直速度 `v.y`，单位均为 m/s。`math.clamp(q.ground_speed * 3, 0, 30)` 可直接控制摆臂幅度。`q.vertical_speed > 0` 用于判断上升。
 
-客户端发布点为 `common/control/presentation/MechaBodyAnimation.java#updateClientInputs`，在主线程读同步速度并写入求值上下文。服务端的 `common/control/presentation/MechaBodyAnimation.java#updateServerInputs` 在物理步直接采样控制器。
+客户端在主线程按呈现位姿读取配对的运动样本，发布点为 `common/control/presentation/MechaMotionInputs.java#updateClientInputs`。服务端在 `common/control/presentation/MechaMotionInputs.java#updateServerInputs` 的物理步中采样控制器和根刚体。
 
 **不**在 `@QueryBinding` 方法里读 `SynchedEntityData`：同步数据容器只在主线程读，物理线程求值直接读它是跨线程读一个非线程安全结构。
 
@@ -173,7 +173,9 @@ molangContext.setMotion(ground, velocity.y);
 
 | 量 | 定义 | 依据 |
 |----|------|------|
-| `ground_speed` | `sqrt(vx² + vz²)`，m/s，恒非负 | 内容包把它当「转身/摆臂的强度」用（`math.clamp(ground_speed*3, 0, 30)`），不需要方向 |
+| `ground_speed` | 平滑水平速率，m/s，恒非负 | `q.ground_speed` 可直接驱动摆臂和侧倾 |
+| `yaw_speed` | 平滑根刚体偏航角速度，度/秒，右正左负 | `q.yaw_speed` 可直接用于转身阈值和转弯补偿 |
+| `arms.drive_lean` | 轮足压弯量（度），右正左负，2g 达到 ±45° | 每秒最多变化 150°。内容包可按比例分配给髋、膝和躯干 |
 | `vertical_speed` | `v.y`，m/s，正=上升 | 内容包写 `vertical_speed>0 ? … : …`（`wb`）与 `q.vertical_speed/math.abs(q.vertical_speed)`（符号函数），方向必须保留 |
 
 ## 4. 实施阶段
@@ -190,9 +192,9 @@ molangContext.setMotion(ground, velocity.y);
 
 | 项 | 内容 |
 |----|------|
-| 改动 | 新增 `common/control/presentation/MechaMolangContext.java`；`common/control/presentation/MechaBodyAnimation.java#updateClientInputs` 在主线程发布速度 |
+| 改动 | `common/control/presentation/MechaMolangContext.java#queryGroundSpeed` 和 `common/control/presentation/MechaMolangContext.java#queryVerticalSpeed` 读取运动速率。客户端在主线程发布速度。 |
 | 验收 | 单元：`q.ground_speed` / `q.vertical_speed` 在给定上下文后读回设定值；未设定时读 0；`jump` / `fly` 的原式在 `v = 0` 与 `v = 3` 下均有限（依赖上游 A1）。实机：进入空中姿态四肢正常显示，且摆臂幅度随上升/下落速度变化 |
-| 落地位置 | `common/control/presentation/MechaMolangContext.java`（新增）、`common/control/presentation/MechaBodyAnimation.java#molangContext`、`common/control/presentation/MechaBodyAnimation.java#updateClientInputs` |
+| 落地位置 | `common/control/presentation/MechaBodyAnimation.java#molangContext`、`common/control/presentation/MechaMotionInputs.java#updateClientInputs`、`common/control/presentation/MechaMotionInputs.java#updateServerInputs` |
 
 ### 阶段 2：其余八个 `q.*`（已落地）
 
@@ -203,11 +205,11 @@ molangContext.setMotion(ground, velocity.y);
 | `is_in_water` | 133 | `common/control/state/MechaStateVariableKeys.java#IN_WATER_POSTURE`（下行 one-hot） | 需要 presenter 把 `MechaControl.variables` 交给上下文（新增 `common/control/presentation/MechaMolangContext.java` 的 `attachVariables(StateVariableContainer)`，由 `MechaAnimPresenter` 在建立机器前调一次） |
 | `is_sneaking` | 4 | `common/control/state/MechaStateVariableKeys.java#IS_CROUCHING` | 同 `is_in_water`（presenter 注入变量容器） |
 | `body_y_rotation` | 10 | 同步 `DATA_YAW` 的 y（度） | 与 `setMotion` 同批在 `updateClientInputs` 发布 |
-| `yaw_speed` | 6 | `DATA_YAW` 的 y 对时间的差分（度/秒），一阶滤波 | 同 `body_y_rotation`（并保存上一次的 yaw 与 tick） |
+| `yaw_speed` | 6 | 根刚体绕世界 Y 轴的角速度，取负并换算为度/秒 | `common/control/presentation/MechaMotionInputs.java#smoothMotion` 按采样间隔平滑 |
 | `head_x_rotation` | 5 | 宿主实体的头部俯仰（度） | 只在渲染期拿得到宿主实体（`client/MechaPlayerRenderer.java#onRenderPlayerPre`）；由渲染路径发布 |
 | `head_y_rotation` | 1 | 宿主实体的头部偏航（度） | 同 `head_x_rotation`（渲染路径发布） |
 | `position_delta` | 4 | 世界系每 tick 位移：`DATA_VEL` 三分量各除以 20（tick/s） | 与 `setMotion` 同批在 `updateClientInputs` 发布；单位依据见 §4 落地差异第 1 条 |
-| `life_time` | 2 | 动画体创建以来的秒数 | `MechaBodyAnimation` 在发布运动数据时按秒累加。 |
+| `life_time` | 2 | 动画体创建以来的秒数 | `common/control/presentation/MechaMotionInputs.java#publishMotion` 按秒累加 |
 
 验收：同一批表达式在绑定上下文上全部求值成功（不抛异常）；`is_in_water` / `is_sneaking` 在对应状态下取 1、其余取 0（用调试打印比对 `variables` 的 one-hot）。
 
@@ -234,10 +236,12 @@ molangContext.setMotion(ground, velocity.y);
 
 以下是落地形态与本文方案不同的地方。每条都给出代码坐标；读方案时以这里为准。
 
-1. **`position_delta` 的单位取 m/tick，不是 m/s。** 阶段 2 表把它写成「`DATA_POS` 的每 tick 位移（m/s 矢量）」，两种说法互相矛盾；落地取「每 tick 位移」，因为用法的量纲站在这一边：内容包把它与 `ysm.bone_pivot_abs('Root')/16` 这类「格」量相加减（`bmpt_main.animation.json:8913` 的 `head_forward_delta` 一行），乘上内容侧系数 2.2 之后必须仍落在格的量级上——冲刺 5.6 m/s 若按 m/s 传入，`2.2*5.6` 会比同式的枢轴项大一个数量级，按 m/tick 传入则是 0.62 格。三个轴都由 `DATA_VEL` 的各分量除以 20（tick/s）发布，越界轴返回 0。语义（世界系还是局部系）仍待实机确认，仍未闭合的部分记在 §6。坐标 `common/control/presentation/MechaMolangContext.java#queryPositionDelta`、`common/control/presentation/MechaBodyAnimation.java#publishMotion`。
+1. **`position_delta` 的单位为 m/tick。** `common/control/presentation/MechaMotionInputs.java#publishMotion` 将三个速度分量分别除以 20。`common/control/presentation/MechaMolangContext.java#queryPositionDelta` 依次返回 X、Y、Z 的每 tick 位移，越界轴返回 0。平滑只作用于水平速率与偏航角速度，位移仍取当前样本。
 2. **`head_y_rotation` 取「头 − 身体」的相对角。** 阶段 2 表写的是「宿主实体的头部偏航（度）」。落地取相对角：机体本身已经按头朝向摆放（`client/MechaPlayerRenderer.java#onRenderPlayerPre` 的 `facingYaw`），绝对偏航会随朝向整体翻转，而内容包要的是「头相对身体的转角」这件事本身。两个角都在渲染路径按部分 tick 插值，与画模型用的是同一个部分 tick。
-3. **`life_time` 取秒。** 阶段 2 表写的是「动画体创建以来的秒数」，落地就是按客户端 tick 累加 `1/20`（`common/control/presentation/MechaBodyAnimation.java#lifeTime`）。`../Spark-Core/src/main/java/cn/solarmoon/spark_core/molang/SparkEntityContext.java#lifeTime` 提供的同名查询是 tick 数，与本类量级不同，取秒是为内容包的用法：`math.sin(100*query.life_time)`（`bmpt_main.animation.json:2961`、`:2975`）按秒约 16 Hz，按 tick 则是每 tick 100 rad。
-4. **`yaw_speed` 是一阶滤波后的度/秒。** 差分走最短角路径（`Mth.wrapDegrees`），首次采样时不差分（还没有前值）；滤波时间常数 0.1 s、每 tick 一次采样下系数 0.4（`common/control/presentation/MechaBodyAnimation.java#YAW_SPEED_SMOOTHING`）。滤波的理由是同步偏航按 1/256 度量化，未滤波的 20 Hz 差分噪声会让 `math.abs(q.yaw_speed)>120`（`bmpt_main.animation.json:9202`）一类判据误触发。
+3. **`life_time` 的单位为秒。** `common/control/presentation/MechaMotionInputs.java#publishMotion` 在客户端每 tick 累加 1/20 秒，在服务端按物理步时长累加。
+4. **内容包可直接用 `q.yaw_speed` 和 `q.ground_speed` 做动画。** `common/control/presentation/MechaMotionInputs.java#smoothMotion` 每份运动样本只推进一次。根刚体偏航角速度经过两级低通，单级时间常数 75 ms。水平速率经过一级低通，时间常数 50 ms。所有部件共用结果，重复求值不会推进滤波。传送或重新跟踪时清空滤波历史。
+
+   轮足动画可直接读取 `arms.drive_lean`（`common/control/presentation/MechaMolangContext.java#queryDriveLean`）。`common/control/presentation/MechaMotionInputs.java#smoothMotion` 把平滑后的水平速率和偏航角速度折算为目标压弯量，等价的 Blockbench 预览表达式为 `math.clamp(math.atan(q.ground_speed * q.yaw_speed * math.pi / 180 / (2 * 9.80665)), -45, 45)`。其中 `math.pi / 180` 把度/秒换为弧度/秒，`2 * 9.80665` 对应 2g。游戏每步向目标最多移动 `150 × dt` 度，`dt` 以秒计。从 +45° 变为 −45° 至少需要 0.6 秒。该限速只作用于压弯动画。
 5. **阶段 2 的两项非运动量查询取自逻辑层的姿态 one-hot。** `is_sneaking` → `IS_CROUCHING`、`is_in_water` → `IN_WATER_POSTURE`（`common/control/state/MechaStateVariableKeys.java`）。容器由表现层编排器在建立四台姿态机之前注入（`common/control/presentation/MechaAnimPresenter.java#start`），与阶段 2 表第一行的接线方式一致。
 6. **新增一项上游依赖：一元负号后紧跟函数调用的解析错位。** 实施期间发现内容包里 6 处 `-math.clamp(query.ground_speed*4,0,40)` 与 `-30-math.clamp(...)`（jump / fly 的手臂旋转，`bmpt_main.animation.json:2861`、`:2932`、`:2935` 与 `bmpt_tac.animation.json:1503`、`:1574`、`:1577`）在修正前求值恒为 0：表达式被解析成「对函数表达式取负再调用」，两条求值路径都取不到该函数。修正在 `../Spark-Core/docs/molang_compiled_path_defects_plan.md` §4（D4），本仓库由 `common/control/presentation/MechaMolangContextTest.java#negatedClampCurveKeepsItsValue` 守住。
 7. **阶段 3 的用例比方案多一条断言。** 方案列了三条（不抛、有限、总数下限 2323）；落地把「不抛」与「有限」合并成同一次遍历的失败清单，一次报出全部失败项而不是第一条就中断——内容包出问题时需要看到全集。

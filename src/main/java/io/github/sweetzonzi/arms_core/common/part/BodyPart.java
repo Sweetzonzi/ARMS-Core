@@ -16,6 +16,7 @@ public final class BodyPart extends AbstractPart<BodyPartType> {
     /** 结构资源是否已经释放；部件受损摧毁由 MM 的耐久判据负责。 */
     @Getter
     private boolean disposed;
+    @Getter
     private final MechaMolangContext mechaMolangContext;
 
     /** 新建部件，身份独立，结构定义由同端实例共享。 */

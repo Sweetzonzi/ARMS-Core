@@ -22,13 +22,14 @@ class PoseMotionBufferTest {
             Posture.STAND, Gait.IDLE, Vertical.GROUND, 1f, LocomotionMode.DRIVE, 3);
     private static final LogicStateSnapshot AIR = new LogicStateSnapshot(
             Posture.AIR, Gait.IDLE, Vertical.FALL, 1f, LocomotionMode.DRIVE, 3);
+    private static final MechaMotionInputs.Sample REST = new MechaMotionInputs.Sample(0, 0, 0, 0, 0);
     private final PoseDelayBuffer pose = new PoseDelayBuffer(1, 5f);
     private final PoseMotionBuffer motion = new PoseMotionBuffer();
     private final MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
 
     private void push(LogicStateSnapshot state, MotionEvent... events) {
         pose.push(new Vector3f(), new Quaternion());
-        motion.push(pose, new Frame(state, List.of(events), false), control);
+        motion.push(pose, new Frame(state, List.of(events), false), control, REST);
     }
 
     private void tick(LogicStateSnapshot state, MotionEvent... events) {
@@ -52,12 +53,48 @@ class PoseMotionBufferTest {
     }
 
     @Test
+    void velocityAndYawFollowThePresentedSampleEvenWhenTheGaitStaysTheSame() {
+        push(GROUND);
+        var first = new MechaMotionInputs.Sample(2, 0, 0, 0, (float) Math.toRadians(-60));
+        var second = new MechaMotionInputs.Sample(2, 0, 0, 90, 0);
+        for (var sample : List.of(first, second)) {
+            pose.repeatLatest();
+            motion.push(pose, new Frame(GROUND, List.of(), false), control, sample);
+        }
+        var context = new MechaMolangContext();
+        var inputs = new MechaMotionInputs(context);
+        tick(GROUND);
+        inputs.updateClientInputs(motion.presentedMotion());
+        assertEquals(2, context.queryLocalSpeedX(), 1e-6);
+        assertTrue(context.queryYawSpeed() > 0 && context.queryYawSpeed() < 60);
+        tick(GROUND);
+        inputs.updateClientInputs(motion.presentedMotion());
+        assertEquals(-2, context.queryLocalSpeedZ(), 1e-6);
+        assertEquals(90, context.queryBodyYRotation(), 1e-6);
+        assertTrue(context.queryYawSpeed() > 0 && context.queryYawSpeed() < 60, "只保留根刚体转速的滤波余量");
+        tick(GROUND);
+        assertEquals(second, motion.presentedMotion());
+    }
+
+    @Test
+    void fixedHeadingCommandDoesNotHideTheRootsTurn() {
+        var context = new MechaMolangContext();
+        var inputs = new MechaMotionInputs(context);
+        for (float degrees : new float[] {0, 90, 45, 0, -45, -90, 0}) {
+            var sample = new MechaMotionInputs.Sample(0, 0, 4, 90, (float) Math.toRadians(-degrees));
+            for (int tick = 0; tick < 30; tick++) inputs.updateClientInputs(sample);
+            assertEquals(90, context.queryBodyYRotation(), 1e-6);
+            assertEquals(degrees, context.queryYawSpeed(), 1e-5);
+        }
+    }
+
+    @Test
     void repeatedPoseStillAdvancesTransitionsOncePerSample() {
         push(GROUND);
         assertTrue(pose.repeatLatest());
-        motion.push(pose, new Frame(AIR, List.of(JUMP), false), control);
+        motion.push(pose, new Frame(AIR, List.of(JUMP), false), control, REST);
         assertTrue(pose.repeatLatest());
-        motion.push(pose, new Frame(GROUND, List.of(LAND), false), control);
+        motion.push(pose, new Frame(GROUND, List.of(LAND), false), control, REST);
         tick(AIR, JUMP);
         tick(GROUND, LAND);
         tick(GROUND);
@@ -76,7 +113,7 @@ class PoseMotionBufferTest {
         assertTrue(pose.skippedSamples() > 0);
         push(AIR, JUMP);
         pose.push(new Vector3f(25, 0, 0), new Quaternion());
-        motion.push(pose, new Frame(GROUND, List.of(), true), control);
+        motion.push(pose, new Frame(GROUND, List.of(), true), control, REST);
         tick(GROUND);
         tick(GROUND);
     }
@@ -84,7 +121,7 @@ class PoseMotionBufferTest {
     @Test
     void lateTrackingUsesCurrentStateAndStartupHoldDoesNotReplay() {
         pose.push(new Vector3f(), new Quaternion());
-        motion.push(pose, new Frame(AIR, List.of(), true), control);
+        motion.push(pose, new Frame(AIR, List.of(), true), control, REST);
         tick(AIR);
         push(GROUND, LAND);
         tick(GROUND, LAND);
