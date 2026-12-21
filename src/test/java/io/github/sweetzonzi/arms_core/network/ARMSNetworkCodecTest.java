@@ -99,7 +99,8 @@ class ARMSNetworkCodecTest {
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(1.5f, -2.5f, 3.5f)),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POSTURE, "crouch"),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_DODGE_DIRECTION, DodgeDirection.LEFT.id()),
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_WALK_RATE, 0.75f));
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_WALK_RATE, 0.75f),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_OPERATOR_MODE, "combat"));
         var connector = new AssemblySync.Connector(6, List.of(new SynchedEntityData.DataValue<>(
                 0, net.minecraft.network.syncher.EntityDataSerializers.FLOAT, 0f)));
         var member = new AssemblySync.Entry(103, List.of(dirty.getFirst()), List.of(connector), 0.5f, null);
@@ -116,7 +117,7 @@ class ARMSNetworkCodecTest {
         assertEquals(original.events(), decoded.events());
         assertTrue(decoded.reset());
         assertEquals(0, buffer.readableBytes());
-        assertEquals(4, decoded.dirty().size());
+        assertEquals(5, decoded.dirty().size());
         assertEquals(ArmsCore.DATA_POS.id(), decoded.dirty().get(0).id());
         assertEquals(new Vector3f(1.5f, -2.5f, 3.5f), decoded.dirty().get(0).value());
         assertEquals(ArmsCore.DATA_POSTURE.id(), decoded.dirty().get(1).id());
@@ -125,6 +126,8 @@ class ARMSNetworkCodecTest {
         assertEquals(DodgeDirection.LEFT.id(), decoded.dirty().get(2).value());
         assertEquals(ArmsCore.DATA_WALK_RATE.id(), decoded.dirty().get(3).id());
         assertEquals(0.75f, decoded.dirty().get(3).value());
+        assertEquals(ArmsCore.DATA_OPERATOR_MODE.id(), decoded.dirty().get(4).id());
+        assertEquals("combat", decoded.dirty().get(4).value());
     }
 
     @Test

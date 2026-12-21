@@ -28,6 +28,7 @@ import io.github.sweetzonzi.arms_core.common.control.presentation.MechaBodyAnima
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMotionInputs;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
 import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
@@ -189,6 +190,9 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     /** 服务端按支撑面相对速率计算的 WALK 播放倍率。 */
     public static final EntityDataAccessor<Float> DATA_WALK_RATE =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.FLOAT);
+    /** 操作模式（{@code OperatorMode.molangName()}）。 */
+    public static final EntityDataAccessor<String> DATA_OPERATOR_MODE =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.STRING);
 
     /** 全部 accessor 的标签与默认值，供构造器一次性定义。与上面的 accessor 声明一一对应。 */
     private static final Map<EntityDataAccessor<?>, Object> DEFAULT_VALUES = new HashMap<>();
@@ -209,6 +213,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         DEFAULT_VALUES.put(DATA_AIR_CONFIRMED, false);
         DEFAULT_VALUES.put(DATA_DODGE_DIRECTION, (byte) 0);
         DEFAULT_VALUES.put(DATA_WALK_RATE, 1f);
+        DEFAULT_VALUES.put(DATA_OPERATOR_MODE, OperatorMode.EXPLORE.molangName());
     }
 
     // ═══════════════════════════════════════════════
@@ -1069,6 +1074,16 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
                 ? getLogicState()
                 : control.getSyncedLogicState();
         return state != null && state.gait() == Gait.SPRINT;
+    }
+
+    /** 当前操作模式。权威侧读逻辑快照，客户端读下行快照；尚无快照时为一般模式。 */
+    public OperatorMode getOperatorMode() {
+        MechaControl control = this.mechaControl;
+        if (control == null) return OperatorMode.EXPLORE;
+        MechaControl.LogicStateSnapshot state = authoritative
+                ? getLogicState()
+                : control.getSyncedLogicState();
+        return state == null ? OperatorMode.EXPLORE : state.operatorMode();
     }
 
     // ==========================================

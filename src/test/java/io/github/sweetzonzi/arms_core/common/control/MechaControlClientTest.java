@@ -3,6 +3,7 @@ package io.github.sweetzonzi.arms_core.common.control;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import org.junit.jupiter.api.Test;
@@ -100,6 +101,20 @@ class MechaControlClientTest {
 
         assertDoesNotThrow(() -> control.onPhysicsStep(DT, ControllerState.ACTIVE));
         assertDoesNotThrow(() -> control.onPhysicsStep(DT, ControllerState.ACTIVE));
+    }
+
+    @Test
+    void downlinkCarriesOperatorModeToSharedVariables() {
+        MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
+        control.applySyncedLogicState(new MechaControl.LogicStateSnapshot(
+                Posture.STAND, Gait.IDLE, Vertical.GROUND, 0f, LocomotionMode.WALK, 1,
+                false, io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection.NONE,
+                OperatorMode.COMBAT));
+
+        assertEquals(OperatorMode.EXPLORE, control.snapshotLogicState().operatorMode(),
+                "发布当刻不得生效：写入点是物理步帧首");
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode());
     }
 
     /** 同一个装配体的表现层编排器在客户端形态下也必须存在（动画推进住在它里面）。 */

@@ -50,6 +50,11 @@ public final class ARMSKeyMappings {
             "key." + ARMS.MOD_ID + ".swap_shoulder", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_H, CATEGORY);
 
+    /** 一般模式 ⇄ 战斗模式，默认 Tab。 */
+    public static final KeyMapping TOGGLE_OPERATOR_MODE = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".toggle_operator_mode", KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_TAB, CATEGORY);
+
     /** @param event 客户端按键注册事件 */
     @SubscribeEvent
     public static void register(RegisterKeyMappingsEvent event) {
@@ -58,5 +63,6 @@ public final class ARMSKeyMappings {
         event.register(TOGGLE_PRONE);
         event.register(TOGGLE_WALK);
         event.register(CYCLE_LOCOMOTION);
+        event.register(TOGGLE_OPERATOR_MODE);
     }
 }

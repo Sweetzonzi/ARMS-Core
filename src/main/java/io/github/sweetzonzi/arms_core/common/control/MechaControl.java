@@ -15,6 +15,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.MechaLogicStateMachin
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
@@ -70,8 +71,8 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  *   <li><b>客户端实例没有身体、没有权威。</b> 客户端的 {@link #body} 恒为 {@code null}，
  *       {@link #logicStateMachine} 也不构造；客户端不推进逻辑状态机、不施力、不写刚体、
  *       不产生任何会被回传服务端的量。</li>
- *   <li><b>客户端的逻辑八项只能来自下行通道。</b> {@link #variables} 里的 POSTURE / GAIT /
- *       VERTICAL / ENERGY / LOCOMOTION_MODE / LOCOMOTION_MODES / AIR_CONFIRMED / DODGE_DIRECTION 及其 one-hot 派生由 {@link #applySyncedLogicState(LogicStateSnapshot)}
+ *   <li><b>客户端的逻辑九项只能来自下行通道。</b> {@link #variables} 里的 POSTURE / GAIT /
+ *       VERTICAL / ENERGY / LOCOMOTION_MODE / LOCOMOTION_MODES / AIR_CONFIRMED / DODGE_DIRECTION / OPERATOR_MODE 及其 one-hot 派生由 {@link #applySyncedLogicState(LogicStateSnapshot)}
  *       发布、{@link #applySyncedLogicState()} 在物理步帧首写入，不得由客户端本地的任何状态机推导。
  *       客户端因此也不调用 {@link #logicStateMachine} 的 reset——构造期那次写入会把样式表默认值
  *       变成一次本地产出。</li>
@@ -158,7 +159,7 @@ public class MechaControl {
     /**
      * posture + gait/vertical 子机组成的逻辑状态机树。
      * <p>
-     * 客户端实例为 {@code null}：客户端不推进逻辑树（八项来自下行通道），而构造它就要在构造期
+     * 客户端实例为 {@code null}：客户端不推进逻辑树（逻辑项来自下行通道），而构造它就要在构造期
      * {@code reset()} 一次，那会把 POSTURE 一类产出写成主线程的本地写入。见类注释的不变量 2。
      */
     @Getter
@@ -317,7 +318,7 @@ public class MechaControl {
             // 能量初始化为满值，sprint 等能量门控立即可用（消耗/恢复后续实现）
             this.variables.set(ENERGY, INITIAL_ENERGY);
         } else {
-            // 客户端：不构造、不启动逻辑树。八项与 one-hot 由下行通道写入（不变量 2）
+            // 客户端：不构造、不启动逻辑树。逻辑项与 one-hot 由下行通道写入（不变量 2）
             this.logicStateMachine = null;
         }
     }
@@ -390,7 +391,7 @@ public class MechaControl {
      * gait 用「保留倍率」那一支：客户端不消费 MOVE_SPEED_MODIFIER，写它只会让客户端出现一个
      * 没有消费者的数值。
      * <p>
-     * 本方法在权威侧是 no-op：那边从不发布到 {@link #syncedLogicState}，它们的八项由逻辑树
+     * 本方法在权威侧是 no-op：那边从不发布到 {@link #syncedLogicState}，它们的逻辑项由逻辑树
      * 自己写入，若在这里再覆盖一次就会用上一 tick 的陈旧值盖掉本步产出。
      */
     private void applySyncedLogicState() {
@@ -408,6 +409,7 @@ public class MechaControl {
         variables.set(LOCOMOTION_MODES, state.availableModes());
         variables.set(AIR_CONFIRMED, state.airConfirmed());
         variables.set(DODGE_DIRECTION, state.dodgeDirection());
+        variables.set(OPERATOR_MODE, state.operatorMode());
     }
 
     /**
@@ -622,6 +624,8 @@ public class MechaControl {
         // —— 3. 推进整棵状态树，并由逻辑机合并最终输入许可 ——
         logicStateMachine.progress(safeDt);
 
+        updateOperatorMode(snap);
+
         // —— 3b. 逻辑层产出回写到控制器（速度倍率、闪避）——
         // 必须在 progress 之后：本步产出的 gait / posture 才是本帧要生效的值
         applyLogicOutput();
@@ -643,6 +647,23 @@ public class MechaControl {
         writeMovementAxes(snap);
         // —— 状态变化日志 ——
         logStateChanges();
+    }
+
+    /**
+     * 操作模式由权威端独占写入：死亡、骑乘或失去操作权时回到探索模式，其余情况下响应切换事件。
+     * 布娃娃姿态与控制器暂时失能都保持当前模式。操作模式与姿态、步态、运动模式互相独立。
+     */
+    private void updateOperatorMode(MechaConditionSnapshot snap) {
+        OperatorMode current = variables.get(OPERATOR_MODE);
+        OperatorMode next = current;
+        Posture posture = variables.get(POSTURE);
+        if (snap.isDead() || posture == Posture.RIDING
+                || pendingEvents.contains(MechaEvent.EXIT_OPERATOR_MODE)) {
+            next = OperatorMode.EXPLORE;
+        } else if (pendingEvents.contains(MechaEvent.TOGGLE_OPERATOR_MODE)) {
+            next = current.toggle();
+        }
+        if (next != current) variables.set(OPERATOR_MODE, next);
     }
 
     /** 姿态修正缩放连续控制力，闪避冲量只在状态进入时投递一次，二者独立。 */
@@ -1070,7 +1091,7 @@ public class MechaControl {
     /**
      * 逻辑层状态的不可变快照 —— 物理线程 → 主线程的跨线程出口。
      * <p>
-     * 这八项住在 {@link StateVariableContainer}（物理线程独占），主线程不得读写该容器。
+     * 这些逻辑项住在 {@link StateVariableContainer}（物理线程独占），主线程不得读写该容器。
      * 本 record 与 {@link MechaConditionSnapshot} 是同一模式
      * （不可变 record + volatile 引用），方向相反：本类是物理线程发布、主线程读取。
      * <p>
@@ -1092,6 +1113,7 @@ public class MechaControl {
      * @param availableModes 整机可用模式位，零表示失去主动移动能力
      * @param airConfirmed 已确认腾空
      * @param dodgeDirection 闪避生效时冻结的机体相对方向
+     * @param operatorMode 当前操作模式
      */
     public record LogicStateSnapshot(
             Posture posture,
@@ -1101,16 +1123,26 @@ public class MechaControl {
             LocomotionMode locomotionMode,
             int availableModes,
             boolean airConfirmed,
-            DodgeDirection dodgeDirection
+            DodgeDirection dodgeDirection,
+            OperatorMode operatorMode
     ) {
         public LogicStateSnapshot(Posture posture, Gait gait, Vertical vertical, float energy,
+                                  LocomotionMode locomotionMode, int availableModes, boolean airConfirmed,
+                                  DodgeDirection dodgeDirection) {
+            this(posture, gait, vertical, energy, locomotionMode, availableModes, airConfirmed,
+                    dodgeDirection, OperatorMode.EXPLORE);
+        }
+
+        public LogicStateSnapshot(Posture posture, Gait gait, Vertical vertical, float energy,
                                   LocomotionMode locomotionMode, int availableModes, boolean airConfirmed) {
-            this(posture, gait, vertical, energy, locomotionMode, availableModes, airConfirmed, DodgeDirection.NONE);
+            this(posture, gait, vertical, energy, locomotionMode, availableModes, airConfirmed,
+                    DodgeDirection.NONE, OperatorMode.EXPLORE);
         }
 
         public LogicStateSnapshot(Posture posture, Gait gait, Vertical vertical, float energy,
                                   LocomotionMode locomotionMode, int availableModes) {
-            this(posture, gait, vertical, energy, locomotionMode, availableModes, posture == Posture.AIR);
+            this(posture, gait, vertical, energy, locomotionMode, availableModes, posture == Posture.AIR,
+                    DodgeDirection.NONE, OperatorMode.EXPLORE);
         }
     }
 
@@ -1129,7 +1161,8 @@ public class MechaControl {
                 variables.get(VERTICAL),
                 variables.get(ENERGY),
                 variables.get(LOCOMOTION_MODE),
-                variables.get(LOCOMOTION_MODES), variables.get(AIR_CONFIRMED), variables.get(DODGE_DIRECTION));
+                variables.get(LOCOMOTION_MODES), variables.get(AIR_CONFIRMED), variables.get(DODGE_DIRECTION),
+                variables.get(OPERATOR_MODE));
     }
 
     /** 当前逻辑树与表现图的状态名快照，仅供物理线程调试采样。 */
@@ -1141,17 +1174,17 @@ public class MechaControl {
     }
 
     /**
-     * 与 {@link #snapshotLogicState()} 相同，但八项与 {@code previous} 全同时**原样返回
+     * 与 {@link #snapshotLogicState()} 相同，但各项与 {@code previous} 全同时**原样返回
      * {@code previous}**、不新建对象。
      * <p>
      * 给物理线程用来发布逻辑状态：逻辑层每个物理子步推进一次，而主线程每 tick 才取一次读，
-     * 多数子步的八项与上一步相同。读取端（{@code common/ArmsCoreServerEvents.java#syncToClients}）
+     * 多数子步的各项与上一步相同。读取端（{@code common/ArmsCoreServerEvents.java#syncToClients}）
      * 只取组件值、不比较引用，因此"值相同就沿用旧对象"对它不可见。
      * <p>
-     * 八个变量各读一次，因此未变的那些步既不分配、也不比 {@link #snapshotLogicState()} 多读。
+     * 每个变量各读一次，因此未变的那些步既不分配、也不比 {@link #snapshotLogicState()} 多读。
      *
      * @param previous 上一次发布的快照
-     * @return 八项有任意一项变化时是新建的快照，否则就是 {@code previous} 本身
+     * @return 任一项变化时是新建的快照，否则就是 {@code previous} 本身
      */
     public LogicStateSnapshot snapshotLogicStateIfChanged(LogicStateSnapshot previous) {
         Posture posture = variables.get(POSTURE);
@@ -1162,14 +1195,16 @@ public class MechaControl {
         int available = variables.get(LOCOMOTION_MODES);
         boolean confirmed = variables.get(AIR_CONFIRMED);
         DodgeDirection dodge = variables.get(DODGE_DIRECTION);
+        OperatorMode operatorMode = variables.get(OPERATOR_MODE);
         if (mode == previous.locomotionMode() && available == previous.availableModes()
                 && confirmed == previous.airConfirmed() && dodge == previous.dodgeDirection()
+                && operatorMode == previous.operatorMode()
                 && posture == previous.posture()
                 && gait == previous.gait()
                 && vertical == previous.vertical()
                 && Float.compare(energy, previous.energy()) == 0) {
             return previous;
         }
-        return new LogicStateSnapshot(posture, gait, vertical, energy, mode, available, confirmed, dodge);
+        return new LogicStateSnapshot(posture, gait, vertical, energy, mode, available, confirmed, dodge, operatorMode);
     }
 }

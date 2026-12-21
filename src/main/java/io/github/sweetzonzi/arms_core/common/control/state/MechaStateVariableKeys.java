@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import kotlin.jvm.JvmClassMappingKt;
@@ -70,6 +71,10 @@ public final class MechaStateVariableKeys {
             key("arms_core:hover_landed", false);
     public static final StateVariableKey<Integer> LOCOMOTION_MODES =
             key("arms_core:locomotion_modes", LocomotionMode.WALK.bit());
+
+    /** 操作模式：一般 / 战斗。与运动状态正交，由逻辑层写入并随快照同步。 */
+    public static final StateVariableKey<OperatorMode> OPERATOR_MODE =
+            key("arms_core:operator_mode", OperatorMode.EXPLORE);
 
     // ═══════════════════════════════════════════════
     // 浮点 — KCC 直接读取

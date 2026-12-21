@@ -9,6 +9,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import net.minecraft.util.Mth;
 import org.jetbrains.annotations.Nullable;
@@ -372,6 +373,20 @@ public class MechaMolangContext extends MechMolangContext {
     public double queryIsLocomotionMode(String name) {
         var vars = variables;
         return vars != null && vars.get(MechaStateVariableKeys.LOCOMOTION_MODE).molangName().equals(name) ? 1 : 0;
+    }
+
+    /** 当前是否处于探索模式。未注入变量时返回 0。 */
+    @QueryBinding("is_explore_mode")
+    public double queryIsExploreMode() {
+        var vars = variables;
+        return vars != null && vars.get(MechaStateVariableKeys.OPERATOR_MODE) == OperatorMode.EXPLORE ? 1 : 0;
+    }
+
+    /** 当前是否处于战斗模式。未注入变量时返回 0。 */
+    @QueryBinding("is_combat_mode")
+    public double queryIsCombatMode() {
+        var vars = variables;
+        return vars != null && vars.get(MechaStateVariableKeys.OPERATOR_MODE) == OperatorMode.COMBAT ? 1 : 0;
     }
 
     /** 按整机能力位查询。失去所有能力时返回零，即使最后的模式仍在用于选片。 */

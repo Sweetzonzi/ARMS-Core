@@ -2,7 +2,10 @@
   "key.arms_core.toggle_walk": "切换慢走",
   "message.arms_core.walk_on": "慢走已开启",
   "message.arms_core.walk_off": "慢走已关闭",
+  "message.arms_core.mode_explore": "已切换到探索模式",
+  "message.arms_core.mode_combat": "已切换到战斗模式",
   "key.arms_core.swap_shoulder": "切换机体镜头肩侧",
   "key.arms_core.cycle_locomotion": "切换运动模式",
+  "key.arms_core.toggle_operator_mode": "切换战斗模式",
   "subsystem.arms_core.motion_control": "运动控制中枢"
 }

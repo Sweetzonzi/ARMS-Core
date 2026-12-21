@@ -2,6 +2,8 @@
   "key.arms_core.toggle_walk": "Toggle Slow Walk",
   "message.arms_core.walk_on": "Slow walk enabled",
   "message.arms_core.walk_off": "Slow walk disabled",
+  "message.arms_core.mode_explore": "Switched to Explore Mode",
+  "message.arms_core.mode_combat": "Switched to Combat Mode",
   "key.arms_core.swap_shoulder": "Swap Mecha Camera Shoulder",
   "itemGroup.arms_core": "Example Mod Tab",
   "block.arms_core.example_block": "Example Block",
@@ -10,5 +12,6 @@
   "key.arms_core.dodge": "Dodge",
   "key.arms_core.toggle_prone": "Toggle Prone",
   "key.arms_core.cycle_locomotion": "Cycle Locomotion Mode",
+  "key.arms_core.toggle_operator_mode": "Toggle Combat Mode",
   "subsystem.arms_core.motion_control": "Motion Control Core"
 }

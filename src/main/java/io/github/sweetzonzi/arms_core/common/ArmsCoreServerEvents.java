@@ -16,6 +16,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
@@ -184,10 +185,11 @@ public final class ArmsCoreServerEvents {
         Gait gait = Gait.fromMolangName(data.get(ArmsCore.DATA_GAIT));
         Vertical vertical = Vertical.fromMolangName(data.get(ArmsCore.DATA_VERTICAL));
         LocomotionMode mode = LocomotionMode.fromMolangName(data.get(ArmsCore.DATA_LOCOMOTION_MODE));
-        if (posture == null || gait == null || vertical == null || mode == null) return null;
+        OperatorMode operatorMode = OperatorMode.fromMolangName(data.get(ArmsCore.DATA_OPERATOR_MODE));
+        if (posture == null || gait == null || vertical == null || mode == null || operatorMode == null) return null;
         return new MechaControl.LogicStateSnapshot(posture, gait, vertical, data.get(ArmsCore.DATA_ENERGY),
                 mode, data.get(ArmsCore.DATA_LOCOMOTION_MODES), data.get(ArmsCore.DATA_AIR_CONFIRMED),
-                DodgeDirection.fromId(data.get(ArmsCore.DATA_DODGE_DIRECTION)));
+                DodgeDirection.fromId(data.get(ArmsCore.DATA_DODGE_DIRECTION)), operatorMode);
     }
 
     /** 以根部件的主线程位置为准，同一次换算同时用于宿主和网络同步。 */
@@ -224,6 +226,7 @@ public final class ArmsCoreServerEvents {
             core.getSyncedData().set(ArmsCore.DATA_AIR_CONFIRMED, state.airConfirmed());
             core.getSyncedData().set(ArmsCore.DATA_DODGE_DIRECTION, state.dodgeDirection().id());
             core.getSyncedData().set(ArmsCore.DATA_WALK_RATE, motion.walkRate());
+            core.getSyncedData().set(ArmsCore.DATA_OPERATOR_MODE, state.operatorMode().molangName());
         }
 
         // 宿主实体的冲刺旗标与逻辑层同源：原版对它的三处消费（视野缩放、攻击击退、疾跑速度修饰符）

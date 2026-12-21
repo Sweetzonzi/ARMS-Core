@@ -8,12 +8,14 @@ import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
 import lombok.Getter;
 import net.minecraft.client.CameraType;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -26,6 +28,8 @@ import net.neoforged.neoforge.network.PacketDistributor;
 
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
+import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
+import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.UUID;
@@ -66,6 +70,14 @@ public final class ARMSClient {
     /** 本客户端当前控制的装配体；{@code null} 表示尚未认领 */
     @Getter
     private static volatile UUID targetCoreId;
+
+    /** 本地预测的操作模式；权威快照到达后对账，仅用于本地输入与 HUD。 */
+    private static OperatorMode localOperatorMode = OperatorMode.EXPLORE;
+    /** 最近一次读到的权威操作模式，用于识别服务端是否已处理切换请求。 */
+    private static OperatorMode observedSyncedOperatorMode = OperatorMode.EXPLORE;
+    private static int operatorModeConfirmTicks;
+    /** 权威快照迟迟未确认切换时，本地预测回退到已确认值的时限（客户端刻）。 */
+    private static final int OPERATOR_MODE_CONFIRM_TICKS = 40;
 
     /** 上帧跳跃键状态，用于检测松开边沿 */
     private static boolean wasJumpDown;
@@ -149,7 +161,13 @@ public final class ARMSClient {
     @SubscribeEvent(priority = net.neoforged.bus.api.EventPriority.LOWEST)
     public static void onInteraction(InputEvent.InteractionKeyMappingTriggered event) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.screen != null || MechaCameraController.activeCore(mc) == null) return;
+        if (mc.screen != null) return;
+        if (isCombatInputActive(mc)) {
+            event.setSwingHand(false);
+            event.setCanceled(true);
+            return;
+        }
+        if (MechaCameraController.activeCore(mc) == null) return;
         if (event.isUseItem() || event.isAttack() && mc.hitResult != null
                 && mc.hitResult.getType() != HitResult.Type.MISS) interactionTicks = INTERACTION_HOLD;
     }
@@ -186,6 +204,9 @@ public final class ARMSClient {
         hasSentOnce = wasJumpDown = lastWalkToggle = false;
         gaitInput.clear();
         interactionTicks = 0;
+        localOperatorMode = OperatorMode.EXPLORE;
+        observedSyncedOperatorMode = OperatorMode.EXPLORE;
+        operatorModeConfirmTicks = 0;
     }
 
     /** 绑定期间跳跃由机体读取原始按键，避免同一次双击还改变宿主自己的飞行状态。 */
@@ -204,12 +225,16 @@ public final class ARMSClient {
     @SubscribeEvent
     public static void onKey(InputEvent.Key event) {
         readActions(event.getAction());
+        Minecraft mc = Minecraft.getInstance();
+        if (isCombatInputActive(mc)) suppressCombatVanillaKeys(mc);
     }
 
     /** @param event 允许玩家将离散动作重绑到鼠标按键 */
     @SubscribeEvent
     public static void onMouseMapped(InputEvent.MouseButton.Post event) {
         readActions(event.getAction());
+        Minecraft mc = Minecraft.getInstance();
+        if (isCombatInputActive(mc)) suppressCombatVanillaKeys(mc);
     }
 
     /**
@@ -219,6 +244,7 @@ public final class ARMSClient {
     private static void readActions(int action) {
         Minecraft mc = Minecraft.getInstance();
         boolean accept = action == GLFW.GLFW_PRESS && mc.screen == null && mc.getOverlay() == null;
+        boolean toggledOperatorMode = false;
         while (ARMSKeyMappings.SWAP_SHOULDER.consumeClick()) {
             if (accept && MechaCameraController.activeCore(mc) != null) MechaCameraController.swapShoulder();
         }
@@ -233,6 +259,89 @@ public final class ARMSClient {
         }
         while (ARMSKeyMappings.CYCLE_LOCOMOTION.consumeClick()) {
             if (accept && targetCoreId != null) queueEvent(MechaEvent.TOGGLE_DRIVE);
+        }
+        while (ARMSKeyMappings.TOGGLE_OPERATOR_MODE.consumeClick()) {
+            if (accept && targetCoreId != null) {
+                toggleOperatorMode();
+                toggledOperatorMode = true;
+            }
+        }
+        if (toggledOperatorMode
+                && ARMSKeyMappings.TOGGLE_OPERATOR_MODE.getKey().equals(mc.options.keyPlayerList.getKey())) {
+            while (mc.options.keyPlayerList.consumeClick()) {
+                // 清空点击计数，Tab 在机体控制期间只用于切换模式。
+            }
+            mc.options.keyPlayerList.setDown(false);
+        }
+    }
+
+    /** 战斗模式期间消费并清除原版动作键的点击与按下状态。 */
+    private static void suppressCombatVanillaKeys(Minecraft mc) {
+        drainKey(mc.options.keyAttack);
+        drainKey(mc.options.keyUse);
+        drainKey(mc.options.keyPickItem);
+        for (KeyMapping slot : mc.options.keyHotbarSlots) drainKey(slot);
+        drainKey(mc.options.keyInventory);
+        drainKey(mc.options.keyDrop);
+        drainKey(mc.options.keySwapOffhand);
+    }
+
+    private static void drainKey(KeyMapping mapping) {
+        while (mapping.consumeClick()) {
+            // 丢弃战斗模式期间的原版点击意图。
+        }
+        mapping.setDown(false);
+    }
+
+    /** 战斗模式期间取消原版滚轮换槽。 */
+    @SubscribeEvent
+    public static void onMouseScroll(InputEvent.MouseScrollingEvent event) {
+        if (isCombatInputActive(Minecraft.getInstance())) event.setCanceled(true);
+    }
+
+    /** 战斗模式隐藏本地受控机体的原版快捷栏。 */
+    @SubscribeEvent
+    public static void onRenderGuiLayer(RenderGuiLayerEvent.Pre event) {
+        if (VanillaGuiLayers.HOTBAR.equals(event.getName()) && isLocalCombatMode()) event.setCanceled(true);
+    }
+
+    /** @return 本地受控机体是否处于战斗模式（含尚未被服务端确认的本地预测） */
+    public static boolean isLocalCombatMode() {
+        return targetCoreId != null && localOperatorMode == OperatorMode.COMBAT;
+    }
+
+    private static boolean isCombatInputActive(Minecraft mc) {
+        return mc.player != null && mc.screen == null && mc.getOverlay() == null && isLocalCombatMode();
+    }
+
+    private static void toggleOperatorMode() {
+        Minecraft mc = Minecraft.getInstance();
+        if (localOperatorMode == OperatorMode.EXPLORE
+                && (mc.player == null || !mc.player.isAlive() || mc.player.isPassenger())) return;
+        localOperatorMode = localOperatorMode.toggle();
+        operatorModeConfirmTicks = OPERATOR_MODE_CONFIRM_TICKS;
+        if (mc.player != null) {
+            mc.player.displayClientMessage(Component.translatable(
+                    localOperatorMode == OperatorMode.EXPLORE
+                            ? "message.arms_core.mode_explore" : "message.arms_core.mode_combat"), true);
+        }
+        if (localOperatorMode == OperatorMode.COMBAT) {
+            if (mc.player != null && mc.gameMode != null) mc.gameMode.stopDestroyBlock();
+        }
+        queueEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+    }
+
+    /** 权威状态变化时立即采用；被拒绝时等到时限后回退到权威值。 */
+    private static void reconcileOperatorMode(ArmsCore core) {
+        OperatorMode synced = core.getOperatorMode();
+        if (synced != observedSyncedOperatorMode) {
+            observedSyncedOperatorMode = synced;
+            localOperatorMode = synced;
+            operatorModeConfirmTicks = 0;
+        } else if (operatorModeConfirmTicks > 0) {
+            if (--operatorModeConfirmTicks == 0) localOperatorMode = synced;
+        } else {
+            localOperatorMode = synced;
         }
     }
 
@@ -353,6 +462,7 @@ public final class ARMSClient {
         if (look.lengthSqr() == 0) look = player.getLookAngle();
         ArmsCore lookTarget = MechaCoreRegistry.get(player.level(), coreId);
         if (lookTarget != null) {
+            reconcileOperatorMode(lookTarget);
             float bodyYaw = lookTarget.getSyncedData().get(ArmsCore.DATA_YAW).getY();
             lookTarget.getMechaControl().applyClientLook(look, bodyYaw);
         }

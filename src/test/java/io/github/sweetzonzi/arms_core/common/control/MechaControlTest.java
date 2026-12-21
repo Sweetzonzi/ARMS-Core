@@ -8,10 +8,12 @@ import com.jme3.bullet.collision.shapes.CollisionShape;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import lombok.Getter;
 import net.minecraft.world.phys.Vec3;
@@ -700,6 +702,71 @@ class MechaControlTest {
         assertNotSame(published, next, "有一项变了就要给新快照");
         assertEquals(vars.get(ENERGY), next.energy());
         assertSame(next, control.snapshotLogicStateIfChanged(next));
+    }
+
+    // ═══════════════════════════════════════════════
+    // 操作模式
+    // ═══════════════════════════════════════════════
+
+    @Test
+    void operatorModeTogglesByEventAndPublishesInLogicSnapshot() {
+        MechaControl.LogicStateSnapshot initial = control.snapshotLogicState();
+        assertEquals(OperatorMode.EXPLORE, initial.operatorMode());
+
+        control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+        control.frameLogic(DT);
+
+        MechaControl.LogicStateSnapshot next = control.snapshotLogicStateIfChanged(initial);
+        assertNotSame(initial, next, "仅操作模式变化也必须发布新快照");
+        assertEquals(OperatorMode.COMBAT, next.operatorMode());
+
+        control.frameLogic(DT);
+        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode(),
+                "切换事件只消费一次，不会在后续物理步重复翻转");
+
+        control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+        control.frameLogic(DT);
+        assertEquals(OperatorMode.EXPLORE, control.snapshotLogicState().operatorMode());
+    }
+
+    @Test
+    void operatorModeExitsOnExitEventAndSurvivesDisabledController() {
+        control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+        control.frameLogic(DT);
+        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode());
+
+        control.postEvent(MechaEvent.EXIT_OPERATOR_MODE);
+        control.frameLogic(DT);
+        assertEquals(OperatorMode.EXPLORE, control.snapshotLogicState().operatorMode());
+
+        control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+        control.frameLogic(DT);
+        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode());
+        control.beginPhysicsStep(DT, false, ControllerState.DISABLED);
+        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode(),
+                "控制器暂时失能应保持操作模式");
+    }
+
+    @Test
+    void operatorModeForcesExploreOnDeath() {
+        control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+        control.frameLogic(DT);
+        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode());
+
+        control.applyConditionSnapshot(MechaConditionSnapshot.builder().isDead(true).build());
+        control.frameLogic(DT);
+        assertEquals(OperatorMode.EXPLORE, control.snapshotLogicState().operatorMode());
+    }
+
+    @Test
+    void operatorModeSurvivesRagdollPosture() {
+        control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+        control.frameLogic(DT);
+        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode());
+
+        control.getLogicStateMachine().getVariables().set(MechaStateVariableKeys.POSTURE, Posture.RAGDOLL);
+        control.frameLogic(DT);
+        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode());
     }
 
     // ═══════════════════════════════════════════════
