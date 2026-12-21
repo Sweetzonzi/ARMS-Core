@@ -15,6 +15,7 @@ import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
 import lombok.Getter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.Level;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -34,7 +35,7 @@ import java.util.UUID;
  * 客户端不构造 {@code MechaCharacter}、不运行 {@link io.github.sweetzonzi.arms_core.common.control.MechaControl}、
  * 不推进状态机，只做两件事：
  * <ol>
- *   <li>将方向键和观察角换算为世界意图，与跳跃、冲刺和蹲伏请求一起上行；</li>
+ *   <li>将方向键和观察角换算为世界意图，与跳跃、慢走、冲刺和蹲伏请求一起上行；</li>
  *   <li>维护事件序号与重发窗口，保证单帧边沿跨网络不丢。</li>
  * </ol>
  * <p>
@@ -70,23 +71,8 @@ public final class ARMSClient {
     private static final int JUMP_WINDOW_TICKS = 7;
     private static int jumpWindowTicks;
 
-    /**
-     * 双击前进键的触发窗口（tick）。
-     * <p>
-     * 与 {@code net.minecraft.client.player.LocalPlayer#sprintTriggerTime} 同值同义：7 tick 在
-     * 20 TPS 下约 350 ms，也就是两次按下的间隔上限。这是<b>键位手势</b>，只属于本机按键这一侧；
-     * 上行出去的是「请求冲刺」这个结果，服务端与其它输入源都不需要知道双击。
-     */
-    private static final int SPRINT_WINDOW_TICKS = 7;
-
-    /** 双击窗口剩余 tick；大于 0 表示下一次按下前进键会置位冲刺请求 */
-    private static int sprintWindowTicks;
-
-    /** 上帧前进键是否按住，用于取按下沿 */
-    private static boolean wasForwardDown;
-
-    /** 冲刺请求：按住冲刺键，或双击窗口内的第二次按下前进键 */
-    private static boolean trySprint;
+    private static final GaitInput gaitInput = new GaitInput();
+    private static boolean lastWalkToggle;
 
     /** 上帧是否已随目标切换重置过跟踪状态 */
     private static Level trackedLevel;
@@ -196,8 +182,8 @@ public final class ARMSClient {
         events.clear();
         jumpWindowTicks = 0;
         aimOwner = null;
-        hasSentOnce = wasJumpDown = wasForwardDown = trySprint = false;
-        sprintWindowTicks = 0;
+        hasSentOnce = wasJumpDown = lastWalkToggle = false;
+        gaitInput.clear();
         interactionTicks = 0;
     }
 
@@ -235,6 +221,9 @@ public final class ARMSClient {
         while (ARMSKeyMappings.SWAP_SHOULDER.consumeClick()) {
             if (accept && MechaCameraController.activeCore(mc) != null) MechaCameraController.swapShoulder();
         }
+        while (ARMSKeyMappings.TOGGLE_WALK.consumeClick()) {
+            if (accept && targetCoreId != null) gaitInput.toggleWalk();
+        }
         while (ARMSKeyMappings.DODGE.consumeClick()) {
             if (accept && mc.player != null && targetCoreId != null) queueEvent(MechaEvent.DODGE);
         }
@@ -270,7 +259,7 @@ public final class ARMSClient {
         ArmsCore core = MechaCameraController.activeCore(mc);
         if (core == null) return;
         event.setCanceled(true);
-        aimOwner = aimOwner == core || trySprint || core.isSprintGait() ? null : core;
+        aimOwner = aimOwner == core || gaitInput.sprinting || core.isSprintGait() ? null : core;
     }
 
     /**
@@ -343,18 +332,17 @@ public final class ARMSClient {
         boolean jumpReleased = wasJumpDown && !jumpDown;
         wasJumpDown = jumpDown;
 
-        // 三个连续量都只报「请求」：双击 W 这类键位手势在本类折算成冲刺请求，蹲伏与慢走直接取
-        // 潜行键。都不读宿主实体的原版状态（isSprinting / isCrouching 那套属于宿主，且带着飞行、
-        // 游泳、碰撞体能否放下这些与机体无关的门）。请求能不能兑现由服务端的姿态图与步态图判断。
-        boolean forwardDown = mc.options.keyUp.isDown();
-        boolean forwardPressed = forwardDown && !wasForwardDown;
-        wasForwardDown = forwardDown;
-        boolean sneakDown = mc.options.keyShift.isDown();
         float yaw = MechaCameraController.inputYaw(mc);
         var move = movement(mc, yaw);
         var front = WorldDirection.relative(yaw, 1, 0);
-        trySprint = advanceSprintRequest(mc, move.present(), forwardPressed, sneakDown);
-        if (trySprint || active != null && active.isSprintGait()) aimOwner = null;
+        int keyFlags = gaitInput.advance(move.present(), mc.options.keyUp.isDown(),
+                mc.options.keySprint.isDown(), mc.options.keyShift.isDown());
+        if (gaitInput.walking != lastWalkToggle) {
+            lastWalkToggle = gaitInput.walking;
+            player.displayClientMessage(Component.translatable(
+                    lastWalkToggle ? "message.arms_core.walk_on" : "message.arms_core.walk_off"), true);
+        }
+        if (gaitInput.sprinting || active != null && active.isSprintGait()) aimOwner = null;
         // 移动使用镜头偏航，交互与头部共用眼位到相机观察点的方向。
         Vec3 look = active == null ? player.getLookAngle() : MechaPicker.lookWorld();
         if (look.lengthSqr() == 0) look = player.getLookAngle();
@@ -378,13 +366,9 @@ public final class ARMSClient {
         Vec3 glance = active != null && !isAiming(active) && !interacting
                 ? MechaPicker.glanceWorld() : Vec3.ZERO;
 
-        int keyFlags = 0;
         if (interacting) keyFlags |= MechaInputPayload.BIT_INTERACT;
         if (isAiming(active)) keyFlags |= MechaInputPayload.BIT_AIM;
         if (jumpDown) keyFlags |= MechaInputPayload.BIT_JUMP;
-        if (trySprint) keyFlags |= MechaInputPayload.BIT_TRY_SPRINT;
-        if (sneakDown) keyFlags |= MechaInputPayload.BIT_TRY_CROUCH;
-        if (sneakDown) keyFlags |= MechaInputPayload.BIT_TRY_WALK;
 
         boolean changed = !hasSentOnce || !move.equals(lastMove) || !facing.equals(lastFacing)
                 || look.distanceToSqr(lastLook) > 1e-6 || glance.distanceToSqr(lastGlance) > 1e-6
@@ -414,40 +398,66 @@ public final class ARMSClient {
         events.sent();
     }
 
-    /**
-     * 冲刺键支持任意移动方向，双击前进也可启动。无输入或潜行时结束。
-     * @param mc 读取冲刺键的客户端
-     * @param moving 抵消相反方向后是否仍有移动输入
-     * @param forwardPressed 本 tick 是否为前进键的按下沿
-     * @param sneakDown      本 tick 潜行键是否按住
-     * @return 本 tick 的冲刺请求
-     */
-    private static boolean advanceSprintRequest(Minecraft mc, boolean moving,
-                                                boolean forwardPressed, boolean sneakDown) {
-        if (sprintWindowTicks > 0) {
-            sprintWindowTicks--;
-        }
-        if (sneakDown) {
-            // 蹲伏与冲刺在步态图上互斥；原版在按下蹲伏时同样把双击窗口归零
+    /** 本机步态手势。上行只发当前请求，切换慢走不占用事件序号。 */
+    static final class GaitInput {
+        /** 前进键双击窗口，与原版冲刺手势同为 7 个客户端刻。 */
+        private static final int SPRINT_WINDOW_TICKS = 7;
+
+        private int sprintWindowTicks;
+        private boolean wasForwardDown;
+        private boolean sprinting;
+        private boolean walking;
+
+        void clear() {
+            walking = sprinting = wasForwardDown = false;
             sprintWindowTicks = 0;
-            return false;
         }
-        if (!moving) {
-            // 移动方向归零只结束请求，不动窗口：双击的两次按下之间隔着的那次松开不该取消双击
-            return false;
-        }
-        if (mc.options.keySprint.isDown()) {
+
+        void toggleWalk() {
+            walking = !walking;
+            sprinting = false;
             sprintWindowTicks = 0;
-            return true;
         }
-        if (forwardPressed) {
-            if (sprintWindowTicks > 0) {
+
+        void onDodge() {
+            walking = false;
+            sprintWindowTicks = 0;
+        }
+
+        /** 潜行临时请求蹲走。冲刺键或双击前进解除慢走，停止移动后按常速起步。 */
+        int advance(boolean moving, boolean forwardDown, boolean sprintDown, boolean sneakDown) {
+            boolean forwardPressed = forwardDown && !wasForwardDown;
+            wasForwardDown = forwardDown;
+            sprinting = advanceSprintRequest(moving, forwardPressed, sprintDown, sneakDown);
+            if (sprintDown || sprinting) walking = false;
+            if (sneakDown) return MechaInputPayload.BIT_TRY_CROUCH | MechaInputPayload.BIT_TRY_WALK;
+            if (sprinting) return MechaInputPayload.BIT_TRY_SPRINT;
+            return walking ? MechaInputPayload.BIT_TRY_WALK : 0;
+        }
+
+        /** 冲刺键支持任意方向，双击只检测前进键。有效移动持续期间保持冲刺。 */
+        private boolean advanceSprintRequest(boolean moving, boolean forwardPressed,
+                                             boolean sprintDown, boolean sneakDown) {
+            if (sprintWindowTicks > 0) sprintWindowTicks--;
+            if (sneakDown) {
+                sprintWindowTicks = 0;
+                return false;
+            }
+            // 两次按下之间的松键只结束冲刺请求，保留双击窗口。
+            if (!moving) return false;
+            if (sprintDown) {
                 sprintWindowTicks = 0;
                 return true;
             }
-            sprintWindowTicks = SPRINT_WINDOW_TICKS;
+            if (forwardPressed) {
+                if (sprintWindowTicks > 0) {
+                    sprintWindowTicks = 0;
+                    return true;
+                }
+                sprintWindowTicks = SPRINT_WINDOW_TICKS;
+            }
+            return sprinting;
         }
-        return trySprint;
     }
 
     // ==========================================
@@ -461,6 +471,7 @@ public final class ARMSClient {
         if (event == MechaEvent.DODGE) {
             var mc = Minecraft.getInstance();
             if (mc.player == null) return;
+            gaitInput.onDodge();
             float yaw = MechaCameraController.inputYaw(mc);
             var move = movement(mc, yaw);
             events.queueDodge(move.present() ? move : WorldDirection.relative(yaw, 1, 0));

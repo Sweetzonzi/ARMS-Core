@@ -172,6 +172,31 @@ class MechaControlTest {
     }
 
     @Test
+    void standingSlowWalkWorksAcrossGroundModesAndDodgeExitsToJog() {
+        available = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
+        var forward = new WorldDirection(0, 1);
+        var move = MechaConditionSnapshot.builder().moveWorld(forward).facingWorld(forward).build();
+        control.applyConditionSnapshot(move.toBuilder().tryWalk(true).build());
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+        assertEquals(Posture.STAND, control.getCurrentPosture());
+        assertEquals(Gait.CREEP, control.getCurrentGait());
+
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        assertEquals(Posture.STAND, control.getCurrentPosture());
+        assertEquals(Gait.CREEP, control.getCurrentGait());
+
+        control.applyConditionSnapshot(move);
+        control.postEvent(MechaEvent.DODGE);
+        control.frameLogic(DT);
+        assertEquals(Gait.DODGE, control.getCurrentGait());
+        for (int i = 0; i < 10; i++) control.frameLogic(DT);
+        assertEquals(Gait.JOG, control.getCurrentGait());
+    }
+
+    @Test
     void hoverRequiresCreativeGrantAndConsumesJumpUntilReleased() {
         control.postEvent(MechaEvent.TOGGLE_FLY);
         control.frameLogic(DT);

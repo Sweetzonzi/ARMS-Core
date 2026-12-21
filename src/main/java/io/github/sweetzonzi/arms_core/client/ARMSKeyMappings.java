@@ -36,6 +36,11 @@ public final class ARMSKeyMappings {
             GLFW.GLFW_KEY_B,
             CATEGORY);
 
+    /** 切换地面慢走，步行与轮足共用。 */
+    public static final KeyMapping TOGGLE_WALK = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".toggle_walk", KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_CAPS_LOCK, CATEGORY);
+
     public static final KeyMapping CYCLE_LOCOMOTION = new KeyMapping(
             "key." + ARMS.MOD_ID + ".cycle_locomotion", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G, CATEGORY);
@@ -51,6 +56,7 @@ public final class ARMSKeyMappings {
         event.register(SWAP_SHOULDER);
         event.register(DODGE);
         event.register(TOGGLE_PRONE);
+        event.register(TOGGLE_WALK);
         event.register(CYCLE_LOCOMOTION);
     }
 }

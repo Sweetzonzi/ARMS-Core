@@ -1,4 +1,7 @@
 {
+  "key.arms_core.toggle_walk": "Toggle Slow Walk",
+  "message.arms_core.walk_on": "Slow walk enabled",
+  "message.arms_core.walk_off": "Slow walk disabled",
   "key.arms_core.swap_shoulder": "Swap Mecha Camera Shoulder",
   "itemGroup.arms_core": "Example Mod Tab",
   "block.arms_core.example_block": "Example Block",
