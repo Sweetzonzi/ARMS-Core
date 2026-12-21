@@ -9,6 +9,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import net.minecraft.util.Mth;
 import org.jetbrains.annotations.Nullable;
 
@@ -48,6 +49,10 @@ public class MechaMolangContext extends MechMolangContext {
 
     /** 垂直速度 (m/s，正为上升) */
     private volatile float verticalSpeed;
+
+    /** 同一速度样本的三个分量一起发布，供物理线程求方向及复制到各部件。 */
+    private record LocalVelocity(float x, float y, float z) {}
+    private volatile LocalVelocity localVelocity = new LocalVelocity(0, 0, 0);
 
     /** 身体偏航角（度，KCC 绝对朝向） */
     private volatile float bodyYRotation;
@@ -101,6 +106,7 @@ public class MechaMolangContext extends MechMolangContext {
         if (source == this) return;
         groundSpeed = source.groundSpeed;
         verticalSpeed = source.verticalSpeed;
+        localVelocity = source.localVelocity;
         bodyYRotation = source.bodyYRotation;
         yawSpeed = source.yawSpeed;
         headXRotation = source.headXRotation;
@@ -127,6 +133,17 @@ public class MechaMolangContext extends MechMolangContext {
     public void setMotion(float groundSpeed, float verticalSpeed) {
         this.groundSpeed = groundSpeed;
         this.verticalSpeed = verticalSpeed;
+    }
+
+    /**
+     * 把整机世界线速度（m/s，含支撑面运动）投影到控制器的水平朝向。
+     * Minecraft 偏航向右为正，机体左为 (cos, 0, sin)，前为 (-sin, 0, cos)。
+     * 只用采样时的偏航角（度），头部观察、坡度和动画侧倾都不参与投影。
+     */
+    public void setWorldVelocity(float vx, float vy, float vz, float yawDegrees) {
+        double yaw = Math.toRadians(yawDegrees);
+        double sin = Math.sin(yaw), cos = Math.cos(yaw);
+        localVelocity = new LocalVelocity((float) (vx * cos + vz * sin), vy, (float) (vz * cos - vx * sin));
     }
 
     /**
@@ -210,6 +227,34 @@ public class MechaMolangContext extends MechMolangContext {
     @QueryBinding("vertical_speed")
     public double queryVerticalSpeed() {
         return verticalSpeed;
+    }
+
+    /** 局部 X 速度（m/s），向左为正，向右为负。 */
+    @QueryBinding("local_speed_x")
+    public double queryLocalSpeedX() {
+        return localVelocity.x();
+    }
+
+    /** 局部 Y 速度（m/s），向上为正，含升降平台的竖直速度。 */
+    @QueryBinding("local_speed_y")
+    public double queryLocalSpeedY() {
+        return localVelocity.y();
+    }
+
+    /** 局部 Z 速度（m/s），向前为正，倒退为负。 */
+    @QueryBinding("local_speed_z")
+    public double queryLocalSpeedZ() {
+        return localVelocity.z();
+    }
+
+    /** 水平移动相对机头的夹角（度），前 0、左 +90、右 -90、后 180。低于停步阈值时方向归零。 */
+    @QueryBinding("local_move_yaw")
+    public double queryLocalMoveYaw() {
+        var v = localVelocity;
+        float stop = GaitSubGraphs.STOP_SPEED_THRESHOLD;
+        if (v.x() * v.x() + v.z() * v.z() < stop * stop) return 0;
+        float angle = (float) Math.toDegrees(Math.atan2(v.x(), v.z()));
+        return angle == -180f ? 180f : angle;
     }
 
     /** 身体偏航角（度）。 */

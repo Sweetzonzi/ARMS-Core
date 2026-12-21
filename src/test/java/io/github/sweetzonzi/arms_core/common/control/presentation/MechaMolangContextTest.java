@@ -60,6 +60,7 @@ class MechaMolangContextTest {
     /** 本上下文提供的全部无参查询 */
     private static final List<String> ALL_QUERIES = List.of(
             "q.ground_speed", "q.vertical_speed", "q.body_y_rotation", "q.yaw_speed",
+            "q.local_speed_x", "q.local_speed_y", "q.local_speed_z", "q.local_move_yaw",
             "q.head_x_rotation", "q.head_y_rotation",
             "arms.look_yaw", "arms.look_pitch", "ysm.head_yaw", "ysm.head_pitch",
             "q.life_time", "q.is_in_water", "q.is_sneaking");
@@ -69,7 +70,7 @@ class MechaMolangContextTest {
     }
 
     // ==========================================
-    // 第一组：两个运动量
+    // 第一组：速率与局部移动方向
     // ==========================================
 
     @Test
@@ -80,6 +81,60 @@ class MechaMolangContextTest {
         assertEquals(4.5, eval(context, "q.ground_speed"), 1e-9);
         assertEquals(-2.5, eval(context, "q.vertical_speed"), 1e-9);
         assertEquals(4.5, eval(context, "query.ground_speed"), 1e-9, "全名与简写必须同源");
+    }
+
+    @Test
+    void localVelocityUsesBodyYawAndMetresPerSecond() {
+        var context = new MechaMolangContext();
+        // 机体朝世界 -X，左为 +Z。向右前方移动且下落。
+        context.setWorldVelocity(-3f, -2f, -3f, 90f);
+        context.setLookRotation(30f, 90f);
+        assertEquals(-3, eval(context, "q.local_speed_x"), 1e-6);
+        assertEquals(-2, eval(context, "q.local_speed_y"), 1e-6);
+        assertEquals(3, eval(context, "q.local_speed_z"), 1e-6);
+        assertEquals(-45, eval(context, "query.local_move_yaw"), 1e-6);
+
+        context.setWorldVelocity(2f, 0f, 2f, -45f);
+        assertEquals(0, eval(context, "q.local_speed_x"), 1e-6);
+        assertEquals(Math.sqrt(8), eval(context, "q.local_speed_z"), 1e-6);
+        assertEquals(0, eval(context, "q.local_move_yaw"), 1e-6);
+    }
+
+    @Test
+    void localMoveYawDistinguishesStrafingAndBackingUp() {
+        var context = new MechaMolangContext();
+        context.setWorldVelocity(4f, 0f, 0f, 0f);
+        assertEquals(90, eval(context, "q.local_move_yaw"), 1e-6);
+        context.setWorldVelocity(-4f, 0f, 0f, 0f);
+        assertEquals(-90, eval(context, "q.local_move_yaw"), 1e-6);
+        context.setWorldVelocity(0f, 0f, -4f, 0f);
+        assertEquals(-4, eval(context, "query.local_speed_z"), 1e-6);
+        assertEquals(180, eval(context, "q.local_move_yaw"), 1e-6);
+    }
+
+    @Test
+    void localMoveYawIgnoresVerticalMotionAndJitterWithoutClippingVelocity() {
+        var context = new MechaMolangContext();
+        context.setWorldVelocity(0f, 8f, 0f, 180f);
+        assertEquals(0, eval(context, "q.local_move_yaw"));
+        context.setWorldVelocity(0.01f, 8f, 0f, 0f);
+        assertEquals(0, eval(context, "q.local_move_yaw"));
+        assertEquals(0.01, eval(context, "q.local_speed_x"), 1e-6);
+    }
+
+    @Test
+    void partKeepsItsPublishedVelocityUntilTheNextCopy() {
+        var source = new MechaMolangContext();
+        var part = new MechaMolangContext();
+        source.setWorldVelocity(2f, 1f, -2f, 0f);
+        part.copyCoreValuesFrom(source);
+        source.setWorldVelocity(0f, 0f, 0f, 0f);
+        assertEquals(2, eval(part, "q.local_speed_x"), 1e-6);
+        assertEquals(1, eval(part, "q.local_speed_y"), 1e-6);
+        assertEquals(-2, eval(part, "q.local_speed_z"), 1e-6);
+        assertEquals(135, eval(part, "q.local_move_yaw"), 1e-6);
+        part.copyCoreValuesFrom(source);
+        assertEquals(0, eval(part, "q.local_move_yaw"));
     }
 
     @Test

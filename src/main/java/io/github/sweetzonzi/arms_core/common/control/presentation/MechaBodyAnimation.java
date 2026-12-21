@@ -64,14 +64,16 @@ public final class MechaBodyAnimation implements IAnimatable<ArmsCore> {
     /** 服务端物理线程采样控制器的运动与输入。 */
     public void updateServerInputs(MechaControl control, float dt) {
         var body = control.getBody();
-        var velocity = new com.jme3.math.Vector3f();
-        body.getHorizontalVelocity(velocity);
         var location = body.getPhysicsLocation(null);
         position = new Vec3(location.x, location.y, location.z);
         float yaw = (float) Math.toDegrees(body.getCurrentYaw());
         float yawRate = Float.isNaN(previousYaw) ? 0 : Mth.wrapDegrees(yaw - previousYaw) / dt;
         previousYaw = yaw;
         molangContext.setFacing(yaw, yawRate);
+        // DATA_VEL 同步整机世界速度。局部轴用相同基准，步态速率和位移沿用支撑面相对速度。
+        var velocity = body.getLinearVelocity(null);
+        molangContext.setWorldVelocity(velocity.x, velocity.y, velocity.z, yaw);
+        body.getHorizontalVelocity(velocity);
         publishMotion(velocity.x, velocity.y, velocity.z, dt);
     }
 
@@ -91,6 +93,7 @@ public final class MechaBodyAnimation implements IAnimatable<ArmsCore> {
         previousYaw = yaw;
         molangContext.setFacing(yaw, clientYawSpeed);
         var velocity = data.get(ArmsCore.DATA_VEL);
+        molangContext.setWorldVelocity(velocity.x, velocity.y, velocity.z, yaw);
         publishMotion(velocity.x, velocity.y, velocity.z, 1f / TICKS_PER_SECOND);
     }
 
