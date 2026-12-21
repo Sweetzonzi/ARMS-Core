@@ -11,6 +11,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -112,12 +113,11 @@ class MechaStepProfileTest {
 
     /** 只给一次初速度，持续给定通行方向，台架禁用主动加速。检查真实动能变化。 */
     @ParameterizedTest
-    @CsvSource({"false, 5", "false, -5", "true, 5", "true, -4"})
-    void stepExchangesHorizontalKineticAndPotentialEnergy(boolean driving, float vx) {
+    @CsvSource({"5", "-5"})
+    void walkExchangesHorizontalKineticAndPotentialEnergy(float vx) {
         stairs(1, 1f, .5f);
         boolean up = vx > 0f;
         start(up ? -1f : 1f, up ? 0f : .5f);
-        rig.driving = driving;
         rig.setMoveIntent(new WorldDirection(vx, 0f));
         rig.root.setLinearVelocity(new Vector3f(vx, 0f, 0f));
         float g = -rig.root.getGravity(null).y;
@@ -130,6 +130,87 @@ class MechaStepProfileTest {
         assertEquals(up ? -.5f * g : .5f * g, .5f * (v * v - vx * vx), .05f, this::sample);
         assertEquals(0f, rig.root.getLinearVelocity(null).y, .01f, this::sample);
         assertEquals(0f, rig.getLastStepForce().length(), .001f, this::sample);
+    }
+
+    /** 滑行上阶。半砖后是一整段平地，悬挂在平地上也必须能伸到极限。 */
+    @Test void crestCarriesRealMomentumUntilTheBodyFallsBack() {
+        stairs(1, 1f, .5f);
+        start(-.8f, 0f);
+        rig.driving = true;
+        rig.setMoveIntent(new WorldDirection(1, 0));
+        rig.root.setLinearVelocity(new Vector3f(8, 0, 1));
+        float g = -rig.root.getGravity(null).y;
+        boolean climbed = false, reaching = false, tookOff = false, landed = false;
+        for (int i = 0; i < 130; i++) {
+            var pos = rig.root.getPhysicsLocation(null);
+            var v = rig.root.getLinearVelocity(null);
+            rig.prePhysicsTick(DT);
+            assertEquals(pos.y, rig.root.getPhysicsLocation(null).y, 1e-6f, this::sample);
+            var pushed = rig.root.getLinearVelocity(null);
+            var force = rig.getLastStepForce();
+            assertEquals(v.x + force.x * DT / rig.getControllerMass(), pushed.x, .001f);
+            assertEquals(v.y + force.y * DT / rig.getControllerMass(), pushed.y, .001f);
+            assertEquals(1f, pushed.z, .001f);
+            assertTrue(force.y >= 0 && force.x <= .001f, this::sample);
+            if (force.y > 0) {
+                climbed |= pushed.y > 2f && pushed.x < 8f;
+            }
+            if (rig.isSupported()) {
+                if (tookOff) {
+                    if (!landed) assertTrue(v.y < -1f && rig.getLandingSpeed() > 1f, this::sample);
+                    landed = true;
+                } else if (pos.x > .5f && rig.getDriveExtension() > .01f) {
+                    assertTrue(rig.getDriveExtension() <= rig.getDriveTravel());
+                    assertTrue(pushed.y > 0f);
+                    reaching = true;
+                }
+            } else {
+                assertTrue(climbed && reaching && !landed, this::sample);
+                if (!tookOff) {
+                    assertTrue(v.y > 1f, this::sample);
+                    // 计入真实竖直动能。无动力滑行允许非弹性接触损耗，不能再次扣除爬升势能。
+                    float loss = (64f - v.x * v.x - v.y * v.y) / 2f - g * (pos.y - H);
+                    assertTrue(loss >= -.1f && loss < g * .5f, "loss=" + loss);
+                }
+                tookOff = true;
+                assertTrue(rig.getDriveExtension() > rig.getDriveTravel());
+                assertFalse(rig.joint.isSupporting() || rig.isOnGround());
+                assertTrue(Float.isNaN(rig.getSmoothGroundY()));
+                assertEquals(0f, force.length(), .001f);
+            }
+            space.update(DT, 0, 0);
+            if (!rig.isSupported()) assertEquals(v.y - g * DT, rig.root.getLinearVelocity(null).y, .001f);
+            if (landed && pos.x > 6f) break;
+        }
+        assertTrue(landed, this::sample);
+        assertEquals(H + .5f, rig.root.getPhysicsLocation(null).y, .005f);
+    }
+
+    @Test void nextTreadCanCatchTheExtendedWheelsWhileTheBodyIsStillRising() {
+        slab(-5, 0, -1, 0);
+        slab(0, 1, -1, .5f);
+        slab(1, 3, -1, 1f);
+        slab(3, 4, -1, 1.5f);
+        slab(4, 6, -1, 2f);
+        slab(6, 15, -1, 2.5f);
+        start(-.8f, 0f);
+        rig.driving = true;
+        boolean air = false, caught = false;
+        int rises = 0;
+        for (int i = 0; i < 160; i++) {
+            boolean wasAir = !rig.isSupported();
+            tick(7f, 0);
+            if (rig.isSteppedUpThisStep()) rises++;
+            if (!rig.isSupported()) {
+                air = true;
+                assertEquals(0f, rig.getLastStepForce().length());
+            } else if (wasAir && rig.root.getLinearVelocity(null).y > 0f) {
+                caught = true;
+            }
+        }
+        assertTrue(air && caught, this::sample);
+        assertEquals(5, rises, this::sample);
+        assertEquals(2.5f, rig.getGroundY(), .003f, this::sample);
     }
 
     @Test void insufficientMomentumStallsWithoutRollingBack() {
@@ -307,7 +388,7 @@ class MechaStepProfileTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"0.5, 7", "0.5, -4", "0.125, 7", "0.125, -7", "1.0, 4", "1.0, -2.4"})
+    @CsvSource({"0.5, 3", "0.5, -3", "0.125, 7", "0.125, -7", "1.0, 2", "1.0, -1.8"})
     void driveKeepsSupportAcrossStairs(float height, float speed) {
         stairs(4, 1f, height);
         boolean up = speed > 0;
@@ -315,16 +396,22 @@ class MechaStepProfileTest {
         rig.driving = true;
         float previous = rig.getSmoothGroundY();
         int rises = 0;
-        for (int i = 0; i < 4.6f / (Math.abs(speed) * DT); i++) {
+        float peak = 0f;
+        for (int i = 0; i < 360; ++i) {
+            float before = rig.root.getPhysicsLocation(null).y;
             tick(speed, 0f);
             assertTrue(rig.isSupported() && rig.joint.isSupporting(), this::sample);
-            assertEquals(rig.getSmoothGroundY() + H, rig.root.getPhysicsLocation(null).y, .004f, this::sample);
-            assertEquals(0f, rig.root.getLinearVelocity(null).y, .05f, this::sample);
+            float vy = rig.root.getLinearVelocity(null).y;
+            assertEquals(before + vy * DT, rig.root.getPhysicsLocation(null).y, .0001f, this::sample);
+            peak = Math.max(peak, up ? vy : -vy);
             float dy = rig.getSmoothGroundY() - previous;
             assertTrue(Math.abs(dy) < .1f && (up ? dy : -dy) >= -.002f, this::sample);
             if (rig.isSteppedUpThisStep()) rises++;
             previous += dy;
+            float x = rig.root.getPhysicsLocation(null).x;
+            if (up ? x > 4.5f : x < -1.5f) break;
         }
+        assertTrue(peak > .4f, this::sample);
         assertEquals(up ? 4 : 0, rises);
         assertEquals(up ? 4 * height : 0f, previous, .003f, this::sample);
     }
@@ -342,7 +429,8 @@ class MechaStepProfileTest {
             float vy = rig.root.getLinearVelocity(null).y;
             tick(-6f, 0f);
             assertTrue(rig.isSupported() && rig.joint.isSupporting(), this::sample);
-            extendingAtDrop |= ground - rig.getGroundY() > rise * 0.5f && vy > 0.5f;
+            extendingAtDrop |= ground - rig.getGroundY() > rise * 0.5f && rig.getMinRootHeight() > H
+                    && (driving || vy > 0.5f);
         }
         assertTrue(extendingAtDrop, this::sample);
         assertEquals(0f, rig.getSmoothGroundY(), 0.002f);
@@ -388,16 +476,34 @@ class MechaStepProfileTest {
         assertEquals(Math.sqrt(2f * rise / gravity), airborneSteps * DT, .025, this::sample);
     }
 
+    @Test void diagonalExitAtACornerCountsOnlyOneDrop() {
+        slab(-5, 5, -1, 0);
+        var corner = new PhysicsRigidBody(new BoxCollisionShape(2f, .25f, 2f), 0f);
+        corner.setCollisionGroup(CollisionGroups.TERRAIN);
+        corner.setPhysicsLocation(new Vector3f(2, .25f, 2));
+        space.addCollisionObject(corner);
+        var profile = new StepProfile(space, .4f);
+        var v = new Vector3f(-2, 0, -2);
+        var center = new Vector3f(.45f, H, .45f);
+        profile.observeDrop(center, v, v.length(), .5f, 1f, 9.81f, .24f);
+        v.z = -2.1f;
+        profile.observeDrop(center, v, v.length(), .5f, 1f, 9.81f, .24f);
+        center.set(0, H, 0);
+        var slope = new Vector3f();
+        assertEquals(.25f, profile.referenceY(center, .5f, slope), .002f);
+        assertEquals(.75f, slope.length(), .002f);
+    }
+
     @Test void suspensionBridgesTheDeficitAndIgnoresTangentialSpeed() {
         stairs(1, 1f, .5f);
         start(.8f, .5f);
         rig.driving = true;
         boolean extended = false;
         for (int i = 0; i < 40; ++i) {
-            tick(-4f, 7f);
+            tick(-3.5f, 7f);
             assertTrue(rig.isSupported(), this::sample);
             if (Float.isFinite(rig.getRequiredDropExtension())) {
-                assertEquals(.5f - 9.81f / 32f, rig.getRequiredDropExtension(), .003f);
+                assertEquals(.5f - 9.81f / (2f * 3.5f * 3.5f), rig.getRequiredDropExtension(), .003f);
                 assertEquals(.24f, rig.getDropSuspensionTravel(), .001f);
                 extended = true;
             }
@@ -415,16 +521,39 @@ class MechaStepProfileTest {
         rig.offset = offset;
         for (int i = 0; i < 60; i++) tick(0f, 0f);
         boolean airborne = false;
-        for (int i = 0; i < 36; i++) {
-            tick(-4f, 0f);
+        for (int i = 0; i < 42; i++) {
+            tick(-3.6f, 0f);
             airborne |= !rig.isSupported();
-            // 入阶后改变站高，已选择的这一阶不能切换轨迹。
-            if (i == 12) rig.offset = -.4f - offset;
             if (Float.isFinite(rig.getDropSuspensionTravel())) {
                 assertEquals((H + offset) * .2f, rig.getDropSuspensionTravel(), .001f);
             }
         }
         assertEquals(expectAir, airborne, this::sample);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"3.5, false", "4.5, true"})
+    void retractingLegsCannotSpendTheRemainingTravelDuringAClimb(float speed, boolean expectAir) {
+        stairs(1, 1f, .5f);
+        start(-.8f, 0f);
+        rig.driving = true;
+        boolean retracted = false, airborne = false;
+        for (int i = 0; i < 120; ++i) {
+            tick(speed, 0f);
+            if (rig.getDriveExtension() > .04f) {
+                rig.offset = -.4f;
+                retracted = true;
+            }
+            if (Float.isFinite(rig.getDriveTravel())) assertEquals(.24f, rig.getDriveTravel(), .001f);
+            if (!rig.isSupported()) {
+                assertTrue(rig.getDriveExtension() > .24f, this::sample);
+                airborne = true;
+            }
+        }
+        assertTrue(retracted);
+        assertEquals(expectAir, airborne, this::sample);
+        assertTrue(rig.isSupported(), this::sample);
+        assertTrue(Float.isNaN(rig.getDriveTravel()), this::sample);
     }
 
     @Test void switchingToWalkBeforeTheDropRestoresTracking() {
@@ -457,9 +586,12 @@ class MechaStepProfileTest {
         assertEquals(0f, rig.getSmoothGroundY(), .002f);
     }
 
-    @Test void jumpInterruptsTheTransitionBeforeAnyExtraDisplacement() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void jumpInterruptsTheTransitionBeforeAnyExtraDisplacement(boolean driving) {
         stairs(1, 1f, 0.5f);
         start(-0.75f, 0f);
+        rig.driving = driving;
         for (int i = 0; i < 22; i++) tick(3f, 0f);
         var before = rig.root.getPhysicsLocation(null);
         rig.setJumpInput(true, false);
@@ -471,9 +603,12 @@ class MechaStepProfileTest {
         assertTrue(rig.root.getLinearVelocity(null).y > 0f);
     }
 
-    @Test void externalLaunchImmediatelyLeavesTheStep() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void externalLaunchImmediatelyLeavesTheStep(boolean driving) {
         stairs(1, 1f, 0.5f);
         start(-0.75f, 0f);
+        rig.driving = driving;
         for (int i = 0; i < 22; i++) tick(3f, 0f);
         assertTrue(rig.isSupported());
         float y = rig.root.getPhysicsLocation(null).y;

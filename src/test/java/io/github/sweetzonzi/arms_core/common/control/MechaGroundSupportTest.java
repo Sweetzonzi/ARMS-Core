@@ -98,7 +98,7 @@ class MechaGroundSupportTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void activeMotionLiftsHalfSlabWithoutTurningTheRiseIntoVerticalSpeed(boolean driving) {
+    void walkTracksTheSlabAndDriveClimbsWithRealVelocity(boolean driving) {
         var shape = new CompoundCollisionShape();
         shape.addChildShape(new BoxCollisionShape(new Vector3f(20f, 0.5f, 20f)), new Vector3f(0f, -0.5f, 0f));
         shape.addChildShape(new BoxCollisionShape(new Vector3f(20f, 0.25f, 10f)),
@@ -110,7 +110,7 @@ class MechaGroundSupportTest {
         rig.enter();
         step();
         assertTrue(rig.isOnGround());
-        // 台架的 DRIVE 没有动力轮。给足越过半砖的初动能，并按势能差核对末速。
+        // 台架的 DRIVE 没有动力轮。给足越过半砖的初动能，落稳后核对末速。
         float initialSpeed = 4f;
         rig.root.setLinearVelocity(new Vector3f(0f, 0f, initialSpeed));
         rig.setMoveIntent(1f, 0f);
@@ -119,11 +119,13 @@ class MechaGroundSupportTest {
         float lastY = H;
         boolean intermediate = false;
         boolean preview = false;
-        for (int i = 0; i < 38; i++) {
+        for (int i = 0; i < (driving ? 85 : 38); i++) {
+            float before = rig.root.getPhysicsLocation(null).y;
             rig.prePhysicsTick(DT);
             float rootY = rig.root.getPhysicsLocation(null).y;
             assertTrue(rootY - lastY < 0.055f, "半砖应分多步抬升，单步高度差 " + (rootY - lastY));
-            assertEquals(H + rig.getSmoothGroundY(), rootY, 0.002f);
+            if (driving) assertEquals(before, rootY, 1e-6f);
+            else assertEquals(H + rig.getSmoothGroundY(), rootY, 0.002f);
             assertEquals(rig.getSmoothGroundY() + rig.getMinRootHeight(), rig.getLastMinRootY(), 1e-5f);
             preview |= rig.getGroundY() < 0.001f && rig.getSmoothGroundY() > 0.001f;
             intermediate |= rig.getGroundY() > 0.49f && rootY < H + 0.25f;
@@ -140,10 +142,12 @@ class MechaGroundSupportTest {
         float exitSpeed = rig.getLinearVelocity(null).z;
         assertTrue(exitSpeed > 2f, "迈步不能直接抹掉前进速度");
         if (driving) {
-            float expected = (float) Math.sqrt(initialSpeed * initialSpeed + rig.root.getGravity(null).y);
-            assertEquals(expected, exitSpeed, 0.03f);
+            float ideal = (float) Math.sqrt(initialSpeed * initialSpeed + rig.root.getGravity(null).y);
+            assertTrue(exitSpeed <= ideal + .03f, "非弹性支撑不能凭空增加机械能");
+            assertTrue(maxVertical > 1f, "行驶应由真实竖直速度抬升");
+        } else {
+            assertTrue(maxVertical < 0.5f, "步行不得产生向上速度，实际 " + maxVertical);
         }
-        assertTrue(maxVertical < 0.5f, "迈步不得产生向上速度，实际 " + maxVertical);
     }
 
     @Test

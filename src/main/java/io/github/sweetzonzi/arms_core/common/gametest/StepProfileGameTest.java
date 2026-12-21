@@ -69,7 +69,7 @@ public final class StepProfileGameTest {
         class Trace {
             int step, rises;
             float lastRootY = Float.NaN, lastSmoothY;
-            boolean up, down, predicted, airborne, confirmed, landed;
+            boolean up, down, lifted, predicted, airborne, confirmed, landed;
 
             void schedule() {
                 physics.submitDelayedTask(PPhase.POST, 1, () -> {
@@ -125,6 +125,8 @@ public final class StepProfileGameTest {
                 }
                 lastSmoothY = smooth;
                 if (body.isSteppedUpThisStep()) rises++;
+                if (driving && root.z < spawn.z + 3f && body.getLastStepForce().y > 0f
+                        && body.getLinearVelocity(null).y > 1f) lifted = true;
                 if (ground > 0.49f && smooth > 0.1f && smooth < 0.4f) {
                     if (root.z < spawn.z + 3f) up = true;
                     else down = true;
@@ -132,9 +134,9 @@ public final class StepProfileGameTest {
                 if ((root.z > spawn.z + 6f && (!driving || landed)) || step >= 550) {
                     core.writeConditionSnapshot(idle);
                     boolean crossed = root.z > spawn.z + 6f && Math.abs(ground) < 0.01f
-                            && Math.abs(smooth) < 0.01f && up && (driving ? landed : down) && rises == 1;
+                            && Math.abs(smooth) < 0.01f && up && (driving ? lifted && landed : down) && rises == 1;
                     finished.complete(crossed ? "" : "未连续走完半砖 " + root
-                            + " rises=" + rises + " up=" + up + " down=" + down + " landed=" + landed);
+                            + " rises=" + rises + " up=" + up + " lifted=" + lifted + " down=" + down + " landed=" + landed);
                 }
             }
         }

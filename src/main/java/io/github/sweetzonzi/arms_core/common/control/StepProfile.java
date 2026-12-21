@@ -85,19 +85,38 @@ final class StepProfile {
         // 圆柱后缘仍压着上一级时，前方可能已经出现另一条棱。沿已知相邻面继续预览。
         for (var edge : edges) {
             float along = dx * edge.nx + dz * edge.nz;
-            if (Math.abs(highY - edge.highY) <= TOLERANCE && along > 0f
-                    && edge.distance(center) < reach * along) {
+            if (Math.abs(highY - edge.highY) <= TOLERANCE && along > 0f) {
+                if (edge.distance(center) >= reach * along) {
+                    // 按轴预览已覆盖这一层，斜向行程尚未到棱线。转向时也不重复登记相邻立面。
+                    if (Float.isFinite(suspensionTravel)) return;
+                    continue;
+                }
                 if (edge.outOfReach()) return;
                 highY = edge.lowY;
             }
         }
+        // 斜着驶下方块时，按速度方向前探会缩短法线方向的预览距离，机身就来不及自然下落。
+        // 优先探测速度较大的轴。方块角点的两个立面共用同一高踏面，只能计一次落差。
+        if (Float.isFinite(suspensionTravel) && Math.abs(dx) > TOLERANCE && Math.abs(dz) > TOLERANCE) {
+            boolean xFirst = Math.abs(dx) >= Math.abs(dz);
+            float x = Math.signum(dx), z = Math.signum(dz);
+            if (probeDrop(center, velocity, xFirst ? x : 0f, xFirst ? 0f : z,
+                    highY, stepHeight, gravity, suspensionTravel)) return;
+            dx = xFirst ? 0f : x;
+            dz = xFirst ? z : 0f;
+        }
+        probeDrop(center, velocity, dx, dz, highY, stepHeight, gravity, suspensionTravel);
+    }
+
+    private boolean probeDrop(Vector3f center, Vector3f velocity, float dx, float dz, float highY, float stepHeight,
+                              float gravity, float suspensionTravel) {
         float wallY = highY - Math.min(stepHeight * 0.5f, 0.04f);
         from.set(center.x + dx * reach, wallY, center.z + dz * reach);
         to.set(center.x - dx * reach, wallY, center.z - dz * reach);
         var hit = firstTerrain();
-        if (hit == null) return;
+        if (hit == null) return false;
         hit.getHitNormalLocal(normal);
-        if (Math.abs(normal.y) > 0.3f || normal.x * dx + normal.z * dz <= 0f) return;
+        if (Math.abs(normal.y) > 0.3f || normal.x * dx + normal.z * dz <= 0f) return false;
         normal.y = 0f;
         normal.divideLocal(normal.length());
         float nx = normal.x, nz = normal.z;
@@ -113,11 +132,13 @@ final class StepProfile {
             float required = Float.NaN;
             if (Float.isFinite(suspensionTravel)) {
                 float across = velocity.x * nx + velocity.z * nz;
+                if (across <= 0f) return false;
                 float time = 2f * reach / across;
                 required = Math.max(0f, drop - 0.5f * gravity * time * time);
             }
-            remember(center, x, z, nx, nz, lowY, highY, required, suspensionTravel);
+            return remember(center, x, z, nx, nz, lowY, highY, required, suspensionTravel);
         }
+        return false;
     }
 
     /** 沿棱横移时重查当前横截面。两端均须仍然存在，不能凭记忆对已经拆掉的踏面施力。 */

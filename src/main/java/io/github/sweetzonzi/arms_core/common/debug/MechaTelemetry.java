@@ -312,6 +312,9 @@ public final class MechaTelemetry {
                 controller.getGroundProbeTrace().toCsv() + "|traction_legs=" + controller.getTractionLegCount()
                         + "|drop_extension=" + controller.getRequiredDropExtension()
                         + "|suspension_travel=" + controller.getDropSuspensionTravel()
+                        + "|drive_extension=" + controller.getDriveExtension()
+                        + "|drive_travel=" + controller.getDriveTravel()
+                        + "|step_force_y=" + controller.getLastStepForce().y
                         + "|step_force_x=" + controller.getLastStepForce().x
                         + "|step_force_z=" + controller.getLastStepForce().z
                         + "|ground_y=" + controller.getGroundY() + "|smooth_ground_y=" + controller.getSmoothGroundY()
