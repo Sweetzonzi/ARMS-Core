@@ -124,6 +124,16 @@ final class GroundProbe {
         return false;
     }
 
+    /**
+     * 脚底坐标倒置时，从根向下重扫到布放脚底。地面可能位于这两点之间，
+     * 因此允许负间隙，但根上方的面和起点重叠都不能承重。
+     */
+    List<Hit> queryFromRoot(PhysicsSpace space, PhysicsRigidBody owner, AssemblyMotion motion,
+                            Vector3f center, float soleY, float rootHeight, float maxDrop) {
+        return queryShape(space, owner, motion, shape, new Vector3f(center.x, soleY + PROBE_HALF, center.z),
+                IDENTITY, soleY, rootHeight + START_CLEARANCE, rootHeight - EPSILON, maxDrop, null);
+    }
+
     /** 对实际支撑几何保持世界旋转，扫程补足量不计入允许接地距离。 */
     List<Hit> queryShape(PhysicsSpace space, PhysicsRigidBody owner, AssemblyMotion motion,
                          ConvexShape convex, Vector3f center, Quaternion rotation, float soleY,

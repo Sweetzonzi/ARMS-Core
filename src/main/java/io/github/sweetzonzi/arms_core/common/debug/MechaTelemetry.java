@@ -307,7 +307,7 @@ public final class MechaTelemetry {
                 new Vector3f(controller.getLastMinRootY(), controller.getGroundGap(), controller.getPoseRootOffsetY()),
                 null,
                 controller.isSupported() + "/" + controller.isOnGround() + "/" + controller.isMinRootHeightValid(),
-                controller.isLastDriving() ? "DRIVE" : "WALK",
+                control.getCurrentLocomotionMode().name(),
                 dtText, warped + "/" + controller.isSteppedUpThisStep(),
                 controller.getGroundProbeTrace().toCsv() + "|traction_legs=" + controller.getTractionLegCount()
                         + "|drop_extension=" + controller.getRequiredDropExtension()
@@ -318,6 +318,7 @@ public final class MechaTelemetry {
                         + "|step_force_x=" + controller.getLastStepForce().x
                         + "|step_force_z=" + controller.getLastStepForce().z
                         + "|ground_y=" + controller.getGroundY() + "|smooth_ground_y=" + controller.getSmoothGroundY()
+                        + "|pre_probe_bottom_y=" + controller.getPreProbeBottomY()
                         + "|controller_bottom_y=" + controller.getControllerBottomY() + "|root_y=" + rootY
                         + "|pose_root_height=" + controller.getPoseRootHeight()
                         + "|min_root_height=" + (controller.isMinRootHeightValid() ? controller.getMinRootHeight() : Float.NaN)

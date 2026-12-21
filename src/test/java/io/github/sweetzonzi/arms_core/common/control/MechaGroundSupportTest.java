@@ -5,9 +5,11 @@ import com.jme3.bullet.PhysicsSpace;
 import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape;
 import com.jme3.bullet.objects.PhysicsRigidBody;
+import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -107,6 +109,62 @@ class MechaGroundSupportTest {
         for (int i = 0; i < 90; i++) step();
         assertTrue(rig.isSupported());
         assertEquals(H, rig.root.getPhysicsLocation(null).y, 0.01f);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"WALK, 0, 0.969, 0.139", "DRIVE, 0, 0.886, 0.157", "HOVER, 2, 0.885, 0.157"})
+    void soleAboveRootReacquiresFloorWithoutMovingTheBody(LocomotionMode mode, float floorY,
+                                                         float soleHeight, float rootHeight) {
+        var floor = new CompoundCollisionShape();
+        floor.addChildShape(new BoxCollisionShape(4f, 0.5f, 4f), new Vector3f(0f, floorY - 0.5f, 0f));
+        terrain(space, floor);
+        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.setPhysicsLocation(new Vector3f(0f, floorY + soleHeight + H, 0f));
+        rig.enter();
+        rig.warp(rig.getPhysicsLocation(null));
+        float rootY = floorY + rootHeight;
+        rig.root.setPhysicsLocation(new Vector3f(0f, rootY, 0f));
+
+        rig.prePhysicsTick(DT, rig.motion, rig.root, rig.joint, Transform.IDENTITY, 0f, true, true, null,
+                mode, ControllerState.ACTIVE);
+        assertTrue(rig.isSupported(), rig.getGroundProbeTrace()::toString);
+        assertEquals(floorY + soleHeight, rig.getPreProbeBottomY(), 0.001f);
+        assertEquals("sole_rebase", rig.getGroundProbeTrace().path());
+        assertEquals(floorY, rig.getBottomY(), 0.001f);
+        assertEquals(rootY, rig.getLastMinRootY(), 0.001f);
+        assertEquals(rootY, rig.root.getPhysicsLocation(null).y, 1e-5f);
+        space.update(DT, 0, 0);
+        rig.driving = mode == LocomotionMode.DRIVE;
+        for (int i = 0; i < 100; i++) step();
+        assertTrue(rig.isSupported());
+        assertEquals(floorY + H, rig.root.getPhysicsLocation(null).y, 0.01f);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, 0.7", "true, 1.2", "true, 2.1"})
+    void fallingWithInvertedSoleLandsBeforeTheTorsoHits(boolean driving, float height) {
+        var floor = new CompoundCollisionShape();
+        floor.addChildShape(new BoxCollisionShape(4f, 0.5f, 4f), new Vector3f(0f, -0.5f, 0f));
+        terrain(space, floor);
+        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.driving = driving;
+        rig.setPhysicsLocation(new Vector3f(0f, 4.84f + H, 0f));
+        rig.enter();
+        rig.warp(rig.getPhysicsLocation(null));
+        rig.initializeSupportOffset(height - H);
+        rig.root.setPhysicsLocation(new Vector3f(0f, 4f, 0f));
+        rig.root.setLinearVelocity(new Vector3f(0f, -8f, 0f));
+
+        step();
+        assertFalse(rig.isSupported());
+        assertFalse(rig.joint.isSupporting());
+        assertEquals(height, rig.root.getPhysicsLocation(null).y - rig.getBottomY(), 1e-5f);
+        assertTrue(rig.root.getLinearVelocity(null).y < -8f);
+        for (int i = 0; i < 60 && !rig.isSupported(); i++) step();
+        assertTrue(rig.isSupported(), rig.getGroundProbeTrace()::toString);
+        assertTrue(rig.getLandingSpeed() > 8f);
+        assertEquals(0f, rig.getBottomY(), 0.001f);
+        assertEquals(height, rig.root.getPhysicsLocation(null).y, 0.15f);
     }
 
     @ParameterizedTest

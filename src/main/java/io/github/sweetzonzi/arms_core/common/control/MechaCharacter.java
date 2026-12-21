@@ -294,7 +294,12 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 逻辑脚底高度 (m)。接地时取实测支撑面，腾空时随整机质心位移。 */
     @Getter
     private float controllerBottomY;
+    /** 本步地面探测前的逻辑脚底（m），供诊断区分入步偏差和触地修正。 */
+    @Getter
+    private float preProbeBottomY;
     private boolean bottomInitialized;
+    /** 布放姿态的根到脚底距离（m），只在空中脚底与根上下倒置时重建探测区间。 */
+    private float initialRootHeight;
     /** 迈阶时足底迎向立面的边缘相对圆心的偏移，直到足底圆柱接管承重或实测失去覆盖。 */
     private @Nullable Vector3f stepRim;
     @Getter
@@ -385,6 +390,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         this.groundProbe = new GroundProbe(attr);
         this.stepProfile = new StepProfile(physicsSpace, attr.radius());
         this.controllerHalfHeight = attr.height() / 2f;
+        this.initialRootHeight = controllerHalfHeight;
 
         captureSyncState();
         setContactResponse(false);
@@ -500,13 +506,14 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /**
      * 入世前写入由装配支撑几何求得的初始站高偏移（m）。
-     * <p>偏移只参与身体的初始布放和站高请求，探针位置由逻辑脚底决定。</p>
+     * <p>初始站高是脚底坐标失效时的几何基准，空中收腿和 IK 不改变它。</p>
      *
      * @param offset 根相对控制器中心的初始竖直偏移，必须为有限数
      */
     public void initializeSupportOffset(float offset) {
         if (!Float.isFinite(offset)) throw new IllegalArgumentException("offset");
         poseRootOffsetY = offset;
+        initialRootHeight = controllerHalfHeight + offset;
         captureSyncState();
     }
 
@@ -578,6 +585,11 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean wasGrounded = grounded;
         poseRootOffsetY = requestedRootOffsetY;
         float rootY = center.y;
+        // 质心位移只能保持相对高度。脚底一旦高过根，躯干先撞地会让探针永久停在空中。
+        preProbeBottomY = controllerBottomY;
+        boolean rebaseSole = active && riding == null && canSupport && !supported && !trackingDriveStep()
+                && controllerBottomY >= rootY && initialRootHeight > GroundProbe.EPSILON;
+        if (rebaseSole) controllerBottomY = rootY - initialRootHeight;
         center.y = controllerBottomY + controllerHalfHeight;
         boolean adapt = active && riding == null && !hovering;
         float stepHeight = controlAttr.stepHeight(driving);
@@ -587,7 +599,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         prepareSteps(adapt && powered, driving, stepHeight, rootY);
         // 冲坡期间继续核实脚下几何，让下一阶能够接住轮子。几何命中不授予超行程的轮子牵引。
         updateGround(dt, motion, canSupport, supported || trackingDriveStep(),
-                adapt ? Math.min(rootY, center.y) : controllerBottomY);
+                adapt ? Math.min(rootY, center.y) : controllerBottomY, rebaseSole);
         if (trackingDriveStep()) updateDriveContact(rootY);
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
@@ -873,11 +885,11 @@ public class MechaCharacter extends PhysicsRigidBody {
      * 否则单向关节会在空中提前刹车。短时漏检只保留步态，不沿用已消失的平台。
      */
     private void updateGround(float dt, AssemblyMotion motion, boolean canSupport, boolean continuous,
-                              float recoveryTopY) {
+                              float recoveryTopY, boolean rebaseSole) {
         boolean previousGrounded = grounded;
         boolean previousDeckSupport = deckSupport != null;
         boolean mayHold = previousGrounded && !previousDeckSupport;
-        groundProbeState.reset("sole_probe",
+        groundProbeState.reset(rebaseSole ? "sole_rebase" : "sole_probe",
                 continuous, previousGrounded, mayHold);
         deckSupport = null;
         deckVelocity.zero();
@@ -890,12 +902,14 @@ public class MechaCharacter extends PhysicsRigidBody {
             return;
         }
         boolean nearKnownSurface = controllerBottomY < groundY && groundY - controllerBottomY <= RECOVERY_PENETRATION;
-        float querySole = Float.isFinite(groundY) && (continuous || nearKnownSurface)
+        float querySole = !rebaseSole && Float.isFinite(groundY) && (continuous || nearKnownSurface)
                 ? groundY : controllerBottomY;
         float drop = Math.max(GROUND_WINDOW_BELOW, (gravity * dt - velocity.y) * dt + STEP_RISE_MIN);
         if (Float.isFinite(lowerTreadY)) drop = Math.max(drop, querySole - lowerTreadY);
-        List<GroundProbe.Hit> hits = groundProbe.query(space, this, motion, center, querySole, drop,
-                continuous ? querySole : recoveryTopY, riding);
+        List<GroundProbe.Hit> hits = rebaseSole
+                ? groundProbe.queryFromRoot(space, this, motion, center, querySole, initialRootHeight, drop)
+                : groundProbe.query(space, this, motion, center, querySole, drop,
+                        continuous ? querySole : recoveryTopY, riding);
         GroundProbe.Diagnostics diagnostics = groundProbe.lastDiagnostics();
         groundProbeState.startY = diagnostics.startY();
         groundProbeState.endY = diagnostics.endY();
@@ -950,7 +964,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean recovered = best < -GroundProbe.EPSILON;
         if (recovered || Math.abs(querySole - best - lowerTreadY) <= GroundProbe.EPSILON && deckSupport == null) {
             // 修正逻辑脚底。根关节从当前实测站高重新承重，按正常起身速率伸展。
-            groundProbeState.path = recovered ? "sole_recovery" : "lower_tread";
+            if (!rebaseSole) groundProbeState.path = recovered ? "sole_recovery" : "lower_tread";
             controllerBottomY = querySole - best;
             center.y = controllerBottomY + controllerHalfHeight;
         }
