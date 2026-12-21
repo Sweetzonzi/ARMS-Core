@@ -29,6 +29,26 @@ class ArmsFrameTest {
     }
 
     @Test
+    void eyeRequiresBothCoreSubPartAndLocatorWithoutChangingCameraHeight() {
+        var json = JsonParser.parseString("""
+                {"eye":{"sub_part":"head","locator":"viewpoint"}}
+                """).getAsJsonObject();
+        var camera = ArmsFrame.Camera.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
+        assertEquals(0.58f, camera.firstPersonOffsetY());
+        assertEquals(new ArmsFrame.Eye("head", "viewpoint"), camera.eye().orElseThrow());
+        assertEquals(json, ArmsFrame.Camera.CODEC.encodeStart(JsonOps.INSTANCE, camera).getOrThrow());
+        assertTrue(ArmsFrame.Camera.DEFAULT.eye().isEmpty());
+        for (String field : new String[]{"sub_part", "locator"}) {
+            var invalid = json.deepCopy();
+            var eye = invalid.getAsJsonObject("eye");
+            eye.remove(field);
+            assertTrue(ArmsFrame.Camera.CODEC.parse(JsonOps.INSTANCE, invalid).isError());
+            eye.addProperty(field, " ");
+            assertTrue(ArmsFrame.Camera.CODEC.parse(JsonOps.INSTANCE, invalid).isError());
+        }
+    }
+
+    @Test
     void rejectsInvalidCameraOffsets() {
         var json = JsonParser.parseString("""
                 {"first_person_offset_y":"high"}

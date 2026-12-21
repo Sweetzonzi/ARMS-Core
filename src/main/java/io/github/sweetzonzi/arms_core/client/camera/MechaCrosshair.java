@@ -2,8 +2,10 @@ package io.github.sweetzonzi.arms_core.client.camera;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.client.ARMSClient;
 import io.github.sweetzonzi.machine_max.client.input.CameraController;
 import io.github.sweetzonzi.machine_max.util.ScreenProjectionUtil;
+import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.ResourceLocation;
@@ -29,12 +31,16 @@ public final class MechaCrosshair {
     public static void render(RenderGuiLayerEvent.Post event) {
         if (!VanillaGuiLayers.CROSSHAIR.equals(event.getName())) return;
         Minecraft mc = Minecraft.getInstance();
-        if (mc.options.hideGui || !MechaCameraController.hasPosition()
-                || MechaCameraController.activeCore(mc) == null) return;
+        if (mc.options.hideGui) return;
+        var core = MechaCameraController.inputCore(mc);
+        if (core == null) return;
+        boolean firstPerson = mc.options.getCameraType() == CameraType.FIRST_PERSON;
+        if (firstPerson ? !ARMSClient.isAiming(core) : !MechaCameraController.hasPosition()) return;
         GuiGraphics gui = event.getGuiGraphics();
         float x = gui.guiWidth() * .5f;
         float y = gui.guiHeight() * .5f;
         ring(gui, x, y, 16);
+        if (firstPerson) return;
         var point = MechaPicker.eyeHit();
         if (point == null) return;
         float[] offset = ScreenProjectionUtil.worldToScreenOffset(point, mc.gameRenderer.getMainCamera(),

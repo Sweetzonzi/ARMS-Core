@@ -1,7 +1,8 @@
 {
   "core": "torso",
   "camera": {
-    "first_person_offset_y": 0.58
+    "first_person_offset_y": 0.58,
+    "eye": { "sub_part": "head", "locator": "viewpoint" }
   },
   "aim_arm": {
     "sub_part": "chest",

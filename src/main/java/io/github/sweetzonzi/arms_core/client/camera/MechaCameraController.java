@@ -6,6 +6,7 @@ import io.github.sweetzonzi.arms_core.client.ARMSClient;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.machine_max.client.event.ComputeCameraPosEvent;
 import io.github.sweetzonzi.machine_max.client.input.CameraController;
 import net.minecraft.client.Camera;
@@ -36,6 +37,7 @@ public final class MechaCameraController {
     private static final Vector3f SAMPLE = new Vector3f();
     private static int side = 1;
     private static Camera positioned;
+    private static @Nullable ArmsFrame.Eye firstPersonEye;
     // 旋转独立于位置历史。传送和呈现样本短暂缺失不应丢失鼠标输入。
     private static ArmsCore viewOwner;
     private static LocalPlayer viewer;
@@ -111,6 +113,11 @@ public final class MechaCameraController {
      */
     public static @Nullable ArmsCore activeCore(Minecraft mc) {
         return mc.options.getCameraType() == CameraType.THIRD_PERSON_BACK ? controlledCore(mc) : null;
+    }
+
+    /** 第一人称和后置第三人称共用机体操作，只有后置镜头接管鼠标观察角。 */
+    public static @Nullable ArmsCore inputCore(Minecraft mc) {
+        return mc.options.getCameraType() == CameraType.THIRD_PERSON_FRONT ? null : controlledCore(mc);
     }
 
     private static @Nullable ArmsCore controlledCore(Minecraft mc) {
@@ -194,6 +201,7 @@ public final class MechaCameraController {
         Camera camera = event.getCamera();
         if (camera != mc.gameRenderer.getMainCamera()) return;
         positioned = null;
+        firstPersonEye = null;
         if (mc.options.getCameraType() == CameraType.FIRST_PERSON && !camera.isDetached()
                 && camera.getEntity() == mc.player) {
             current = null;
@@ -224,8 +232,29 @@ public final class MechaCameraController {
         if (core == null || !core.lerpPresentationRootPosition((float) event.getPartialTick(), SAMPLE)
                 || !SAMPLE.isFinite()) return;
         var root = new Vec3(SAMPLE.x, SAMPLE.y, SAMPLE.z);
-        var offset = new Vec3(0, core.getCameraSettings().firstPersonOffsetY(), 0);
-        event.setCameraPos(root.add(offset.scale(clip(mc, root, offset))));
+        var settings = core.getCameraSettings();
+        var vertical = new Vec3(0, settings.firstPersonOffsetY(), 0);
+        // 先确定可用视高。贴墙时仅缩短水平偏移，避免镜头向胸口下沉。
+        var position = root.add(vertical.scale(clip(mc, root, vertical)));
+        var eye = settings.eye().orElse(null);
+        if (eye != null) {
+            var sub = core.getCorePart().subParts.get(eye.subPart());
+            if (sub != null && sub.hasLocator(eye.locator())) {
+                // 头部局部 -Z 向前。只绕水平视向摆放眼位，俯仰和关节振动不带动镜头。
+                var local = sub.getLocatorLocalPos(eye.locator());
+                var horizontal = new Vec3(-local.x, 0, -local.z).yRot(-event.getCamera().getYRot() * Mth.DEG_TO_RAD);
+                position = position.add(horizontal.scale(clip(mc, position, horizontal)));
+                firstPersonEye = eye;
+            }
+        }
+        event.setCameraPos(position);
+    }
+
+    /** 仅在主相机成功取得本帧第一人称呈现样本时允许绘制自身。 */
+    public static @Nullable ArmsCore firstPersonCore(Minecraft mc) {
+        if (firstPersonEye == null) return null;
+        var core = controlledCore(mc);
+        return core != null && core.getCameraSettings().eye().orElse(null) == firstPersonEye ? core : null;
     }
 
     /** @return 本帧是否已成功应用机体机位 */

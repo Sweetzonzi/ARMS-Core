@@ -1,5 +1,8 @@
 {
   "core": "torso",
+  "camera": {
+    "eye": { "sub_part": "head", "locator": "viewpoint" }
+  },
   "aim_arm": {
     "sub_part": "chest",
     "connector": "left_shoulder_socket",

@@ -5,6 +5,7 @@ import cn.solarmoon.spark_core.animation.model.origin.OBone;
 import cn.solarmoon.spark_core.animation.renderer.ModelRenderHelperKt;
 import com.mojang.blaze3d.vertex.PoseStack;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -15,6 +16,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Brightness;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Collection;
 
@@ -31,6 +33,12 @@ public final class ArmsBodyRenderer {
      */
     public static void renderBodyParts(PoseStack poseStack, MultiBufferSource buffers, ClientLevel level,
                                        ArmsCore core, Vec3 anchorPosition, float partialTick) {
+        renderBodyParts(poseStack, buffers, level, core, anchorPosition, partialTick, null);
+    }
+
+    /** 仅对本次绘制跳过指定实例，其他成员的同名子部件照常绘制。 */
+    static void renderBodyParts(PoseStack poseStack, MultiBufferSource buffers, ClientLevel level,
+                                ArmsCore core, Vec3 anchorPosition, float partialTick, @Nullable SubPart hidden) {
         poseStack.pushPose();
         poseStack.translate(-anchorPosition.x, -anchorPosition.y, -anchorPosition.z);
         for (var part : core.getPartMap().values()) {
@@ -39,6 +47,7 @@ public final class ArmsBodyRenderer {
             var pose = model.getPose();
             if (pose.getBonePoseList().isEmpty()) continue;
             for (var sub : part.subParts.values()) {
+                if (sub == hidden) continue;
                 var lightPosition = sub.getRenderPosition(partialTick);
                 int light = sampleLight(level, BlockPos.containing(lightPosition));
                 poseStack.pushPose();

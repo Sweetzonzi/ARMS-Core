@@ -70,15 +70,28 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         this(core, parts, connections, autoHeadRotation, locomotion, aimArm, Camera.DEFAULT);
     }
 
-    /** 从呈现根质心沿世界 Y 轴量到第一人称镜头的有符号距离（格）。 */
-    public record Camera(float firstPersonOffsetY) {
+    /** 镜头沿世界 Y 轴相对呈现根偏移（格）。声明眼位的素体在第一人称绘制自身。 */
+    public record Camera(float firstPersonOffsetY, Optional<Eye> eye) {
+        public Camera(float firstPersonOffsetY) {
+            this(firstPersonOffsetY, Optional.empty());
+        }
+
         public static final Camera DEFAULT = new Camera(0.58f);
         public static final Codec<Camera> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 // 避障逐格遍历镜头路径，偏移长度最多取一个维度的最大高度。
                 Codec.floatRange(-DimensionType.Y_SIZE, DimensionType.Y_SIZE)
                         .optionalFieldOf("first_person_offset_y", DEFAULT.firstPersonOffsetY)
-                        .forGetter(Camera::firstPersonOffsetY)
+                        .forGetter(Camera::firstPersonOffsetY),
+                Eye.CODEC.optionalFieldOf("eye").forGetter(Camera::eye)
         ).apply(instance, Camera::new));
+    }
+
+    /** 眼位定位器必须属于核心部件中可整块隐藏的子部件。 */
+    public record Eye(String subPart, String locator) {
+        public static final Codec<Eye> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                NAME.fieldOf("sub_part").forGetter(Eye::subPart),
+                NAME.fieldOf("locator").forGetter(Eye::locator)
+        ).apply(instance, Eye::new));
     }
 
     /** 精瞄从核心部件的驱动端出发，在对侧部件中按骨名寻找手部。伸臂比例按各段实际长度计算。 */
@@ -296,6 +309,19 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         });
         var coreMember = parts.get(core);
         var coreVariant = variants.get(core);
+        camera.eye().ifPresent(eye -> {
+            var sub = coreVariant.subParts.get(eye.subPart());
+            var transform = sub == null ? null : sub.getLocatorTransforms().get(eye.locator());
+            if (transform == null) {
+                throw error("camera.eye 找不到核心部件的眼位：" + coreMember.part() + "/"
+                        + coreMember.variant() + "/" + eye.subPart() + "/" + eye.locator());
+            }
+            var offset = transform.getTranslation();
+            double distance = Math.hypot(offset.x, offset.z);
+            if (!Double.isFinite(distance) || distance > DimensionType.Y_SIZE) {
+                throw error("camera.eye 水平偏移超出镜头避障范围：" + eye.locator());
+            }
+        });
         var candidates = new ArrayList<String>();
         for (var subPart : coreVariant.subParts.entrySet()) {
             for (var subsystem : subPart.getValue().subsystems.entrySet()) {

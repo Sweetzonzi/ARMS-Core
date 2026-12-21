@@ -13,6 +13,7 @@ import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
 import lombok.Getter;
+import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -171,7 +172,7 @@ public final class ARMSClient {
         UUID previous = targetCoreId;
         UUID coreId = player == null || level == null ? null : resolveTargetCore(level, player);
         if (coreId == null || !coreId.equals(previous)) resetInput();
-        var active = MechaCameraController.activeCore(mc);
+        var active = MechaCameraController.inputCore(mc);
         if (active != aimOwner) aimOwner = null;
 
         if (coreId != null) collectAndSend(player, coreId, active);
@@ -256,7 +257,7 @@ public final class ARMSClient {
         if (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_RIGHT || event.getAction() != GLFW.GLFW_PRESS) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.screen != null || mc.getOverlay() != null || mc.options.keyShift.isDown()) return;
-        ArmsCore core = MechaCameraController.activeCore(mc);
+        ArmsCore core = MechaCameraController.inputCore(mc);
         if (core == null) return;
         event.setCanceled(true);
         aimOwner = aimOwner == core || gaitInput.sprinting || core.isSprintGait() ? null : core;
@@ -311,7 +312,7 @@ public final class ARMSClient {
      * 在输入边界一次性转换坐标，换肩与镜头位置不影响方向。
      * @param player 本地玩家，偏航采用世界角度
      * @param coreId 输入接收者
-     * @param active 正在接管后置镜头的机体，其余视角传空
+     * @param active 接受第一人称或后置第三人称操作的机体，其余视角传空
      */
     private static void collectAndSend(LocalPlayer player, UUID coreId, ArmsCore active) {
         Minecraft mc = Minecraft.getInstance();
@@ -343,31 +344,30 @@ public final class ARMSClient {
                     lastWalkToggle ? "message.arms_core.walk_on" : "message.arms_core.walk_off"), true);
         }
         if (gaitInput.sprinting || active != null && active.isSprintGait()) aimOwner = null;
-        // 移动使用镜头偏航，交互与头部共用眼位到相机观察点的方向。
-        Vec3 look = active == null ? player.getLookAngle() : MechaPicker.lookWorld();
+        boolean aiming = isAiming(active);
+        boolean firstPerson = active != null && mc.options.getCameraType() == CameraType.FIRST_PERSON;
+        // 精瞄的眼位射线只供头部与手臂跟随。移动始终使用玩家操作的水平偏航。
+        Vec3 look = Vec3.ZERO;
+        if (firstPerson && aiming) look = MechaPicker.firstPersonAim(mc);
+        else if (active != null && !firstPerson) look = MechaPicker.lookWorld();
         if (look.lengthSqr() == 0) look = player.getLookAngle();
         ArmsCore lookTarget = MechaCoreRegistry.get(player.level(), coreId);
         if (lookTarget != null) {
             float bodyYaw = lookTarget.getSyncedData().get(ArmsCore.DATA_YAW).getY();
             lookTarget.getMechaControl().applyClientLook(look, bodyYaw);
         }
-        var aimFacing = new WorldDirection((float) look.x, (float) look.z);
-        var facing = active == null ? front : isAiming(active)
-                ? (aimFacing.present() ? aimFacing : front) : WorldDirection.NONE;
+        boolean driving = active != null && LocomotionMode.DRIVE.molangName().equals(
+                active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODE));
+        var facing = active == null ? front : requestedFacing(firstPerson, driving, aiming, front, look);
         if (active == null || mc.screen != null) interactionTicks = 0;
         else if (player.isUsingItem() || mc.gameMode != null && mc.gameMode.isDestroying()) interactionTicks = INTERACTION_HOLD;
-        // 瞄准行驶时服务端用 facing 解出键盘两轴。近距离准星有视差，轴基准必须与 move 共用镜头偏航。
-        if (active != null && facing.present()
-                && LocomotionMode.DRIVE.molangName().equals(active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODE))) {
-            facing = front;
-        }
         boolean interacting = interactionTicks > 0;
         if (interacting) interactionTicks--;
-        Vec3 glance = active != null && !isAiming(active) && !interacting
+        Vec3 glance = active != null && !firstPerson && !aiming && !interacting
                 ? MechaPicker.glanceWorld() : Vec3.ZERO;
 
         if (interacting) keyFlags |= MechaInputPayload.BIT_INTERACT;
-        if (isAiming(active)) keyFlags |= MechaInputPayload.BIT_AIM;
+        if (aiming) keyFlags |= MechaInputPayload.BIT_AIM;
         if (jumpDown) keyFlags |= MechaInputPayload.BIT_JUMP;
 
         boolean changed = !hasSentOnce || !move.equals(lastMove) || !facing.equals(lastFacing)
@@ -396,6 +396,16 @@ public final class ARMSClient {
         hasSentOnce = true;
         lastSendMs = System.currentTimeMillis();
         events.sent();
+    }
+
+    /** 自由行驶由移动方向引导车头。只有精瞄驾驶需要传入镜头前轴以解出油门和转向。 */
+    static WorldDirection requestedFacing(boolean firstPerson, boolean driving, boolean aiming,
+                                          WorldDirection front, Vec3 look) {
+        if (driving) return aiming ? front : WorldDirection.NONE;
+        if (firstPerson) return front;
+        if (!aiming) return WorldDirection.NONE;
+        var aimFacing = new WorldDirection((float) look.x, (float) look.z);
+        return aimFacing.present() ? aimFacing : front;
     }
 
     /** 本机步态手势。上行只发当前请求，切换慢走不占用事件序号。 */

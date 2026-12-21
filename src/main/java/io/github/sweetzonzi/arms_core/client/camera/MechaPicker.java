@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.client.camera;
 
 import io.github.sweetzonzi.arms_core.common.control.ArmAim;
 import net.minecraft.util.Mth;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import org.jetbrains.annotations.Nullable;
@@ -35,6 +36,21 @@ public final class MechaPicker {
 
     private MechaPicker() {}
 
+    /** 第一人称精瞄从宿主眼位看向准星目标，保留鼠标直接控制的玩家观察角和原版交互选取。 */
+    public static Vec3 firstPersonAim(Minecraft mc) {
+        var player = mc.player;
+        if (MechaCameraController.firstPersonCore(mc) == null) return player.getLookAngle();
+        var camera = mc.gameRenderer.getMainCamera();
+        Vec3 eye = player.getEyePosition(camera.getPartialTickTime());
+        return cameraTarget(player, camera, ArmAim.VIEW_RANGE).subtract(eye).normalize();
+    }
+
+    private static Vec3 cameraTarget(LocalPlayer player, Camera camera, double range) {
+        Vec3 start = camera.getPosition();
+        Vec3 end = start.add(new Vec3(camera.getLookVector()).scale(range));
+        return ArmAim.trace(player, start, end).getLocation();
+    }
+
     /**
      * @param mc 当前客户端，结果同步写入原版选框和指向实体
      * @param partialTick 插值玩家眼位的刻内比例
@@ -53,8 +69,7 @@ public final class MechaPicker {
 
         // 相机看向远处时也需要准确的会聚方向，空中则使用远端点。
         double range = Math.max(ArmAim.VIEW_RANGE, start.distanceTo(eye) + Math.max(blocks, entities));
-        Vec3 end = start.add(new Vec3(camera.getLookVector()).scale(range));
-        Vec3 target = ArmAim.trace(player, start, end).getLocation();
+        Vec3 target = cameraTarget(player, camera, range);
 
         // 穿过目标表面极小距离，避免恰好停在方块边界时漏选。命中面也取自眼位。
         Vec3 direction = target.subtract(eye).normalize();
