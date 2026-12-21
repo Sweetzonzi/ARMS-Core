@@ -53,6 +53,23 @@ class PoseMotionBufferTest {
     }
 
     @Test
+    void dodgeDirectionFollowsThePresentedPoseAndClearsWithTheGait() {
+        var left = new LogicStateSnapshot(Posture.STAND, Gait.DODGE, Vertical.GROUND, 1f,
+                LocomotionMode.DRIVE, 3, false, DodgeDirection.LEFT);
+        var right = new LogicStateSnapshot(Posture.STAND, Gait.DODGE, Vertical.GROUND, 1f,
+                LocomotionMode.DRIVE, 3, false, DodgeDirection.RIGHT);
+        push(GROUND);
+        push(left);
+        push(right);
+        tick(left);
+        assertSame(left, control.snapshotLogicStateIfChanged(left));
+        push(GROUND);
+        tick(right);
+        assertEquals(right, control.snapshotLogicStateIfChanged(left));
+        tick(GROUND);
+    }
+
+    @Test
     void velocityAndYawFollowThePresentedSampleEvenWhenTheGaitStaysTheSame() {
         push(GROUND);
         var first = new MechaMotionInputs.Sample(2, 0, 0, 0, (float) Math.toRadians(-60));

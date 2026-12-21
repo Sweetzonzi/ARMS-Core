@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.control.state;
 
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
@@ -50,6 +51,10 @@ public final class MechaStateVariableKeys {
     /** 当前水平移动模式（所有姿态共用同一词表） */
     public static final StateVariableKey<Gait> GAIT =
             key("arms_core:gait", Gait.IDLE);
+
+    /** 仅在获准的闪避期间保存相对机体的选片方向。 */
+    public static final StateVariableKey<DodgeDirection> DODGE_DIRECTION =
+            key("arms_core:dodge_direction", DodgeDirection.NONE);
 
     /** 当前垂直模式（仅 stand 和 air 拥有子机） */
     public static final StateVariableKey<Vertical> VERTICAL =

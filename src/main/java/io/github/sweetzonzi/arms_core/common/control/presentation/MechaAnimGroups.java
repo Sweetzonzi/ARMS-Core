@@ -19,6 +19,9 @@ public final class MechaAnimGroups {
     /** 四台姿态状态机的写入层 —— Spark-Core 的 LOCOMOTION(2)。 */
     public static final int LOCOMOTION = AnimGroups.LOCOMOTION;
 
+    /** 整机闪避覆盖姿态和移动，程序性观察在它上方叠加。 */
+    public static final int DODGE = AnimGroups.ACTION;
+
     private MechaAnimGroups() {
     }
 }

@@ -15,9 +15,13 @@ import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimGroups;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMolangContext;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
+import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -34,13 +38,76 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.DODGE_DIRECTION;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.EVENT_TOGGLE_DRIVE;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODE;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODES;
 
 /** 用完整装配验证逐侧失效、整机查询和控制器水平交接。 */
 @GameTestHolder(ARMS.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class LocomotionGameTest {
+    /** 使用实际装配和资源验证动作层，与普通足、轮足的移动层同时播放。 */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 300)
+    public static void regularDodgeOverlaysMovement(GameTestHelper helper) {
+        var done = CompletableFuture.allOf(checkDodge(helper, "regular", LocomotionMode.WALK),
+                checkDodge(helper, "regular_wheel", LocomotionMode.DRIVE));
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待两种腿型的闪避覆盖层"))
+                .thenExecute(done::join).thenSucceed();
+    }
+
+    private static CompletableFuture<Void> checkDodge(GameTestHelper helper, String frame, LocomotionMode mode) {
+        var id = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frame);
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(), id, new Transform());
+        var result = new CompletableFuture<Void>();
+        var level = SparkLevel.getPhysicsLevel(helper.getLevel());
+        level.submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                var control = core.getMechaControl();
+                var vars = control.getLogicStateMachine().getVariables();
+                var presenter = control.getPresentation();
+                vars.set(LOCOMOTION_MODE, mode);
+                MechaStateActions.writePostureFlags(vars, Posture.STAND);
+                MechaStateActions.writeGaitPreservingFlags(vars, Gait.JOG);
+                float dt = 1f / level.getTps();
+                presenter.progress(dt);
+                MechaStateActions.writeGaitPreservingFlags(vars, Gait.DODGE);
+                vars.set(DODGE_DIRECTION, DodgeDirection.LEFT);
+                presenter.progress(dt);
+                level.submitDelayedTask(PPhase.PRE, 2, () -> {
+                    try {
+                        var layers = core.getCorePart().getAnimController().getLayers();
+                        var movement = layers.get(MechaAnimGroups.LOCOMOTION);
+                        var action = layers.get(MechaAnimGroups.DODGE);
+                        if (movement == null || action == null) {
+                            throw new AssertionError(frame + " 闪避缺层 " + presenter.snapshotStates());
+                        }
+                        for (int i = 0; i < level.getTps() / 5; i++) {
+                            presenter.progress(dt);
+                            movement.physicsTick(1f);
+                            action.physicsTick(1f);
+                        }
+                        String knee = mode == LocomotionMode.WALK ? "LeftLowerLeg" : "LeftLowerLegArmor";
+                        if (action.getBoneWeight(knee) != 1f || movement.getBoneWeight(knee) != 1f
+                                || action.snapshotAnimations().size() != 1
+                                || !"drive_idle_dash_L".equals(presenter.snapshotStates().get("presentation.dodge"))) {
+                            throw new AssertionError(frame + " 闪避未覆盖 " + knee + " " + presenter.snapshotStates());
+                        }
+                        result.complete(null);
+                    } catch (RuntimeException | Error error) {
+                        result.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            } catch (RuntimeException | Error error) {
+                result.completeExceptionally(error);
+            }
+            return null;
+        });
+        return result.handle((ignored, error) -> core.disposeBody())
+                .thenCompose(released -> released).thenApply(ignored -> result.join());
+    }
+
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
     public static void oneConnectedWheelLegSuffices(GameTestHelper helper) {
         var id = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular_wheel");

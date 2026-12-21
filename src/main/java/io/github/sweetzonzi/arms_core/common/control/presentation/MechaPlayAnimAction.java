@@ -39,12 +39,17 @@ public final class MechaPlayAnimAction implements StateAction {
     /** 默认片段。步行状态按局部速度选择方向片段，缺片的目标使用默认片段。 */
     private final String animationName;
 
-    /** 进出场过渡时长 (s) */
-    private final float blendTime;
+    private final float blendIn;
+    private final float blendOut;
 
     public MechaPlayAnimAction(String animationName, float blendTime) {
+        this(animationName, blendTime, blendTime);
+    }
+
+    MechaPlayAnimAction(String animationName, float blendIn, float blendOut) {
         this.animationName = animationName;
-        this.blendTime = blendTime;
+        this.blendIn = blendIn;
+        this.blendOut = blendOut;
     }
 
     @Override
@@ -64,7 +69,7 @@ public final class MechaPlayAnimAction implements StateAction {
             OAnimation animation = direction == WalkDirection.FORWARD ? null : machine.findAnimation(target, direction.clip);
             if (animation == null) animation = resolveClip(machine, target, animationName);
             if (animation == null) continue;
-            machine.getActiveAnimInstances().add(play(machine, target, animation, blendTime, blendTime, 0));
+            machine.getActiveAnimInstances().add(play(machine, target, animation, blendIn, blendOut, 0));
         }
     }
 
@@ -140,6 +145,6 @@ public final class MechaPlayAnimAction implements StateAction {
 
     @Override
     public String toString() {
-        return "MechaPlayAnim(" + animationName + ", blend=" + blendTime + ")";
+        return "MechaPlayAnim(" + animationName + ", in=" + blendIn + ", out=" + blendOut + ")";
     }
 }

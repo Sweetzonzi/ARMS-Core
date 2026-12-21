@@ -12,6 +12,7 @@ import cn.solarmoon.spark_core.animation.state.MultiAnimStateMachine;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
@@ -69,6 +70,12 @@ class DirectionalWalkTest {
     private final StateVariableContainer vars = new StateVariableContainer();
     private final Target regular = new Target();
     private final Target forwardOnly = new Target();
+    private final MultiAnimStateMachine dodge = new MultiAnimStateMachine(MechaPresentationGraphs.DODGE,
+            List.of(regular, forwardOnly), () -> context, null, null, MechaAnimGroups.DODGE, Map.of(), vars, null) {
+        @Override public OAnimation findAnimation(IAnimatable<?> target, String name) {
+            return target == regular ? clips.get(name) : null;
+        }
+    };
     private final MultiAnimStateMachine stand = new MultiAnimStateMachine(MechaPresentationGraphs.STAND,
             List.of(regular, forwardOnly), () -> context, null, null, MechaAnimGroups.LOCOMOTION, Map.of(), vars, null) {
         @Override public OAnimation findAnimation(IAnimatable<?> target, String name) {
@@ -82,12 +89,14 @@ class DirectionalWalkTest {
         MechaStateActions.writeGaitPreservingFlags(vars, gait);
         vars.set(LOCOMOTION_MODE, LocomotionMode.WALK);
         stand.reset();
+        dodge.reset();
     }
 
     private void step(float x, float z) {
         context.setWorldVelocity(x, 0, z, 0);
         WalkDirection.advance(stand, context, false);
         stand.progress(1f / 60);
+        dodge.progress(1f / 60);
         for (var target : List.of(regular, forwardOnly)) {
             target.controller.getLayers().values().forEach(layer -> layer.physicsTick(1f));
         }
@@ -165,6 +174,69 @@ class DirectionalWalkTest {
                 assertSame(clips.get(prefix + legacy), stand.getActiveAnimInstances().getLast().getOrigin());
             }
         }
+    }
+
+    @Test
+    void dodgeOverlaysBothModesWithoutRestartingLocomotion() {
+        start(Gait.JOG);
+        var directions = Map.of(DodgeDirection.FORWARD, "F", DodgeDirection.BACK, "B",
+                DodgeDirection.LEFT, "L", DodgeDirection.RIGHT, "R");
+        for (var mode : LocomotionMode.GROUND_MODES) {
+            vars.set(LOCOMOTION_MODE, mode);
+            for (var entry : directions.entrySet()) {
+                for (int i = 0; i < 12; i++) step(0, 2);
+                var base = stand.getActiveAnimInstances().getFirst();
+                float time = base.getTime();
+                MechaStateActions.writeGaitPreservingFlags(vars, Gait.DODGE);
+                vars.set(DODGE_DIRECTION, entry.getKey());
+                step(0, 2);
+                assertEquals(1, dodge.getActiveAnimInstances().size(), "缺片的部件保持底层动作");
+                var overlay = dodge.getActiveAnimInstances().getFirst();
+                assertSame(clips.get("drive_idle_dash_" + entry.getValue()), overlay.getOrigin());
+                assertEquals(MechaAnimGroups.DODGE, overlay.getGroup());
+                assertTrue(overlay.getGroup() > base.getGroup());
+                for (int i = 0; i < 23; i++) step(-2, 1);
+                assertSame(overlay, dodge.getActiveAnimInstances().getFirst());
+                assertSame(base, stand.getActiveAnimInstances().getFirst());
+                assertTrue(base.getTime() > time);
+                var layer = regular.controller.getLayers().get(MechaAnimGroups.DODGE);
+                for (var bone : List.of("Root", "MAllBody", "MUpBody", "DownBody", "LeftLowerLeg",
+                        "RightLowerLeg", "LeftFoot", "RightFoot", "LeftLowerLegArmor", "RightLowerLegArmor")) {
+                    assertEquals(1f, layer.getBoneWeight(bone), 1e-5, bone);
+                }
+                MechaStateActions.writeGaitPreservingFlags(vars, Gait.JOG);
+                vars.set(DODGE_DIRECTION, DodgeDirection.NONE);
+                step(0, 2);
+                assertEquals(AnimState.EXIT, overlay.getState());
+                assertEquals("inactive", dodge.getCurrentNode().getName());
+                var tail = new java.util.ArrayList<>(List.of(overlay));
+                float atExit = overlay.getTime();
+                for (int i = 0; i < 12; i++) {
+                    MechaAnimPresenter.advanceRecovery(tail, 1f / 60);
+                    step(0, 2);
+                    if (i == 2) assertTrue(overlay.getTime() > atExit && overlay.getCurrentWeight() < 1f);
+                }
+                assertTrue(tail.isEmpty());
+                assertTrue(layer.snapshotAnimations().isEmpty());
+                assertSame(base, stand.getActiveAnimInstances().getFirst());
+            }
+        }
+    }
+
+    @Test
+    void trackingDuringDodgeUsesCurrentDirectionAndStunInterruptsIt() {
+        start(Gait.DODGE);
+        step(0, 0);
+        assertTrue(dodge.getActiveAnimInstances().isEmpty());
+        vars.set(DODGE_DIRECTION, DodgeDirection.LEFT);
+        step(0, 0);
+        assertSame(clips.get("drive_idle_dash_L"), dodge.getActiveAnimInstances().getFirst().getOrigin());
+        vars.set(DODGE_DIRECTION, DodgeDirection.BACK);
+        step(0, 0);
+        assertSame(clips.get("drive_idle_dash_B"), dodge.getActiveAnimInstances().getFirst().getOrigin());
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.STUN);
+        step(0, 0);
+        assertTrue(dodge.getActiveAnimInstances().isEmpty());
     }
 
     @Test

@@ -186,6 +186,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.FLOAT);
     public static final EntityDataAccessor<Boolean> DATA_AIR_CONFIRMED =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.BOOLEAN);
+    public static final EntityDataAccessor<Byte> DATA_DODGE_DIRECTION =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.BYTE);
 
     /**
      * 全部 accessor 的标签与默认值，供构造器一次性定义。
@@ -208,6 +210,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         DEFAULT_VALUES.put(DATA_DRIVE_PHASE, "GROUND");
         DEFAULT_VALUES.put(DATA_DRIVE_PHASE_TIME, 0f);
         DEFAULT_VALUES.put(DATA_AIR_CONFIRMED, false);
+        DEFAULT_VALUES.put(DATA_DODGE_DIRECTION, (byte) 0);
     }
 
     // ═══════════════════════════════════════════════

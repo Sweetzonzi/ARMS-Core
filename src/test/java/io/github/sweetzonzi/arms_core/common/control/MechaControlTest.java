@@ -8,6 +8,7 @@ import com.jme3.bullet.collision.shapes.CollisionShape;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
@@ -575,6 +576,33 @@ class MechaControlTest {
     // ═══════════════════════════════════════════════
     // 事件 latch（跨线程投递 → 帧首消费）
     // ═══════════════════════════════════════════════
+
+    @Test
+    void dodgeDirectionIsRelativeToTheBodyAndOnlyChangesOnAnAcceptedDodge() {
+        for (float yaw : new float[]{0, 90, -45, 180}) {
+            assertEquals(DodgeDirection.LEFT, DodgeDirection.relativeTo(WorldDirection.relative(yaw, 0, 1), yaw));
+            assertEquals(DodgeDirection.RIGHT, DodgeDirection.relativeTo(WorldDirection.relative(yaw, 0, -1), yaw));
+            assertEquals(DodgeDirection.BACK, DodgeDirection.relativeTo(WorldDirection.relative(yaw, -1, 0), yaw));
+            assertEquals(DodgeDirection.FORWARD, DodgeDirection.relativeTo(WorldDirection.relative(yaw, 1, 1), yaw));
+        }
+        for (var direction : DodgeDirection.values()) assertEquals(direction, DodgeDirection.fromId(direction.id()));
+        assertEquals(DodgeDirection.NONE, DodgeDirection.fromId((byte) 127));
+
+        applyInputWithView(0, 0, 90);
+        control.frameLogic(DT);
+        control.postDodge(WorldDirection.relative(90, 0, -1));
+        control.frameLogic(DT);
+        var first = control.snapshotLogicState();
+        assertEquals(Gait.DODGE, first.gait());
+        assertEquals(DodgeDirection.RIGHT, first.dodgeDirection());
+        applyInputWithView(1, 0, -60);
+        control.postDodge(WorldDirection.relative(-60, 0, 1));
+        control.frameLogic(DT);
+        assertEquals(DodgeDirection.RIGHT, control.snapshotLogicStateIfChanged(first).dodgeDirection());
+        for (int i = 0; i < 10; i++) control.frameLogic(DT);
+        assertEquals(DodgeDirection.NONE, control.snapshotLogicState().dodgeDirection());
+        assertEquals(Gait.JOG, control.getCurrentGait());
+    }
 
     @Test
     void postEventReachesStateMachineInNextFrame() {

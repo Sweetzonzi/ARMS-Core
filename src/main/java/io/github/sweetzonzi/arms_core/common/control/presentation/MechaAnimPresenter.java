@@ -37,7 +37,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 机娘表现层编排器 —— 常驻并行动画层与四台姿态状态机的持有者与推进者。
+ * 机娘表现层编排器 —— 常驻并行动画层、姿态和闪避状态机的持有者与推进者。
  * <p>
  * {@link io.github.sweetzonzi.arms_core.common.control.MechaControl#finishPhysicsStep} 在物理线程
  * 推进表现图，条件读取本步已提交的逻辑状态。
@@ -67,7 +67,7 @@ import java.util.Map;
  */
 public final class MechaAnimPresenter {
 
-    private static final List<String> POSTURE_MACHINE_NAMES = List.of("stand", "air", "water", "crouch");
+    private static final List<String> MACHINE_NAMES = List.of("stand", "air", "water", "crouch", "dodge");
 
     /** 四台姿态状态机与逻辑层共用的变量容器 */
     private final StateVariableContainer variables;
@@ -83,8 +83,11 @@ public final class MechaAnimPresenter {
     /** 物理线程持有的目标快照。组成同步可以发布同 UUID 的新部件实例。 */
     private List<IAnimatable<?>> activeTargets = List.of();
 
-    /** 四台姿态状态机，按 {@link MechaPresentationGraphs#all()} 的顺序 */
-    private final List<MultiAnimStateMachine> postureMachines = new ArrayList<>(4);
+    /** 姿态与闪避状态机，按 {@link MechaPresentationGraphs#all()} 的顺序 */
+    private final List<MultiAnimStateMachine> machines = new ArrayList<>(MACHINE_NAMES.size());
+
+    /** Spark 在退出混合时只推进权重。闪避收势需要同步推进关键帧。 */
+    private final List<AnimInstance> recovering = new ArrayList<>();
 
     /** 常驻层实例；与姿态机同寿命，资源失效时一并清空 */
     private final List<AnimInstance> persistentInstances = new ArrayList<>();
@@ -183,13 +186,14 @@ public final class MechaAnimPresenter {
         if (!started) start(current, standard);
 
         syncPartContexts(current);
-        for (MultiAnimStateMachine machine : postureMachines) {
+        for (MultiAnimStateMachine machine : machines) {
             if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND
                     && molangContext instanceof MechaMolangContext context) {
                 WalkDirection.advance(machine, context, reset);
             }
             machine.progress(dt);
         }
+        advanceRecovery(recovering, dt);
         for (IAnimatable<?> target : current) {
             if (!(target instanceof AbstractPart<?>)) target.getAnimController().physTick();
         }
@@ -247,7 +251,7 @@ public final class MechaAnimPresenter {
         OAnimationSet fallbackAnimations = findCentralFallback(readyTargets);
 
         startPersistentLayers(readyTargets, fallbackAnimations);
-        startPostureMachines(readyTargets, fallbackAnimations);
+        startMachines(readyTargets, fallbackAnimations);
         if (autoHeadRotation) startHeadLayer(readyTargets, standard);
         captureResourceStamps(readyTargets);
         started = true;
@@ -309,25 +313,25 @@ public final class MechaAnimPresenter {
     }
 
     /**
-     * 建四台姿态状态机。
+     * 建立姿态和动作状态机。
      * <p>
      * 姿态图通过 {@link MultiAnimStateMachine} 启动整机片段。AllBody 的各部件共享混合输出。
      * <p>
      * 变量与标签容器传的是 {@link #variables} / {@link #tags}（外部实例），不是 null：
      * 传 null 会让控制器自建一个空容器，条件就读不到逻辑层写下的值。
      */
-    private void startPostureMachines(List<IAnimatable<?>> readyTargets, @Nullable OAnimationSet fallbackAnimations) {
+    private void startMachines(List<IAnimatable<?>> readyTargets, @Nullable OAnimationSet fallbackAnimations) {
         List<StateMachineGraph> graphs = MechaPresentationGraphs.all();
         for (int i = 0; i < graphs.size(); i++) {
             StateMachineGraph graph = graphs.get(i);
-            String machineName = "presentation." + POSTURE_MACHINE_NAMES.get(i);
+            String machineName = "presentation." + MACHINE_NAMES.get(i);
             MultiAnimStateMachine machine = new MultiAnimStateMachine(
                     graph,
                     readyTargets,
                     () -> molangContext,
                     fallbackAnimations,
                     humanoidAnimations,
-                    MechaAnimGroups.LOCOMOTION,
+                    graph == MechaPresentationGraphs.DODGE ? MechaAnimGroups.DODGE : MechaAnimGroups.LOCOMOTION,
                     Map.of(),
                     variables,
                     tags) {
@@ -348,12 +352,18 @@ public final class MechaAnimPresenter {
 
                 @Override
                 public void onExit(StateNode node) {
+                    if (graph == MechaPresentationGraphs.DODGE) {
+                        for (var anim : getActiveAnimInstances()) {
+                            anim.setWeight(anim.getCurrentWeight());
+                            recovering.add(anim);
+                        }
+                    }
                     traceHook.onExit(node);
                     super.onExit(node);
                 }
             };
             machine.reset();
-            postureMachines.add(machine);
+            machines.add(machine);
         }
     }
 
@@ -384,15 +394,28 @@ public final class MechaAnimPresenter {
         return false;
     }
 
+    /** 退出权重由 Spark 推进，收势时间最多推进到片段末帧。 */
+    static void advanceRecovery(List<AnimInstance> instances, float dt) {
+        for (int i = instances.size() - 1; i >= 0; i--) {
+            var anim = instances.get(i);
+            if (anim.getState() == AnimState.IDLE) {
+                instances.remove(i);
+            } else if (anim.getState() == AnimState.EXIT) {
+                anim.setTime(Math.min(anim.getMaxLength(), anim.getTime() + dt * anim.getSpeed()));
+            }
+        }
+    }
+
     /** 物理线程撤销整机持有的实例，保留部件本地控制器。 */
     private void stopLayers() {
-        for (MultiAnimStateMachine machine : postureMachines) {
+        for (MultiAnimStateMachine machine : machines) {
             if (machine.isStarted()) machine.stop();
         }
         for (AnimInstance instance : persistentInstances) {
             if (instance.getState() != AnimState.IDLE) instance.exit();
         }
-        postureMachines.clear();
+        machines.clear();
+        recovering.clear();
         persistentInstances.clear();
         resourceStamps.clear();
         humanoidAnimations = OAnimationSet.getEMPTY();
@@ -419,8 +442,8 @@ public final class MechaAnimPresenter {
     /** 各姿态机的活跃实例总数。整机广播时，每个能找到片段的目标各有一份实例。 */
     public int activePostureInstanceCount() {
         int count = 0;
-        for (MultiAnimStateMachine machine : postureMachines) {
-            count += machine.getActiveAnimInstances().size();
+        for (MultiAnimStateMachine machine : machines) {
+            if (machine.getAnimGroup() == MechaAnimGroups.LOCOMOTION) count += machine.getActiveAnimInstances().size();
         }
         return count;
     }
@@ -430,16 +453,16 @@ public final class MechaAnimPresenter {
         return persistentInstances.size();
     }
 
-    /** 当前四台表现图节点名，资源尚未就绪时标记为 not_ready。 */
+    /** 当前姿态与动作图节点名，资源尚未就绪时标记为 not_ready。 */
     public Map<String, String> snapshotStates() {
         Map<String, String> states = new LinkedHashMap<>();
-        for (int i = 0; i < POSTURE_MACHINE_NAMES.size(); i++) {
-            String machineName = "presentation." + POSTURE_MACHINE_NAMES.get(i);
-            if (i >= postureMachines.size()) {
+        for (int i = 0; i < MACHINE_NAMES.size(); i++) {
+            String machineName = "presentation." + MACHINE_NAMES.get(i);
+            if (i >= machines.size()) {
                 states.put(machineName, "not_ready");
                 continue;
             }
-            MultiAnimStateMachine machine = postureMachines.get(i);
+            MultiAnimStateMachine machine = machines.get(i);
             states.put(machineName, machine.isStarted()
                     ? machine.getCurrentNode().getName() : "<inactive>");
         }

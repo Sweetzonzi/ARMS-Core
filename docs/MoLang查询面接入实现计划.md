@@ -27,7 +27,7 @@
 | 事实 | 内容 | 证据 |
 |------|------|------|
 | 动画体缓存求值上下文 | AllBody 的每个动画体构造时创建一个 `MechaMolangContext` | `common/control/presentation/MechaBodyAnimation.java#molangContext` |
-| presenter 用的就是这个上下文 | `MechaAnimPresenter` 在建立四台姿态机时取 `readyTargets.get(0).getMolangContext()` 作为 `contextProvider`，所以换掉它的实现类即可同时作用于**图条件**与**骨骼 molang** | `common/control/presentation/MechaAnimPresenter.java#molangContext`、`common/control/presentation/MechaAnimPresenter.java#startPostureMachines` |
+| presenter 用的就是这个上下文 | `MechaAnimPresenter` 在建立姿态机和闪避机时取 `readyTargets.get(0).getMolangContext()` 作为 `contextProvider`，所以换掉它的实现类即可同时作用于**图条件**与**骨骼 molang** | `common/control/presentation/MechaAnimPresenter.java#molangContext`、`common/control/presentation/MechaAnimPresenter.java#startMachines` |
 | 客户端运动数据 | 速度、身体朝向和根刚体转速随呈现位姿取样 | `common/control/presentation/MechaMotionInputs.java#updateClientInputs`、`common/control/presentation/PoseMotionBuffer.java#presentedMotion` |
 | 速度已经同步好了 | `DATA_VEL` 是 `Vector3f`，服务端每 tick 由刚体的线速度写入，单位 m/s（`DATA_POS` / `DATA_YAW` 同批） | `common/ArmsCoreServerEvents.java#syncToClients`、`common/ArmsCore.java#DATA_VEL` |
 | 客户端没有宿主实体 | `ArmsCore.host` 在客户端恒为 `null`（绑定关系只在服务端），因此 `head_*_rotation` / `is_in_water` 一类查询在客户端没有现成的源头，见 §6 | `common/ArmsCore.java#host` |

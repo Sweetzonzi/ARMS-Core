@@ -8,6 +8,7 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
@@ -165,7 +166,8 @@ public final class ArmsCoreServerEvents {
         LocomotionMode mode = LocomotionMode.fromMolangName(data.get(ArmsCore.DATA_LOCOMOTION_MODE));
         if (posture == null || gait == null || vertical == null || mode == null) return null;
         return new MechaControl.LogicStateSnapshot(posture, gait, vertical, data.get(ArmsCore.DATA_ENERGY),
-                mode, data.get(ArmsCore.DATA_LOCOMOTION_MODES), data.get(ArmsCore.DATA_AIR_CONFIRMED));
+                mode, data.get(ArmsCore.DATA_LOCOMOTION_MODES), data.get(ArmsCore.DATA_AIR_CONFIRMED),
+                DodgeDirection.fromId(data.get(ArmsCore.DATA_DODGE_DIRECTION)));
     }
 
     /** 以根部件的主线程位置为准，同一次换算同时用于宿主和网络同步。 */
@@ -189,7 +191,7 @@ public final class ArmsCoreServerEvents {
         core.getSyncedData().set(ArmsCore.DATA_HEAD, control.getHeadRotation());
         applyPoseToHost(core, yawDegrees, position, velocity);
 
-        // 逻辑层七项：主线程不得读 StateVariableContainer，只读物理线程发布的不可变快照
+        // 主线程只读物理线程发布的不可变快照。
         var motion = core.drainMotion();
         MechaControl.LogicStateSnapshot state = motion.state();
         if (state != null) {
@@ -200,6 +202,7 @@ public final class ArmsCoreServerEvents {
             core.getSyncedData().set(ArmsCore.DATA_LOCOMOTION_MODE, state.locomotionMode().molangName());
             core.getSyncedData().set(ArmsCore.DATA_LOCOMOTION_MODES, state.availableModes());
             core.getSyncedData().set(ArmsCore.DATA_AIR_CONFIRMED, state.airConfirmed());
+            core.getSyncedData().set(ArmsCore.DATA_DODGE_DIRECTION, state.dodgeDirection().id());
         }
 
         // 宿主实体的冲刺旗标与逻辑层同源：原版对它的三处消费（视野缩放、攻击击退、疾跑速度修饰符）

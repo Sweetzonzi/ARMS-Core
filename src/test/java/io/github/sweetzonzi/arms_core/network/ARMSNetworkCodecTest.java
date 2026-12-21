@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.network;
 
 import net.minecraft.world.phys.Vec3;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
@@ -131,7 +132,8 @@ class ARMSNetworkCodecTest {
         // 用真实的 ArmsCore accessor 构造两条数据：id 与序列化器都来自实际字段表
         List<SynchedEntityData.DataValue<?>> dirty = List.of(
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(1.5f, -2.5f, 3.5f)),
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_POSTURE, "crouch"));
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_POSTURE, "crouch"),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_DODGE_DIRECTION, DodgeDirection.LEFT.id()));
         var connector = new AssemblySync.Connector(6, List.of(new SynchedEntityData.DataValue<>(
                 0, net.minecraft.network.syncher.EntityDataSerializers.FLOAT, 0f)));
         var member = new AssemblySync.Entry(103, List.of(dirty.getFirst()), List.of(connector), 0.5f, null);
@@ -148,11 +150,13 @@ class ARMSNetworkCodecTest {
         assertEquals(original.events(), decoded.events());
         assertTrue(decoded.reset());
         assertEquals(0, buffer.readableBytes());
-        assertEquals(2, decoded.dirty().size());
+        assertEquals(3, decoded.dirty().size());
         assertEquals(ArmsCore.DATA_POS.id(), decoded.dirty().get(0).id());
         assertEquals(new Vector3f(1.5f, -2.5f, 3.5f), decoded.dirty().get(0).value());
         assertEquals(ArmsCore.DATA_POSTURE.id(), decoded.dirty().get(1).id());
         assertEquals("crouch", decoded.dirty().get(1).value());
+        assertEquals(ArmsCore.DATA_DODGE_DIRECTION.id(), decoded.dirty().get(2).id());
+        assertEquals(DodgeDirection.LEFT.id(), decoded.dirty().get(2).value());
     }
 
     @Test
@@ -217,10 +221,11 @@ class ARMSNetworkCodecTest {
     void createPayloadCarriesFullInitialState() {
         List<SynchedEntityData.DataValue<?>> initial = List.of(
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_YAW, new Rotations(0f, 90f, 0f)),
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_GAIT, "sprint"),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_GAIT, "dodge"),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_ENERGY, 42f),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_LOCOMOTION_MODE, "drive"),
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_LOCOMOTION_MODES, 3));
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_LOCOMOTION_MODES, 3),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_DODGE_DIRECTION, DodgeDirection.BACK.id()));
         ArmsCoreCreatePayload original = new ArmsCoreCreatePayload(
                 ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse("minecraft:overworld")),
                 UUID.randomUUID(), 42, initial, new net.minecraft.nbt.CompoundTag());
@@ -233,7 +238,9 @@ class ARMSNetworkCodecTest {
         assertEquals(original.coreId(), decoded.coreId());
         assertEquals(42, decoded.hostEntityId());
         assertNotNull(decoded.initial());
-        assertEquals(5, decoded.initial().size());
+        assertEquals(6, decoded.initial().size());
+        assertEquals("dodge", decoded.initial().get(1).value());
+        assertEquals(DodgeDirection.BACK.id(), decoded.initial().get(5).value());
         assertEquals("drive", decoded.initial().get(3).value());
         assertEquals(3, decoded.initial().get(4).value());
         assertEquals(42f, decoded.initial().get(2).value());
@@ -284,7 +291,7 @@ class ARMSNetworkCodecTest {
 
     @Test
     void fieldTableHasContiguousAppendOnlyIds() {
-        // 字段表只允许在末尾追加：id 必须是 [0, 13) 且互不相同。
+        // 字段表只允许在末尾追加，id 从零开始连续递增。
         // 中间插入或删除会让其后的 id 全部平移，双端线上格式静默错配
         int[] ids = {
                 ArmsCore.DATA_POS.id(),
@@ -300,6 +307,7 @@ class ARMSNetworkCodecTest {
                 ArmsCore.DATA_DRIVE_PHASE.id(),
                 ArmsCore.DATA_DRIVE_PHASE_TIME.id(),
                 ArmsCore.DATA_AIR_CONFIRMED.id(),
+                ArmsCore.DATA_DODGE_DIRECTION.id(),
         };
         for (int expected = 0; expected < ids.length; expected++) {
             assertEquals(expected, ids[expected],

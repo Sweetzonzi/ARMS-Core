@@ -6,6 +6,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateTransition;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition;
@@ -14,12 +15,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.*;
 import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition.*;
 
 /**
- * 四台姿态表现层状态机的图（纯数据常量）。
+ * 四台互斥的姿态机与独立的闪避覆盖机。
  * <p>
  * 与逻辑层状态图（{@code common/control/state/preset/}）是两套独立的东西：逻辑层由输入与环境推进，
  * 产出姿态、步态、垂直状态和运动模式，表现图读取共享变量，
@@ -39,7 +41,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  * AIR / WATER / CROUCH 的活跃态条件覆盖各自姿态的状态。
  *
  * <h3>未映射的 gait</h3>
- * {@code DODGE} / {@code STUN} / {@code HARD_LAND} 不设节点、也不设出边。它们期间 gait 的其余
+ * 姿态机对 {@code DODGE} / {@code STUN} / {@code HARD_LAND} 不设节点。它们期间 gait 的其余
  * one-hot 全为假，所在机器的活跃节点没有任何出边成立，于是停在原节点继续播循环动画；这是
  * 「没有出边」的自然结果，不是兜底逻辑。三者的时长由逻辑层常量界定，表现层不重复计时。
  *
@@ -73,19 +75,40 @@ public final class MechaPresentationGraphs {
     /** CROUCH 机器：{@code inactive} + {@code idle} / {@code move}。 */
     public static final StateMachineGraph CROUCH = crouch();
 
+    public static final StateMachineGraph DODGE = dodge();
+
     private MechaPresentationGraphs() {
     }
 
-    /**
-     * 四张图，按姿态顺序排列。
-     * <p>
-     * 顺序只影响 {@code MultiAnimStateMachine} 的推进次序；四台机器的条件都只读变量容器，
-     * 而变量的写入发生在推进之前，因此次序不影响结果。
-     *
-     * @return 不可变列表，元素依次为 STAND / AIR / WATER / CROUCH
-     */
+    /** 姿态图先推进，动作图按同一份权威快照独立选片。 */
     public static List<StateMachineGraph> all() {
-        return List.of(STAND, AIR, WATER, CROUCH);
+        return List.of(STAND, AIR, WATER, CROUCH, DODGE);
+    }
+
+    /** 同一方向持续期间不重启。退出依赖权威步态，缺片和停在末帧都不会阻塞。 */
+    private static StateMachineGraph dodge() {
+        var states = new LinkedHashMap<String, StateCondition>();
+        states.put("drive_idle_dash_F", dodging(DodgeDirection.FORWARD));
+        states.put("drive_idle_dash_B", dodging(DodgeDirection.BACK));
+        states.put("drive_idle_dash_L", dodging(DodgeDirection.LEFT));
+        states.put("drive_idle_dash_R", dodging(DodgeDirection.RIGHT));
+        return compact(states, dodging(DodgeDirection.NONE),
+                (clip, edges) -> new StateNode(clip, edges,
+                        List.of(new MechaPlayAnimAction(clip, 0.04f, 0.16f)), NO_ACTIONS, NO_SUBGRAPHS));
+    }
+
+    private static StateCondition dodging(DodgeDirection direction) {
+        return new SimpleVariableCondition(v -> dodgeDirection(v) == direction);
+    }
+
+    private static DodgeDirection dodgeDirection(StateVariableContainer v) {
+        if (!v.get(IS_DODGING) || !LocomotionMode.GROUND_MODES.contains(v.get(LOCOMOTION_MODE))) {
+            return DodgeDirection.NONE;
+        }
+        return switch (v.get(POSTURE)) {
+            case STAND, AIR, CROUCH, PRONE -> v.get(DODGE_DIRECTION);
+            default -> DodgeDirection.NONE;
+        };
     }
 
     // ═══════════════════════════════════════════════
@@ -209,6 +232,11 @@ public final class MechaPresentationGraphs {
     private static StateMachineGraph compact(Posture posture,
                                              Map<String, StateCondition> entryConditions,
                                              StateCondition notInPosture) {
+        return compact(entryConditions, notInPosture, (name, edges) -> animated(posture, name, edges));
+    }
+
+    private static StateMachineGraph compact(Map<String, StateCondition> entryConditions, StateCondition notInPosture,
+                                             BiFunction<String, List<StateTransition>, StateNode> buildNode) {
         List<StateNode> nodes = new ArrayList<>(entryConditions.size());
         for (String state : entryConditions.keySet()) {
             List<StateTransition> transitions = new ArrayList<>(entryConditions.size() + 1);
@@ -217,7 +245,7 @@ public final class MechaPresentationGraphs {
                 transitions.add(new StateTransition(null, entry.getKey(), entry.getValue()));
             }
             transitions.add(new StateTransition(null, INACTIVE, notInPosture));
-            nodes.add(animated(posture, state, transitions));
+            nodes.add(buildNode.apply(state, transitions));
         }
 
         List<StateTransition> inactiveTransitions = new ArrayList<>(entryConditions.size());
