@@ -70,6 +70,17 @@ public class MechaCharacter extends PhysicsRigidBody {
     private final PhysicsSpace space;
     private final MechaControlAttr controlAttr;
     private final GroundProbe groundProbe;
+    private final LegIk.Frame legFrame = new LegIk.Frame();
+    private boolean idleFeet;
+    private float driveStanceOffset;
+
+    /** 本步允许参与站高协调的满权重腿数，物理线程读取。 */
+    public int getPlantedLegCount() { return legFrame.height.count(); }
+
+    /** 腿部在本步提出的相对自然站高偏移（m），经净空筛选，限速前。 */
+    @Getter
+    private float legHeightOffset;
+
     private final StepProfile stepProfile;
     private final Vector3f stepDownhill = new Vector3f();
     /** 台阶对整机的等效力（N），独立于主动驱动力。行驶时包含法向冲量的竖直分量。 */
@@ -548,6 +559,21 @@ public class MechaCharacter extends PhysicsRigidBody {
         setPhysicsRotation(facing.set(0f, (float) Math.sin(half), 0f, (float) Math.cos(half)));
     }
 
+    void prepareLegs(LocomotionAssembly assembly, float dt, LocomotionMode mode, boolean active, boolean standing) {
+        if (!assembly.hasFeet()) {
+            legFrame.height.begin();
+            idleFeet = false;
+            return;
+        }
+        boolean driving = mode == LocomotionMode.DRIVE;
+        boolean enabled = active && supported && deckSupport == null && Float.isFinite(smoothGroundY)
+                && mode != LocomotionMode.HOVER && !jumpHeld && !isBoosting();
+        idleFeet = enabled && !driving && standing && !inputHasMove && getHSpeed() < (idleFeet ? 0.20f : 0.10f);
+        legFrame.begin(enabled ? assembly.reference() : null, space, groundProbe, mode, dt, smoothGroundY,
+                controlAttr.stepHeight(driving), driving || idleFeet, !followingSteps && !trackingDriveStep(), bodyYaw);
+        assembly.prepareFeet(legFrame, enabled);
+    }
+
     /**
      * 消费本步动画、移动请求和地面样本。所有刚体读写必须位于物理线程。
      * <p>失能时仍采样支撑以维持探针位置与同步，停止全部主动出力与动作事件，并放开根约束。
@@ -647,11 +673,28 @@ public class MechaCharacter extends PhysicsRigidBody {
         }
 
         float minRootY = Float.NaN;
+        legHeightOffset = 0f;
+        if (!active || !supported || !adapt || deckSupport != null || followingSteps || trackingDriveStep()) {
+            legFrame.height.begin();
+        }
         if (active && supported) {
             // 轮子伸出时可以继续伸腿。收腿动画须等重新压实后再降低承重站高，避免挤占行程。
             float actualRootHeight = root.getPhysicsLocation(tmp1).y - smoothGroundY;
-            float target = driveExtension > GroundProbe.EPSILON
-                    ? Math.max(minRootHeight, getPoseRootHeight()) : getPoseRootHeight();
+            float natural = getPoseRootHeight();
+            if (trackingDriveStep()) {
+                legHeightOffset = driveStanceOffset;
+            } else {
+                legHeightOffset = legFrame.height.offset(smoothGroundY + natural);
+                if (legHeightOffset != 0f) {
+                    float delta = natural + legHeightOffset - actualRootHeight;
+                    if (Math.abs(delta) > GroundProbe.EPSILON && bodyBlocked(motion, delta, 0f, 0f)) {
+                        legHeightOffset = Math.clamp(actualRootHeight - natural,
+                                Math.min(0f, legHeightOffset), Math.max(0f, legHeightOffset));
+                    }
+                }
+            }
+            float target = natural + legHeightOffset;
+            if (driveExtension > GroundProbe.EPSILON) target = Math.max(minRootHeight, target);
             minRootHeight = minRootHeightValid || trackingDriveStep()
                     ? SupportHeight.advance(minRootHeight, target, actualRootHeight, gravity, dt)
                     : actualRootHeight;
@@ -784,6 +827,9 @@ public class MechaCharacter extends PhysicsRigidBody {
         smoothGroundY = stepProfile.referenceY(center, supportY, stepDownhill);
         if (!trackingDriveStep()) {
             driveTravel = Math.max(0f, getPoseRootHeight()) * DRIVE_SUSPENSION_TRAVEL_RATIO;
+            // 台阶冲量与悬挂只参考进入时已施加的站姿修正，轮腿伸缩不产生额外行程。
+            driveStanceOffset = minRootHeightValid ? Math.clamp(minRootHeight - getPoseRootHeight(),
+                    Math.min(0f, legHeightOffset), Math.max(0f, legHeightOffset)) : 0f;
             if (!minRootHeightValid) minRootHeight = rootY - smoothGroundY;
         }
         driveExtension = Math.max(0f, rootY - minRootHeight - smoothGroundY);
@@ -1260,6 +1306,7 @@ public class MechaCharacter extends PhysicsRigidBody {
             space.sweepTest(convex, start, raised, sweepResults, 0f);
             if (blocked(motion, 0, Math.signum(rise), 0)) return true;
         }
+        if (dx == 0f && dz == 0f) return false;
         var end = raised.clone();
         end.getTranslation().addLocal(dx, 0f, dz);
         space.sweepTest(convex, raised, end, sweepResults, 0f);

@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
+import cn.solarmoon.spark_core.animation.skeleton.SkeletonPose;
 import cn.solarmoon.spark_core.gas.GameplayTagContainer;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
@@ -457,7 +458,7 @@ public class MechaControl {
     /**
      * 控制器失能时冻结逻辑树并丢弃本步与积压的输入事件，不让旧输入和新事件进入状态机；
      * 原有表现层继续推进，物理步仍由 {@link #updateRootConstraint(MechaRootConstraint, float,
-     * IPartAssembly, ControllerState)} 释放约束并采样。
+     * IPartAssembly, ControllerState, SkeletonPose)} 释放约束并采样。
      */
     public void beginPhysicsStep(float dt, boolean warped, ControllerState state) {
         if (!hasBody()) {
@@ -501,6 +502,12 @@ public class MechaControl {
         }
     }
 
+    /** 服务端物理线程，在部件动画开始混合前登记腿部任务。 */
+    public void prepareLegs(float dt, boolean active) {
+        if (hasBody()) body.prepareLegs(locomotion, dt, getCurrentLocomotionMode(),
+                active && !resetPresentation, variables.get(POSTURE) == Posture.STAND);
+    }
+
     /**
      * 各部件已经写入本步关节目标，此时才可计算腿长。损坏但连通的腿保留被动支撑，
      * 已脱落的腿不能用默认高度隔空托住身体。{@code state == ControllerState.DISABLED} 时
@@ -510,9 +517,11 @@ public class MechaControl {
      * @param dt             物理步长（s）
      * @param riddenAssembly 本步宿主乘坐的载具装配体，没有则为 {@code null}；由宿主每步解析一次
      * @param state          本步控制器状态
+     * @param basePose       本步参与定位的骨架基础姿态，无定位任务时为空
      */
     public void updateRootConstraint(MechaRootConstraint constraint, float dt,
-                                     @Nullable IPartAssembly riddenAssembly, ControllerState state) {
+                                     @Nullable IPartAssembly riddenAssembly, ControllerState state,
+                                     @Nullable SkeletonPose basePose) {
         var root = locomotion.reference();
         if (root == null) throw new IllegalStateException("运动参考根尚未绑定");
         var pose = rootPose.sample(root);
@@ -520,7 +529,7 @@ public class MechaControl {
         float halfHeight = attr.height() * 0.5f;
         var supportMode = mode == LocomotionMode.HOVER
                 ? variables.get(RETURN_MODE).groundFallback(variables.get(LOCOMOTION_MODES)) : mode;
-        float offset = locomotion.supportOffsetY(supportMode, pose.getRotation(), halfHeight);
+        float offset = locomotion.supportOffsetY(supportMode, pose.getRotation(), halfHeight, basePose);
         boolean canSupport = Float.isFinite(offset) || !locomotion.requiresFootShape();
         float rawOffset;
         if (Float.isFinite(offset)) {

@@ -832,6 +832,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         riddenAssembly = isRemoved ? null : resolveRiddenAssembly();
         MechaControl control = this.mechaControl;
         if (control == null || isRemoved || authoritative && !isInLevel()) return;
+        var ik = authoritative ? subsystemController.ik() : null;
         MechaStateTrace.beginPhysicsStep(this, ++physicsTickCount);
         try {
             ControllerState controllerState = !authoritative || controllerSubsystem.isActive()
@@ -844,11 +845,24 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             }
             subsystemController.prePhysicsTick();
             control.finishPhysicsStep(dt, controllerState);
-            if (armAim != null) armAim.prepare(this, dt, warped || controllerState != ControllerState.ACTIVE);
+            boolean active = !warped && controllerState == ControllerState.ACTIVE;
+            if (armAim != null) armAim.requestPose(this, dt, !active);
+            if (authoritative) control.prepareLegs(dt, active && riddenAssembly == null);
             partMap.values().forEach(AbstractPart::onPrePhysicsTick);
-            subsystemController.postAnimationPhysicsTick();
+
+            var rig = ik == null ? null : ik.sample();
+            if (rig != null) {
+                var locomotion = control.getLocomotion();
+                if (armAim != null) armAim.submitTarget(rig);
+                locomotion.submitFootTargets(rig);
+                rig.solve();
+                locomotion.evaluateFeet(rig);
+            }
+            if (ik != null) subsystemController.applyAnimationTargets();
+            else subsystemController.postAnimationPhysicsTick();
             if (bodyPhysics != null) {
-                control.updateRootConstraint(bodyPhysics.rootConstraint(), dt, riddenAssembly, controllerState);
+                control.updateRootConstraint(bodyPhysics.rootConstraint(), dt, riddenAssembly, controllerState,
+                        rig == null ? null : rig.getBasePose());
             }
             MechaStateTrace.recordSnapshotChanges(this, control);
             // 调试录制：未开启时只是一次 volatile 读，开销可忽略（见 common/debug/MechaTelemetry）
@@ -865,6 +879,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             var state = previous == null ? control.snapshotLogicState() : control.snapshotLogicStateIfChanged(previous);
             outgoing.publish(state, control.motionEvents(), warped);
         } finally {
+            if (ik != null) ik.finish();
             MechaStateTrace.endPhysicsStep();
         }
     }

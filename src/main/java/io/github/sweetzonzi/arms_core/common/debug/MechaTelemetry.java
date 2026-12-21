@@ -321,11 +321,26 @@ public final class MechaTelemetry {
                         + "|pre_probe_bottom_y=" + controller.getPreProbeBottomY()
                         + "|controller_bottom_y=" + controller.getControllerBottomY() + "|root_y=" + rootY
                         + "|pose_root_height=" + controller.getPoseRootHeight()
+                        + "|leg_height_offset=" + controller.getLegHeightOffset()
+                        + "|planted_legs=" + controller.getPlantedLegCount()
+                        + footDiagnostic(control)
                         + "|min_root_height=" + (controller.isMinRootHeightValid() ? controller.getMinRootHeight() : Float.NaN)
                         + "|min_root_y=" + controller.getLastMinRootY()
                         + "|landing_speed=" + controller.getLandingSpeed()
                         + "|air_confirmed=" + controller.isAirConfirmed()
                         + "|motion_events=" + controller.motionEvents());
+    }
+
+    /** 每个足端的物理 Y 取自本步积分前的刚体，与目标差包含关节驱动的跟随延迟。 */
+    private static String footDiagnostic(MechaControl control) {
+        var result = new StringBuilder();
+        for (var foot : control.getLocomotion().footSamples()) {
+            result.append("|foot_").append(foot.name()).append('=')
+                    .append(foot.weight()).append('/').append(foot.jointWeight()).append('/').append(foot.status())
+                    .append('/').append(foot.baseY()).append('/').append(foot.targetY())
+                    .append('/').append(foot.solvedY()).append('/').append(foot.physicalY());
+        }
+        return result.toString();
     }
 
     private static void appendSyncedController(Session session, ArmsCore core, long wall, long nanos,

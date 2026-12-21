@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.common.gametest;
 
 import cn.solarmoon.spark_core.animation.anim.AnimInstance;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
+import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.gas.GameplayTagContainer;
@@ -40,6 +41,7 @@ import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
 import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import io.netty.buffer.Unpooled;
@@ -674,7 +676,17 @@ public final class RegularFrameGameTest {
                 if (l.joint.get(MotorParam.Equilibrium, 3) != spring || l.joint.isServoEnabled(3) != servo) {
                     throw new AssertionError("纯 IK 退出后没有恢复肘关节预设");
                 }
-                result.complete(null);
+                // enter() 将启动事件放入物理队列，采样任务排在事件之后才能读到动画。
+                enterFirstFrame(driverAt(core, "left_elbow_socket"), "run");
+                SparkLevel.getPhysicsLevel(helper.getLevel()).submitImmediateTask(PPhase.ALL, () -> {
+                    try {
+                        checkPosePhases(core, first, second);
+                        result.complete(null);
+                    } catch (Throwable error) {
+                        result.completeExceptionally(error);
+                    }
+                    return null;
+                });
             } catch (Throwable error) {
                 result.completeExceptionally(error);
             }
@@ -686,6 +698,64 @@ public final class RegularFrameGameTest {
                     disposed.join();
                     result.join();
                 }).thenSucceed();
+    }
+
+    /** 同一组链连续两步采样。首步只驱动左臂，次步仅采样动画并跳过求解。 */
+    private static void checkPosePhases(ArmsCore core, AssemblyIK.Chain first, AssemblyIK.Chain second) {
+        var controller = core.getSubsystemController();
+        var ik = controller.ik();
+        var torso = core.getCorePart().getAnimController();
+        var left = driverAt(core, "left_shoulder_socket").connector;
+        var right = driverAt(core, "right_shoulder_socket").connector;
+        var elbow = driverAt(core, "left_elbow_socket");
+        SkeletonInstance previous = null;
+        var base = new org.joml.Matrix4f();
+        for (int step = 0; step < 2; step++) {
+            controller.prePhysicsTick();
+            try {
+                first.requestPose();
+                second.requestPose();
+                if (first.binding() != null || second.binding() != null) {
+                    throw new AssertionError("采样前不能使用上一步的绑定");
+                }
+                core.getPartMap().values().forEach(AbstractPart::onPrePhysicsTick);
+                var rig = Objects.requireNonNull(ik.sample());
+                if (previous != null && previous != rig) throw new AssertionError("固定链集应复用 Spark 骨架");
+                previous = rig;
+                var arm = Objects.requireNonNull(first.binding());
+                var other = Objects.requireNonNull(second.binding());
+                int tip = arm.getEffector().getNode();
+                base.set(rig.getBasePose().global(tip));
+                float before = left.animationTarget(3);
+                if (step == 0) {
+                    rig.submit(arm, new IKTarget(new org.joml.Vector3f(first.origin()).add(0, -.1f, -.25f)));
+                    rig.solve();
+                }
+                if (!base.equals(rig.getBasePose().global(tip))
+                        || Float.compare(before, left.animationTarget(3)) != 0
+                        || rig.hasContribution(arm.node(0)) != (step == 0)
+                        || rig.hasContribution(other.node(0))) {
+                    throw new AssertionError("求解污染基础姿态、提前写驱动或串用了目标");
+                }
+                controller.applyAnimationTargets();
+                if (Float.isFinite(left.animationTarget(3)) != (step == 0)
+                        || Float.isFinite(right.animationTarget(3)) || !torso.getRequireFullPose()) {
+                    throw new AssertionError("独立提交驱动异常");
+                }
+                if (step == 1) {
+                    float angle = rig.getBasePose().coordinates(arm.node(1))[first.coordinateSlot(1, 3)];
+                    if (!(Math.abs(elbow.connector.animationTarget(3) - angle) < 1e-6f)) {
+                        throw new AssertionError("跳过 IK 求解时肘关节应跟随本步动画，期望 " + angle
+                                + "，驱动 " + elbow.connector.animationTarget(3));
+                    }
+                }
+            } finally {
+                ik.finish();
+            }
+            if (first.binding() != null || second.binding() != null || torso.getRequireFullPose()) {
+                throw new AssertionError("物理步结束时未释放绑定或采样请求");
+            }
+        }
     }
 
     private static JointDriverSubsystem driverAt(ArmsCore core, String socket) {

@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
+import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
 import cn.solarmoon.spark_core.util.SparkMathKt;
 import com.jme3.math.Quaternion;
@@ -39,6 +40,7 @@ public final class ArmAim {
     private final IKTarget fullWeight = new IKTarget(target, null, 1f, 0f);
     private AssemblyIK.Chain chain;
     private SubPart base;
+    private Vec3 aimPoint;
     private float weight;
     private boolean reported;
     private Aim skipped;
@@ -83,8 +85,8 @@ public final class ArmAim {
         aim = null;
     }
 
-    /** 物理线程在混合动画前提交。传送或失控时丢弃目标，等待主线程给出有效的观察点。 */
-    public void prepare(ArmsCore core, float dt, boolean reset) {
+    /** 物理线程在混合前固定本步观察点并请求手臂姿态。传送或失控时丢弃目标。 */
+    public void requestPose(ArmsCore core, float dt, boolean reset) {
         var intent = aim;
         if (reset || intent == null || intent == skipped) {
             skipped = intent;
@@ -112,9 +114,16 @@ public final class ArmAim {
             boundGeneration = intent.generation;
             reported = false;
         }
+        aimPoint = intent.point;
+        chain.requestPose();
+    }
+
+    public void submitTarget(SkeletonInstance rig) {
+        var binding = chain == null ? null : chain.binding();
+        if (binding == null) return;
         base.body.getPhysicsLocationDp(position);
         base.body.getPhysicsRotation(rotation);
-        var point = intent.point;
+        var point = aimPoint;
         // 大世界坐标先求双精度相对量，再转入以胸部质心为原点的骨架空间。
         target.set((float) (point.x - position.x), (float) (point.y - position.y), (float) (point.z - position.z));
         SparkMathKt.toQuaternionf(rotation).transformInverse(target);
@@ -122,7 +131,7 @@ public final class ArmAim {
             release();
             return;
         }
-        chain.submit(weight == 1f ? fullWeight : new IKTarget(target, null, weight, 0f));
+        rig.submit(binding, weight == 1f ? fullWeight : new IKTarget(target, null, weight, 0f));
     }
 
     /** 近处保留目标深度，远处按肩到命中点的方向限制伸臂距离。 */
@@ -139,6 +148,7 @@ public final class ArmAim {
         if (chain != null) chain.clearHistory();
         chain = null;
         base = null;
+        aimPoint = null;
         weight = 0;
     }
 

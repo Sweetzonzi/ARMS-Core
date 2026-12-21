@@ -1,0 +1,224 @@
+package io.github.sweetzonzi.arms_core.common.control;
+
+import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
+import cn.solarmoon.spark_core.animation.skeleton.SkeletonPose;
+import cn.solarmoon.spark_core.animation.skeleton.ik.IKStatus;
+import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
+import cn.solarmoon.spark_core.util.SparkMathKt;
+import com.jme3.bullet.PhysicsSpace;
+import com.jme3.bullet.joints.New6Dof;
+import com.jme3.bullet.joints.motors.MotorParam;
+import com.jme3.math.Quaternion;
+import com.simsilica.mathd.Vec3d;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.part.connector.AdvancedConnector;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
+import jme3utilities.math.MyQuaternion;
+import org.jetbrains.annotations.Nullable;
+import org.joml.Matrix4fc;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+
+/** 每条独立腿一项末端定位。物理线程只向关节驱动提交动画目标。 */
+final class LegIk {
+    /** 同一步、同一根下的腿共享世界变换及中央接地许可。 */
+    static final class Frame {
+        final LegHeight height = new LegHeight();
+        final Vec3d root = new Vec3d();
+        final Quaternionf rotation = new Quaternionf();
+        private final Quaternion physicsRotation = new Quaternion();
+        PhysicsSpace space;
+        GroundProbe probe;
+        LocomotionMode mode;
+        float ground, range, dt, dx, dz;
+        boolean plant, acceptHeight;
+
+        void begin(SubPart reference, PhysicsSpace space, GroundProbe probe, LocomotionMode mode,
+                   float dt, float ground, float range, boolean plant, boolean acceptHeight, float yaw) {
+            height.begin();
+            this.mode = mode;
+            this.plant = plant;
+            this.acceptHeight = acceptHeight;
+            this.space = space;
+            this.probe = probe;
+            this.dt = dt;
+            this.ground = ground;
+            this.range = range;
+            if (reference == null) return;
+            reference.body.getPhysicsLocationDp(root);
+            reference.body.getPhysicsRotation(physicsRotation);
+            rotation.set(SparkMathKt.toQuaternionf(physicsRotation));
+            dx = -(float) Math.sin(yaw);
+            dz = (float) Math.cos(yaw);
+        }
+    }
+
+    private static final float FADE = 0.2f;
+    private static final float STRAIGHT_TOLERANCE = (float) Math.toRadians(3);
+    private static final float FOLDED_TOLERANCE = (float) Math.toRadians(2);
+    private final AdvancedConnector hip;
+    private final SubPart end;
+    private final Vector3f tip;
+    private final float radius;
+    private final LegHeight.Contact contact = new LegHeight.Contact();
+    private final Vector3f animated = new Vector3f();
+    private final Vector3f solved = new Vector3f();
+    private final Vector3f pivot = new Vector3f();
+    private final Vector3f target = new Vector3f();
+    private final Vector3f pole = new Vector3f();
+    private final IKTarget standingTarget = new IKTarget(target, null, 1f, 0f, pole);
+    private final IKTarget rollingTarget = new IKTarget(target, null, 1f, 0f);
+    private int kneeSlot;
+    private AssemblyIK.Chain chain;
+    private Frame frame;
+    private LocomotionMode mode;
+    private float weight, targetY, foldLimit;
+    private boolean evaluate;
+    private float jointWeight;
+    private IKStatus result;
+
+    LocomotionAssembly.FootSample sample() {
+        var pose = end.body.getTransform(null);
+        var physical = MyQuaternion.rotate(pose.getRotation(),
+                new com.jme3.math.Vector3f(tip.x, tip.y, tip.z), null)
+                .addLocal(pose.getTranslation());
+        boolean valid = result != null;
+        return new LocomotionAssembly.FootSample(hip.attr.locatorName, weight, jointWeight, result,
+                valid ? (float) frame.root.y + animated.y : Float.NaN,
+                valid ? targetY : Float.NaN, valid ? (float) frame.root.y + solved.y : Float.NaN,
+                physical.y, radius);
+    }
+
+    LegIk(AdvancedConnector hip, SubPart end, Vector3f tip, float radius) {
+        this.hip = hip;
+        this.end = end;
+        this.tip = tip;
+        this.radius = radius;
+    }
+
+    /** 支撑高度必须采基础动画，否则膝关节的贴地修正会反馈成下一次站高变化。 */
+    @Nullable
+    Matrix4fc basePose(SkeletonPose base) {
+        var binding = chain == null ? null : chain.binding();
+        return binding == null ? null : base.global(binding.getEffector().getNode());
+    }
+
+    private void release() {
+        weight = 0f;
+        contact.clear();
+        if (chain != null) chain.clearHistory();
+    }
+
+    void requestPose(Frame frame, New6Dof knee, boolean enabled) {
+        // 上步被拒绝的链不能继承接触历史。
+        if (result == null && weight > 0f) release();
+        result = null;
+        jointWeight = 0f;
+        if (mode != frame.mode || (chain != null && !chain.isValid())) {
+            release();
+            chain = null;
+        }
+        mode = frame.mode;
+        if (!enabled || knee == null) {
+            if (weight > 0f) release();
+            return;
+        }
+        if (!frame.plant && weight == 0f) return;
+        if (chain == null) {
+            var ik = end.part.assembly.getSubsystemController().ik();
+            chain = ik.bindPosition(hip, end, tip);
+            if (chain == null || !chain.driven(1) || chain.driven(2) || !(chain.length() > 0f)) {
+                chain = null;
+                return;
+            }
+            // 双段腿绕膝关节局部 X 轴屈曲，取远离伸直姿势的那端。
+            kneeSlot = chain.coordinateSlot(1, 3);
+            float lo = knee.get(MotorParam.LowerLimit, 3);
+            float hi = knee.get(MotorParam.UpperLimit, 3);
+            foldLimit = lo < hi ? (Math.abs(lo) > Math.abs(hi) ? lo : hi) : Float.NaN;
+            // 直腿沿自身方向缩短时，一阶导数为零。用膝盖弯曲侧引导双段解析初值。
+            pole.set(chain.origin()).add(0f, 0f, foldLimit > 0f ? -1f : 1f);
+        }
+        this.frame = frame;
+        chain.requestPose();
+    }
+
+    static float blend(float weight, boolean planting, float dt) {
+        float next = weight + (planting ? dt : -dt) / FADE;
+        return next >= 1f - 1e-6f ? 1f : next <= 1e-6f ? 0f : next;
+    }
+
+    void submitTarget(SkeletonInstance rig) {
+        var binding = chain == null ? null : chain.binding();
+        if (binding == null) return;
+        // 只检查髋和膝，末端自由轮轴不参与站高判定。
+        var weights = rig.getIkWeights();
+        jointWeight = Math.min(weights[binding.node(0)], weights[binding.node(1)]);
+        rig.getBasePose().global(binding.getEffector().getNode()).transformPosition(tip, animated);
+        frame.rotation.transform(animated);
+        frame.rotation.transform(chain.origin(), pivot);
+        boolean rolling = mode == LocomotionMode.DRIVE && radius > 0f;
+        if (frame.plant) {
+            float x = (float) (frame.root.x + animated.x);
+            float z = (float) (frame.root.z + animated.z);
+            float range = Math.min(frame.range, chain.length());
+            float y = rolling
+                    ? frame.probe.wheelSurface(frame.space, x, z, frame.ground, range, radius, frame.dx, frame.dz)
+                    : frame.probe.footSurface(frame.space, x, z, frame.ground, range) + radius;
+            if (!Float.isFinite(y)) {
+                release();
+                return;
+            }
+            if (rolling && weight > 0f) {
+                float step = SupportHeight.MAX_SPEED * frame.dt;
+                targetY = Math.clamp(y, targetY - step, targetY + step);
+            } else targetY = y;
+            evaluate = frame.acceptHeight && jointWeight == 1f && targetY == y;
+        } else evaluate = false;
+        weight = blend(weight, frame.plant, frame.dt);
+        if (weight < 1f || !evaluate) contact.clear();
+        if (weight == 0f) {
+            release();
+            return;
+        }
+        // 退出时只淡出本腿的竖直修正，摆腿的水平动画始终由作者控制。
+        target.set(animated.x, (float) (targetY - frame.root.y), animated.z);
+        frame.rotation.transformInverse(target);
+        // DRIVE 的屈膝动画提供了弯曲初值，允许求解器复用上一物理步的修正。
+        var goal = weight == 1f ? (rolling ? rollingTarget : standingTarget)
+                : new IKTarget(target, null, weight, 0f, rolling ? null : pole);
+        rig.submit(binding, goal);
+    }
+
+    void evaluate(SkeletonInstance rig) {
+        if (weight == 0f) return;
+        var binding = chain.binding();
+        if (binding == null) {
+            release();
+            return;
+        }
+        var pose = rig.getPose();
+        result = rig.result(binding).getStatus();
+        pose.global(binding.getEffector().getNode()).transformPosition(tip, solved);
+        frame.rotation.transform(solved);
+        if (!evaluate || weight != 1f) return;
+        if (result != IKStatus.CONVERGED && result != IKStatus.ITERATION_LIMIT && result != IKStatus.STALLED) {
+            contact.clear();
+            return;
+        }
+        float length = chain.length();
+        float dx = solved.x - animated.x, dz = solved.z - animated.z;
+        if (!solved.isFinite() || dx * dx + dz * dz > 0.0004f * length * length) {
+            contact.clear();
+            return;
+        }
+        float knee = pose.coordinates(binding.node(1))[kneeSlot];
+        boolean extended = solved.distance(pivot) >= 0.999f * length || Math.abs(knee) < STRAIGHT_TOLERANCE;
+        boolean folded = Math.abs(knee - foldLimit) < FOLDED_TOLERANCE;
+        float deltaY = (float) (targetY - frame.root.y - solved.y);
+        contact.observe((float) frame.root.y, deltaY, extended, folded, length, targetY,
+                pivot.y, animated.x - pivot.x, animated.z - pivot.z);
+        frame.height.add(contact, length);
+    }
+}

@@ -58,6 +58,44 @@ final class GroundProbe {
         return lastDiagnostics;
     }
 
+    private final List<PhysicsRayTestResult> footHits = new ArrayList<>();
+    private final Vector3f footStart = new Vector3f();
+    private final Vector3f footEnd = new Vector3f();
+    private final Vector3f footNormal = new Vector3f();
+
+    /** 单脚只认可中央支撑面邻近的静态踏面。射线遇到不合格的首个地形面时不能穿透取下一层。 */
+    float footSurface(PhysicsSpace space, float x, float z, float ground, float range) {
+        float top = ground + range + START_CLEARANCE;
+        float length = Math.max(MIN_SWEEP, 2f * (range + START_CLEARANCE));
+        footStart.set(x, top, z);
+        footEnd.set(x, top - length, z);
+        for (var hit : space.rayTest(footStart, footEnd, footHits)) {
+            var body = hit.getCollisionObject();
+            if (body.getCollisionGroup() != CollisionGroups.TERRAIN || !body.isContactResponse()) continue;
+            float surface = top - hit.getHitFraction() * length;
+            if (!(hit.getHitNormalLocal(footNormal).y >= NORMAL_THRESHOLD)
+                    || !(Math.abs(surface - ground) <= range + EPSILON)) return Float.NaN;
+            if (surface > ground + EPSILON && hasUnderside(space, footEnd.set(x, ground, z), ground, surface)) {
+                return Float.NaN;
+            }
+            return surface;
+        }
+        return Float.NaN;
+    }
+
+    /** 以行进方向两侧的轮缘采样近似圆轮包络。返回值已包含轮心离地高度。 */
+    float wheelSurface(PhysicsSpace space, float x, float z, float ground, float range,
+                       float radius, float dx, float dz) {
+        float best = footSurface(space, x, z, ground, range) + radius;
+        float s = 0.8f * radius;
+        for (int sign = -1; sign <= 1; sign += 2) {
+            float y = footSurface(space, x + sign * dx * s, z + sign * dz * s, ground, range);
+            float candidate = y + 0.6f * radius;
+            if (Float.isFinite(candidate) && (!Float.isFinite(best) || candidate > best)) best = candidate;
+        }
+        return best;
+    }
+
     /**
      * 刚跨过立面时，圆柱与方块的碰撞边距会把棱边扫成圆角。沿足底迎向立面的边缘
      * 复核已获准的静态踏面。采样点随实际位置移动，不能借用前探距离或授权新的抬升。

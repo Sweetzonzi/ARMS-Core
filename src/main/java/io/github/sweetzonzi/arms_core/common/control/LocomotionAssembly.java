@@ -1,5 +1,8 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
+import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
+import cn.solarmoon.spark_core.animation.skeleton.SkeletonPose;
+import cn.solarmoon.spark_core.animation.skeleton.ik.IKStatus;
 import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape;
 import com.jme3.bullet.collision.shapes.MultiSphere;
@@ -16,6 +19,7 @@ import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyTopology;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.JointGraph;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import jme3utilities.math.MyQuaternion;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 
 import java.util.ArrayDeque;
@@ -36,6 +40,7 @@ public final class LocomotionAssembly {
         Node parent;
         JointGraph.Edge incoming;
         JointTargetPose solver;
+        LegIk foot;
         boolean connected;
         boolean powered;
         boolean sampled;
@@ -86,6 +91,18 @@ public final class LocomotionAssembly {
 
     private record Support(Node node, int modes, SupportShape shape, long hitBoxId) {}
 
+    /** 物理线程按需采集。基础、目标、解算和物理末端均为世界 Y，轮足使用轮心。 */
+    public record FootSample(String name, float weight, float jointWeight,
+                             IKStatus status,
+                             float baseY, float targetY, float solvedY, float physicalY, float radius) {}
+
+    public List<FootSample> footSamples() {
+        return feet.stream().map(foot -> foot.ik.sample()).toList();
+    }
+
+    private record Foot(Node knee, Support support, boolean wheel, LegIk ik) {}
+    private final List<Foot> feet = new ArrayList<>();
+
     /** 按部件归组，多个支持轮分摊同一条腿的出力，力臂取有效轮心的平均值。 */
     private record WheelLeg(Node root, LegDriveAttr attr, List<Support> wheels) {}
 
@@ -119,6 +136,7 @@ public final class LocomotionAssembly {
         members.clear();
         supports.clear();
         wheelLegs.clear();
+        feet.clear();
         order = new Node[tree.order().size()];
         for (var source : tree.order()) {
             var node = new Node(source, order);
@@ -132,17 +150,21 @@ public final class LocomotionAssembly {
             // 曾经依赖实体腿的控制器拆掉最后一条腿后也不能恢复兼容出力。
             declared |= attr.mask() != 0;
             var wheels = new ArrayList<Support>();
+            int firstFoot = feet.size();
             attr.supports().forEach((name, support) -> {
                 int mask = 0;
                 if (attr.walk().isPresent() && attr.walk().get().supports().contains(name)) mask |= LocomotionMode.WALK.bit();
                 if (attr.drive().isPresent() && attr.drive().get().supports().contains(name)) mask |= LocomotionMode.DRIVE.bit();
                 if (mask != 0) bindSupport(body, support, mask, wheels);
             });
+            // 同一部件声明多个独立落点时，没有足够信息挑选唯一的驱动目标。
+            if (feet.size() > firstFoot + 1) feet.subList(firstFoot, feet.size()).clear();
             var legRoot = members.get(body.rootSubPart);
             if (!wheels.isEmpty() && legRoot != null) {
                 wheelLegs.add(new WheelLeg(legRoot, attr.drive().orElseThrow().leg(), wheels));
             }
         }
+        for (var foot : feet) foot.support.node.foot = foot.ik;
         fallback = declared ? List.of() : List.copyOf(legacyLegs);
         refresh();
     }
@@ -166,6 +188,45 @@ public final class LocomotionAssembly {
             if (wheel && LocomotionMode.DRIVE.availableIn(mask)) wheels.add(bound);
         }
         if (before == supports.size()) throw new IllegalArgumentException("找不到支撑形状 " + name);
+        var thigh = members.get(body.rootSubPart);
+        var knee = wheel ? node.parent : node;
+        if (cyclic || thigh == null || thigh.parent != root || knee == null || knee.parent != thigh
+                || thigh.incoming.drive() == null || knee.incoming.drive() == null) return;
+        // 一个命中箱可以含多个盒，取绑定姿态最低盒的底面中心。轮轴的目标固定在轮心。
+        initialPose.identity();
+        var lowest = supports.get(before);
+        for (int i = before + 1; i < supports.size(); i++) {
+            var other = supports.get(i);
+            if (other.shape.lowestY(initialPose) < lowest.shape.lowestY(initialPose)) lowest = other;
+        }
+        var points = lowest.shape.points;
+        var tip = new org.joml.Vector3f();
+        for (var point : points) tip.add(point.x, point.y, point.z);
+        tip.div(points.length);
+        if (points.length > 1) tip.y = lowest.shape.lowestY(initialPose);
+        var ik = new LegIk(thigh.incoming.drive(), part, tip, lowest.shape.radius);
+        feet.add(new Foot(knee, lowest, wheel, ik));
+    }
+
+    boolean hasFeet() { return !feet.isEmpty(); }
+
+    void prepareFeet(LegIk.Frame frame, boolean enabled) {
+        for (int i = 0; i < feet.size(); i++) {
+            var foot = feet.get(i);
+            var support = foot.support;
+            boolean available = enabled && frame.mode.availableIn(support.modes)
+                    && (frame.mode != LocomotionMode.DRIVE || foot.wheel)
+                    && support.node.powered && support.node.subPart.getHitBox(support.hitBoxId).isActive();
+            foot.ik.requestPose(frame, foot.knee.incoming.joint(), available);
+        }
+    }
+
+    public void submitFootTargets(SkeletonInstance rig) {
+        for (int i = 0; i < feet.size(); i++) feet.get(i).ik.submitTarget(rig);
+    }
+
+    public void evaluateFeet(SkeletonInstance rig) {
+        for (int i = 0; i < feet.size(); i++) feet.get(i).ik.evaluate(rig);
     }
 
     /** 关节连通决定质量与几何，完好的路径决定主动能力。环路中一条路径损坏仍可经另一条供能。 */
@@ -278,6 +339,10 @@ public final class LocomotionAssembly {
      * 无连通支撑点时返回 NaN，交由根约束采用装配默认值及根动画。
      */
     public float supportOffsetY(LocomotionMode mode, Quaternion rotation, float halfHeight) {
+        return supportOffsetY(mode, rotation, halfHeight, null);
+    }
+
+    float supportOffsetY(LocomotionMode mode, Quaternion rotation, float halfHeight, @Nullable SkeletonPose basePose) {
         if (supports.isEmpty()) return Float.NaN;
         for (var node : order) node.sampled = false;
         root.pose.translationRotate(0f, 0f, 0f, rotation.getX(), rotation.getY(), rotation.getZ(), rotation.getW());
@@ -285,7 +350,7 @@ public final class LocomotionAssembly {
         float lowest = Float.POSITIVE_INFINITY;
         for (var support : supports) {
             if (!mode.availableIn(support.modes) || !support.node.connected) continue;
-            var pose = sample(support.node);
+            var pose = sample(support.node, basePose);
             if (pose != null) lowest = Math.min(lowest, support.shape.lowestY(pose));
         }
         return Float.isFinite(lowest) ? -halfHeight - lowest : Float.NaN;
@@ -317,9 +382,15 @@ public final class LocomotionAssembly {
         return -halfHeight - (lowest - referenceY);
     }
 
-    private Matrix4f sample(Node node) {
+    private Matrix4f sample(Node node, @Nullable SkeletonPose basePose) {
         if (!node.sampled) {
-            var parent = sample(node.parent);
+            var base = basePose == null || node.foot == null ? null : node.foot.basePose(basePose);
+            if (base != null) {
+                root.pose.mul(base, node.pose);
+                node.sampled = true;
+                return node.pose;
+            }
+            var parent = sample(node.parent, basePose);
             var edge = node.incoming;
             var joint = edge.joint();
             if (parent == null || joint == null) return null;

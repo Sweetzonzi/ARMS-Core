@@ -50,6 +50,27 @@ class MechaGroundSupportTest {
         return shape;
     }
 
+    @ParameterizedTest
+    @ValueSource(floats = {0.125f, 0.5f})
+    void footRayAndWheelEnvelopeSelectOnlyAdjacentTreads(float height) {
+        terrain(space, floorAndStep(1f, 1f + height));
+        var probe = new GroundProbe(MechaControlAttr.DEFAULT);
+        assertEquals(1f, probe.footSurface(space, -0.1f, 0, 1f, 0.6f), 0.001f);
+        assertEquals(1f + height, probe.footSurface(space, 0.2f, 0, 1f, 0.6f), 0.001f);
+        assertEquals(1f + height + 0.15f, probe.wheelSurface(space, -0.1f, 0, 1f, 0.6f,
+                0.25f, 1f, 0f), 0.001f);
+        assertTrue(Float.isNaN(probe.footSurface(space, 30f, 0, 1f, 0.6f)));
+    }
+
+    @Test
+    void unsupportedOverhangIsNotAStanceTarget() {
+        var shape = new CompoundCollisionShape();
+        shape.addChildShape(new BoxCollisionShape(new Vector3f(1, 0.1f, 1)), new Vector3f(0, 1.4f, 0));
+        terrain(space, shape);
+        var probe = new GroundProbe(MechaControlAttr.DEFAULT);
+        assertTrue(Float.isNaN(probe.footSurface(space, 0, 0, 1f, 0.6f)));
+    }
+
     @Test
     void compoundFloorRemainsSelectedBesideStepAboveStartClearance() {
         var attr = new MechaControlAttr(0.4f, 2f * H, 73f, 0.6f);
