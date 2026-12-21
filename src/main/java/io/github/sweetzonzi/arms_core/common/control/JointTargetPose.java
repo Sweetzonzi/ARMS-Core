@@ -1,41 +1,27 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
-import com.jme3.bullet.joints.JointEnd;
 import com.jme3.bullet.joints.New6Dof;
 import com.jme3.bullet.joints.motors.MotorParam;
-import com.jme3.math.Transform;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.JointFrames;
 import io.github.sweetzonzi.machine_max.common.mech.part.connector.AdvancedConnector;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 
 /** 从关节安装帧和动画或伺服目标还原无外力时的子刚体目标。工作区由单个控制器复用。 */
-final class JointTargetPose {
-    private final Transform frame = new Transform();
-    private final Matrix4f mount = new Matrix4f();
-    private final Matrix4f relative = new Matrix4f();
+public final class JointTargetPose {
+    private final float[] coordinates = new float[6];
+    private New6Dof bound;
+    private JointFrames frames;
 
-    void compose(Matrix4f parent, New6Dof joint, @Nullable AdvancedConnector drive, boolean fromA, Matrix4f child) {
-        relative.translation(target(joint, drive, 0), target(joint, drive, 1), target(joint, drive, 2));
-        // Bullet 的目标角按旋转顺序分解逆相对旋转。复原 B 在 A 中的姿态时逆序、反号。
-        String order = joint.getRotationOrder().name();
-        for (int i = 2; i >= 0; i--) {
-            switch (order.charAt(i)) {
-                case 'X' -> relative.rotateX(-target(joint, drive, 3));
-                case 'Y' -> relative.rotateY(-target(joint, drive, 4));
-                case 'Z' -> relative.rotateZ(-target(joint, drive, 5));
-            }
+    /** 每个运动关节独享一份。驱动接管和释放都可能改变 Bullet 的旋转顺序。 */
+    public void compose(Matrix4f parent, New6Dof joint, @Nullable AdvancedConnector drive, boolean fromA, Matrix4f child) {
+        var order = joint.getRotationOrder();
+        if (bound != joint || frames.order != order) {
+            frames = new JointFrames(joint, order);
+            bound = joint;
         }
-        if (!fromA) relative.invertAffine();
-        // T_B = T_A · frameA · relative · inverse(frameB)，逆向经过关节时交换两端。
-        parent.mul(mount(joint, fromA ? JointEnd.A : JointEnd.B), child);
-        child.mul(relative).mul(mount(joint, fromA ? JointEnd.B : JointEnd.A).invertAffine());
-    }
-
-    private Matrix4f mount(New6Dof joint, JointEnd end) {
-        joint.getFrameTransform(end, frame);
-        var v = frame.getTranslation();
-        var q = frame.getRotation();
-        return mount.translationRotate(v.x, v.y, v.z, q.getX(), q.getY(), q.getZ(), q.getW());
+        for (int i = 0; i < coordinates.length; i++) coordinates[i] = target(joint, drive, i);
+        frames.compose(parent, fromA, coordinates, child);
     }
 
     private static float target(New6Dof joint, @Nullable AdvancedConnector drive, int axis) {

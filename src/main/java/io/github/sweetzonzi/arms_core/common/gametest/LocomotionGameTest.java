@@ -79,6 +79,39 @@ public final class LocomotionGameTest {
         helper.succeed();
     }
 
+    /** 物理关节可以先失效，宿主稍后才从成员表移除整条腿。 */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
+    public static void detachedBranchStopsCarryingMassBeforeRemoval(GameTestHelper helper) {
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
+                ResourceLocation.parse("arms_core:regular_wheel"), new Transform());
+        try {
+            var topology = core.getTopology();
+            var graph = topology.joints();
+            var hip = core.getBodyLinks().stream().filter(link -> link.simple().subPart.part.subParts.containsKey("wheel"))
+                    .findFirst().orElseThrow();
+            var leg = hip.simple().subPart.part;
+            var wheel = leg.subParts.get("wheel");
+            var tree = graph.rootedAt(core.getRootSubPart());
+            helper.assertTrue(core.getPartMap() == topology.parts() && topology.edges().size() == core.getBodyLinks().size()
+                            && tree.uniquePath(wheel).size() >= 2,
+                    "外部髋关节与腿内关节应在同一条装配路径上");
+            float before = core.supportedMass();
+            double lost = leg.subParts.values().stream().mapToDouble(part -> part.body.getMass()).sum();
+            helper.assertTrue(hip.advanced().detach(false), "髋关节应能解扣");
+            helper.assertTrue(topology.joints() == graph && Math.abs(core.supportedMass() - (before - lost)) < .001
+                            && core.getDrivingAttrs().size() == 1,
+                    "关节失效后立即排除脱落支路的质量和动力，即使宿主尚未删边");
+            core.removePart(leg);
+            var rebuilt = topology.joints();
+            helper.assertTrue(rebuilt != graph && rebuilt.rootedAt(core.getRootSubPart()).uniquePath(wheel).isEmpty()
+                            && Math.abs(core.supportedMass() - (before - lost)) < .001 && core.getDrivingAttrs().size() == 1,
+                    "宿主移除后应重新绑定，保留另一侧轮足且不重复扣减质量");
+        } finally {
+            core.disposeBody();
+        }
+        helper.succeed();
+    }
+
     /** 由正式地形接触触发牵引。单独的控制器扫掠命中不能证明轮胎正在支撑。 */
     @GameTest(template = "empty_platform", batch = "armsWheel", timeoutTicks = 18000)
     public static void wheelTractionReleaseBrakeAndPivot(GameTestHelper helper) {

@@ -49,6 +49,12 @@ class MechaRootConstraintTest {
         solver.compose(other, joint, null, false, restored);
         assertFalse(start.equals(other, 1e-5f));
         assertTrue(start.equals(restored, 1e-5f));
+        joint.setRotationOrder(RotationOrder.XYZ);
+        var updated = new org.joml.Matrix4f();
+        solver.compose(start, joint, null, true, updated);
+        assertFalse(other.equals(updated, 1e-5f), "驱动切换轴序后必须重新绑定安装帧");
+        solver.compose(updated, joint, null, false, restored);
+        assertTrue(start.equals(restored, 1e-5f));
     }
 
     @Test

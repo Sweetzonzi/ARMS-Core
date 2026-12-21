@@ -45,6 +45,7 @@ import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.presentation.PoseMotionBuffer;
 import io.github.sweetzonzi.machine_max.common.entity.MMVehicleEntity;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyTopology;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
@@ -88,8 +89,6 @@ import java.util.UUID;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -317,11 +316,11 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     @Getter
     private final HostPositionIntake positionIntake;
 
-    /** 可变成员容器；结构修改统一由主线程的装配方法执行。 */
-    private final Map<UUID, AbstractPart<?>> mutableParts = new ConcurrentHashMap<>();
-    /** 生命周期内身份固定的只读视图，内容随成员增减而变化。 */
+    /** 主线程维护身体成员和外部连接。运动控制与 IK 共享同一份关节快照。 */
     @Getter
-    private final Map<UUID, AbstractPart<?>> partMap = Collections.unmodifiableMap(mutableParts);
+    private final AssemblyTopology<AbstractPart<?>> topology = new AssemblyTopology<>();
+    @Getter
+    private final Map<UUID, AbstractPart<?>> partMap = topology.parts();
     /** 核心在构造时确定，换核心需要创建另一具装配体。 */
     @Getter
     private final @NotNull BodyPart corePart;
@@ -461,6 +460,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         // 不以字段初始化器写在声明处，那样会在 level 赋值之前构造它
         this.positionIntake = new HostPositionIntake(this);
         bodyData.parts().forEach(this::addPart);
+        for (var link : bodyLinks) topology.addConnection(link.advanced(), link.simple());
         // 成员归属已建立：中枢显式绑定唯一运行时，动画目标与支撑装配随后就绪，再触发子系统回调。
         controllerSubsystem.bindRuntime(mechaControl);
         refreshBodyBindings();
@@ -472,7 +472,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
 
     private void refreshBodyBindings() {
         if (authoritative) {
-            mechaControl.getLocomotion().bind(getRootSubPart(), partMap.values(),
+            mechaControl.getLocomotion().bind(getRootSubPart(), topology,
                     List.of(LocomotionAttr.DEFAULT_LEG, LocomotionAttr.DEFAULT_LEG));
         }
         List<IAnimatable<?>> targets = new ArrayList<>();
@@ -1067,10 +1067,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     @Override
     public synchronized void addPart(AbstractPart<?> part) {
         validateMember(part);
-        // UUID 相同但实例不同属于冲突，禁止覆盖现有成员或核心。
-        var current = mutableParts.putIfAbsent(part.uuid, part);
-        if (current == part) return;
-        if (current != null) throw new IllegalArgumentException("部件 UUID 重复：" + part.uuid);
+        if (partMap.get(part.uuid) == part) return;
+        topology.addPart(part);
         part.assembly = this;
         // 肢体刚体的窄相处理与控制器同源：乘坐时本装配体的任何刚体都不与载具的 SubPart 产生接触响应
         for (SubPart subPart : part.subParts.values()) {
@@ -1103,7 +1101,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public synchronized void removePart(AbstractPart<?> part) {
         if (isInLevel()) throw new IllegalStateException("身体入世后暂不支持更换成员");
         if (part == corePart) throw new IllegalArgumentException("核心不能单独移除，请释放整个装配体");
-        if (!mutableParts.remove(part.uuid, part)) return;
+        if (partMap.get(part.uuid) != part) return;
+        topology.removePart(part);
         subsystemController.removeSubsystems(part.getAllSubsystems(), false);
         bodyLinks = bodyLinks.stream().filter(link -> link.advanced().subPart.part != part
                 && link.simple().subPart.part != part).toList();
@@ -1476,9 +1475,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
                 .forEach(part -> subsystemController.removeSubsystems(part.getAllSubsystems(), false));
         next.values().forEach(part -> part.assembly = this);
         // 修改固定容器的内容；外部持有的只读视图始终对应这一份容器。
-        mutableParts.clear();
-        mutableParts.putAll(next);
+        topology.clear();
+        next.values().forEach(topology::addPart);
         bodyLinks = nextLinks;
+        for (var link : bodyLinks) topology.addConnection(link.advanced(), link.simple());
         assemblyName = data.name();
         previous.stream().filter(part -> part != corePart).forEach(part -> {
             part.assembly = null;
@@ -1574,7 +1574,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         controllerSubsystem.unbindRuntime(mechaControl);
         subsystemController.destroy();
         var previous = new ArrayList<>(partMap.values());
-        mutableParts.clear();
+        topology.clear();
         bodyLinks = List.of();
         previous.forEach(part -> {
             part.assembly = null;

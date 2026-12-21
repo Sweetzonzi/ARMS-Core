@@ -6,7 +6,6 @@ import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape;
 import com.jme3.bullet.collision.shapes.MultiSphere;
 import com.jme3.bullet.collision.shapes.infos.ChildCollisionShape;
-import com.jme3.bullet.joints.New6Dof;
 import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
@@ -15,15 +14,14 @@ import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
 import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
-import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyTopology;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.JointGraph;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
-import io.github.sweetzonzi.machine_max.common.mech.part.connector.AdvancedConnector;
 import jme3utilities.math.MyQuaternion;
 import org.joml.Matrix4f;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -38,14 +36,21 @@ public final class LocomotionAssembly {
         final SubPart subPart;
         final Matrix4f pose = new Matrix4f();
         Node parent;
-        New6Dof joint;
-        AdvancedConnector drive;
+        JointGraph.Edge incoming;
+        JointTargetPose solver;
         boolean connected;
         boolean powered;
         boolean sampled;
 
-        Node(SubPart part) {
-            this.subPart = part;
+        Node(JointGraph.Node node, Node[] order) {
+            subPart = node.part;
+            parent = node.parent == null ? null : order[node.parent.index];
+            incoming = node.incoming;
+        }
+
+        boolean available(Node root) {
+            return subPart.part.assembly == root.subPart.part.assembly
+                    && (!(subPart.part instanceof BodyPart body) || !body.isDisposed());
         }
     }
 
@@ -97,7 +102,9 @@ public final class LocomotionAssembly {
     private final List<Support> supports = new ArrayList<>();
     private final List<LegDriveAttr> legs = new ArrayList<>();
     private final List<LegDriveAttr> view = Collections.unmodifiableList(legs);
-    private final JointTargetPose solver = new JointTargetPose();
+    private JointGraph graph;
+    private Node[] order = new Node[0];
+    private boolean cyclic;
     private Node root;
     private final Matrix4f initialPose = new Matrix4f();
     private boolean declared;
@@ -107,18 +114,23 @@ public final class LocomotionAssembly {
     final AssemblyMotion motion = new AssemblyMotion();
     private int modes;
 
-    /** 旧机娘可提供兼容参数。载具传空表，普通的底盘和支架只提供连接与质量。 */
-    public void bind(SubPart reference, Collection<? extends AbstractPart<?>> parts, List<LegDriveAttr> legacyLegs) {
+    /** 宿主在成员和接线就绪后绑定。只展开参考根所在分量，保留运动能力声明以判断无腿状态。 */
+    public void bind(SubPart reference, AssemblyTopology<?> topology, List<LegDriveAttr> legacyLegs) {
+        graph = topology.joints();
+        var tree = graph.rootedAt(reference);
+        cyclic = !tree.extraEdges().isEmpty();
         members.clear();
         supports.clear();
         wheelLegs.clear();
         driveSupports.clear();
-        for (var part : parts) {
-            for (var child : part.subParts.values()) members.put(child, new Node(child));
+        order = new Node[tree.order().size()];
+        for (var source : tree.order()) {
+            var node = new Node(source, order);
+            order[source.index] = node;
+            members.put(node.subPart, node);
         }
-        root = members.get(reference);
-        if (root == null) throw new IllegalArgumentException("控制参考根不在装配内");
-        for (var part : parts) {
+        root = order[0];
+        for (var part : topology.nodes()) {
             if (!(part instanceof BodyPart body)) continue;
             var attr = body.type.locomotion(body.variantName);
             // 曾经依赖实体腿的控制器拆掉最后一条腿后也不能恢复兼容出力。
@@ -130,18 +142,20 @@ public final class LocomotionAssembly {
                 if (attr.drive().isPresent() && attr.drive().get().supports().contains(name)) mask |= LocomotionMode.DRIVE.bit();
                 if (mask != 0) bindSupport(body, support, mask, wheels);
             });
-            if (!wheels.isEmpty()) {
-                wheelLegs.add(new WheelLeg(members.get(body.rootSubPart), attr.drive().orElseThrow().leg(), wheels));
+            var legRoot = members.get(body.rootSubPart);
+            if (!wheels.isEmpty() && legRoot != null) {
+                wheelLegs.add(new WheelLeg(legRoot, attr.drive().orElseThrow().leg(), wheels));
             }
         }
-        usesFootShapes |= !supports.isEmpty();
         fallback = declared ? List.of() : List.copyOf(legacyLegs);
         refresh();
     }
 
     private void bindSupport(BodyPart body, LocomotionAttr.Support support, int mask, List<Support> wheels) {
         var part = body.subParts.get(support.subPart());
+        usesFootShapes = true;
         var node = members.get(part);
+        if (node == null) return;
         String name = support.hitBox();
         boolean wheel = "wheel".equals(part.attr.hitBoxes.get(name).shapeType);
         var shape = (CompoundCollisionShape) part.body.getCollisionShape();
@@ -232,32 +246,23 @@ public final class LocomotionAssembly {
         motion.clear();
         modes = 0;
         legs.clear();
-        for (var node : members.values()) {
-            node.connected = node.powered = false;
-            node.parent = null;
-            node.joint = null;
-            node.drive = null;
-        }
         if (root == null) return 0;
-        root.connected = true;
-        pending.add(root);
-        while (!pending.isEmpty()) {
-            var node = pending.removeFirst();
-            motion.add(node.subPart.body);
-            enqueue(node, false);
-        }
-        root.powered = true;
-        pending.add(root);
-        while (!pending.isEmpty()) {
-            var node = pending.removeFirst();
+        if (cyclic) refreshLoop();
+        for (var node : order) {
+            if (!cyclic) {
+                // 父节点在前。损坏保留质量，只有失去物理连接才摘除整条下游支路。
+                node.connected = node == root || node.parent.connected && node.available(root)
+                        && node.incoming.joint() != null;
+                node.powered = node.connected && (node == root || node.parent.powered) && !node.subPart.isDestroyed();
+            }
+            if (node.connected) motion.add(node.subPart.body);
+            if (!node.powered) continue;
             var child = node.subPart;
-            if (child.isDestroyed()) continue;
             if (child.part instanceof BodyPart body && child == body.rootSubPart) {
                 var attr = body.type.locomotion(body.variantName);
                 modes |= attr.mask();
                 if (attr.walk().isPresent()) legs.add(attr.walk().get().leg());
             }
-            enqueue(node, true);
         }
         if (!fallback.isEmpty()) {
             modes = LocomotionMode.WALK.bit();
@@ -292,26 +297,38 @@ public final class LocomotionAssembly {
         return groundedLegs;
     }
 
-    private void enqueue(Node node, boolean active) {
-        for (var connector : node.subPart.connectors.values()) {
-            var peer = connector.attachedConnector;
-            if (peer == null || connector.joint == null) continue;
-            var next = members.get(peer.subPart);
-            if (next == null || next.subPart.part.assembly != root.subPart.part.assembly
-                    || next.subPart.part instanceof BodyPart body && body.isDisposed()) continue;
-            if (active) {
-                if (next.powered) continue;
-                next.powered = true;
-            } else {
-                if (next.connected) continue;
-                next.connected = true;
-                next.parent = node;
-                next.joint = connector.joint;
-                // 从任意一端遍历关节时，动画目标都归高级连接点持有。
-                if (connector instanceof AdvancedConnector drive) next.drive = drive;
-                else if (peer instanceof AdvancedConnector drive) next.drive = drive;
+    /** 有闭环时分别求物理连通与完好路径。几何沿一条有效路径传递，供能可绕开受损节点。 */
+    private void refreshLoop() {
+        for (var node : order) {
+            node.connected = node.powered = false;
+            node.parent = null;
+            node.incoming = null;
+        }
+        root.connected = true;
+        traverseLoop(false);
+        if (!root.subPart.isDestroyed()) {
+            root.powered = true;
+            traverseLoop(true);
+        }
+    }
+
+    private void traverseLoop(boolean power) {
+        pending.add(root);
+        while (!pending.isEmpty()) {
+            var node = pending.removeFirst();
+            for (var edge : graph.incidentEdges(node.subPart)) {
+                var next = members.get(edge.a().subPart == node.subPart ? edge.b().subPart : edge.a().subPart);
+                if (power ? next.powered || !next.connected || next.subPart.isDestroyed() : next.connected) continue;
+                if (!next.available(root) || edge.joint() == null) continue;
+                if (power) {
+                    next.powered = true;
+                } else {
+                    next.connected = true;
+                    next.parent = node;
+                    next.incoming = edge;
+                }
+                pending.addLast(next);
             }
-            pending.addLast(next);
         }
     }
 
@@ -335,13 +352,14 @@ public final class LocomotionAssembly {
      */
     public float supportOffsetY(LocomotionMode mode, Quaternion rotation, float halfHeight) {
         if (supports.isEmpty()) return Float.NaN;
-        for (var node : members.values()) node.sampled = false;
+        for (var node : order) node.sampled = false;
         root.pose.translationRotate(0f, 0f, 0f, rotation.getX(), rotation.getY(), rotation.getZ(), rotation.getW());
         root.sampled = true;
         float lowest = Float.POSITIVE_INFINITY;
         for (var support : supports) {
             if (!mode.availableIn(support.modes) || !support.node.connected) continue;
-            lowest = Math.min(lowest, support.shape.lowestY(sample(support.node)));
+            var pose = sample(support.node);
+            if (pose != null) lowest = Math.min(lowest, support.shape.lowestY(pose));
         }
         return Float.isFinite(lowest) ? -halfHeight - lowest : Float.NaN;
     }
@@ -374,8 +392,12 @@ public final class LocomotionAssembly {
 
     private Matrix4f sample(Node node) {
         if (!node.sampled) {
-            var parent = node.parent;
-            solver.compose(sample(parent), node.joint, node.drive, node.joint.getBodyA() == parent.subPart.body, node.pose);
+            var parent = sample(node.parent);
+            var edge = node.incoming;
+            var joint = edge.joint();
+            if (parent == null || joint == null) return null;
+            if (node.solver == null) node.solver = new JointTargetPose();
+            node.solver.compose(parent, joint, edge.drive(), edge.a().subPart == node.parent.subPart, node.pose);
             node.sampled = true;
         }
         return node.pose;
