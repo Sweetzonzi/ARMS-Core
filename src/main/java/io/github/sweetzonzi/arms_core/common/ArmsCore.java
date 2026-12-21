@@ -15,6 +15,7 @@ import io.github.sweetzonzi.ballistics_framework.api.BFDamageContext;
 import io.github.sweetzonzi.ballistics_framework.api.BFDamageExtensions;
 import io.github.sweetzonzi.ballistics_framework.api.BFHitResolveResult;
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.control.ArmAim;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
 import io.github.sweetzonzi.arms_core.common.control.ControllerState;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
@@ -330,6 +331,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     private final ArmsFrame.Camera cameraSettings;
     @Getter
     private final @Nullable MechaBodyAnimation bodyAnimation;
+    private final @Nullable ArmAim armAim;
     @Getter
     private final MechaControlAttr controlAttr;
     /** 身体的实际外部连接；客户端只持有端点和参考系。 */
@@ -453,6 +455,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         }
         mechaControl.getPresentation().setAutoHeadRotation(definition == null || definition.autoHeadRotation());
         this.bodyAnimation = DEFAULT_FRAME_ID.equals(frameId.orElse(null)) ? new MechaBodyAnimation(this) : null;
+        this.armAim = authoritative && definition != null ? definition.aimArm().map(ArmAim::new).orElse(null) : null;
         this.syncedData = buildSyncedData(this);
         // 呈现缓冲只在客户端分配：服务端没有呈现路径，{@code DATA_POS} 在那边就是权威值本身
         this.presentationMotion = level.isClientSide() ? new PoseMotionBuffer() : null;
@@ -841,6 +844,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             }
             subsystemController.prePhysicsTick();
             control.finishPhysicsStep(dt, controllerState);
+            if (armAim != null) armAim.prepare(this, dt, warped || controllerState != ControllerState.ACTIVE);
             partMap.values().forEach(AbstractPart::onPrePhysicsTick);
             subsystemController.postAnimationPhysicsTick();
             if (bodyPhysics != null) {
@@ -1017,6 +1021,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      */
     /** 外部输入入口的薄委托：物理步开始时由编排器消费。 */
     public void writeConditionSnapshot(MechaConditionSnapshot snapshot) {
+        if (snapshot == MechaConditionSnapshot.EMPTY && armAim != null) armAim.invalidate();
         mechaControl.applyConditionSnapshot(snapshot);
     }
 
@@ -1492,6 +1497,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     /** 主线程推进身体成员，并发送成员变化产生的完整组成快照。 */
     public void tickBody() {
         if (isRemoved) return;
+        if (armAim != null) armAim.tick(this);
         if (!authoritative) mechaControl.setSyncedHeadRotation(syncedData.get(DATA_HEAD));
         if (bodyAnimation != null) {
             if (!authoritative) bodyAnimation.updateClientInputs();

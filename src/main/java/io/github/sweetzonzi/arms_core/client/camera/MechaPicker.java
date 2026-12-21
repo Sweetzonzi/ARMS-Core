@@ -1,14 +1,12 @@
 package io.github.sweetzonzi.arms_core.client.camera;
 
+import io.github.sweetzonzi.arms_core.common.control.ArmAim;
 import net.minecraft.util.Mth;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import org.jetbrains.annotations.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.world.entity.projectile.ProjectileUtil;
-import net.minecraft.world.level.ClipContext;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -16,8 +14,6 @@ import net.minecraft.world.phys.Vec3;
 
 /** 相机确定观察目标，眼位到目标的首次命中决定落点和交互对象。 */
 public final class MechaPicker {
-    /** 观察射线的搜索下限（格），与交互距离分开。 */
-    private static final double VIEW_RANGE = 64;
     private static Vec3 eyeHit;
     private static Vec3 look = Vec3.ZERO;
     private static Vec3 glance = Vec3.ZERO;
@@ -56,9 +52,9 @@ public final class MechaPicker {
         double entities = player.entityInteractionRange();
 
         // 相机看向远处时也需要准确的会聚方向，空中则使用远端点。
-        double range = Math.max(VIEW_RANGE, start.distanceTo(eye) + Math.max(blocks, entities));
+        double range = Math.max(ArmAim.VIEW_RANGE, start.distanceTo(eye) + Math.max(blocks, entities));
         Vec3 end = start.add(new Vec3(camera.getLookVector()).scale(range));
-        Vec3 target = trace(player, start, end).getLocation();
+        Vec3 target = ArmAim.trace(player, start, end).getLocation();
 
         // 穿过目标表面极小距离，避免恰好停在方块边界时漏选。命中面也取自眼位。
         Vec3 direction = target.subtract(eye).normalize();
@@ -73,7 +69,7 @@ public final class MechaPicker {
             player.setXRot((float) Math.toDegrees(Math.atan2(-direction.y, direction.horizontalDistance())));
             player.setYHeadRot(player.getYRot());
         }
-        HitResult hit = trace(player, eye, target.add(direction.scale(1e-5)));
+        HitResult hit = ArmAim.trace(player, eye, target.add(direction.scale(1e-5)));
         Vec3 point = hit.getLocation();
         if (hit.getType() != HitResult.Type.MISS) eyeHit = point;
 
@@ -85,21 +81,5 @@ public final class MechaPicker {
         mc.hitResult = hit;
         mc.crosshairPickEntity = hit instanceof EntityHitResult result ? result.getEntity() : null;
         return true;
-    }
-
-    /**
-     * 先用方块轮廓截断射线，再查找截断段内更近的实体。
-     * @param player 本地玩家，用于方块选取上下文和排除自身
-     * @param start 射线世界起点（格），第一段为相机，第二段为玩家眼位
-     * @param end 射线世界终点（格）
-     * @return 首个可选取对象，未命中时保留终点
-     */
-    private static HitResult trace(LocalPlayer player, Vec3 start, Vec3 end) {
-        BlockHitResult block = player.level().clip(new ClipContext(start, end, ClipContext.Block.OUTLINE,
-                ClipContext.Fluid.NONE, player));
-        Vec3 stop = block.getLocation();
-        EntityHitResult entity = ProjectileUtil.getEntityHitResult(player, start, stop,
-                new AABB(start, stop).inflate(1), e -> !e.isSpectator() && e.isPickable(), start.distanceToSqr(stop));
-        return entity == null ? block : entity;
     }
 }

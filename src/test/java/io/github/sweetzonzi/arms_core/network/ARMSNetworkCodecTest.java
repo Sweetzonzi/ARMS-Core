@@ -64,7 +64,8 @@ class ARMSNetworkCodecTest {
         MechaInputPayload original = new MechaInputPayload(
                 UUID.randomUUID(), new WorldDirection(3, 4), new WorldDirection(-1, 0),
                 new Vec3(0, .5, 1), new Vec3(-.25, .5, -1),
-                MechaInputPayload.BIT_INTERACT | MechaInputPayload.BIT_JUMP | MechaInputPayload.BIT_TRY_SPRINT,
+                MechaInputPayload.BIT_AIM | MechaInputPayload.BIT_INTERACT
+                        | MechaInputPayload.BIT_JUMP | MechaInputPayload.BIT_TRY_SPRINT,
                 7, 1 << MechaEvent.DODGE.ordinal(), new WorldDirection(0, -1));
 
         RegistryFriendlyByteBuf buffer = newBuffer();

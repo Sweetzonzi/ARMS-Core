@@ -2,18 +2,25 @@ package io.github.sweetzonzi.arms_core.common.gametest;
 
 import cn.solarmoon.spark_core.animation.anim.AnimInstance;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
+import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.gas.GameplayTagContainer;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.util.PPhase;
+import cn.solarmoon.spark_core.util.SparkMathKt;
 import com.jme3.bullet.RotationOrder;
+import com.jme3.bullet.joints.JointEnd;
 import com.jme3.bullet.joints.New6Dof;
 import com.jme3.bullet.joints.motors.MotorParam;
+import io.github.sweetzonzi.machine_max.common.control.ServoControl;
 import com.jme3.math.Transform;
 import jme3utilities.math.MyMath;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.control.ArmAim;
+import io.github.sweetzonzi.arms_core.common.control.JointTargetPose;
+import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
@@ -41,6 +48,8 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.joml.Quaternionf;
@@ -466,6 +475,217 @@ public final class RegularFrameGameTest {
             return null;
         });
         return result;
+    }
+
+    /** 用同一步的直接动画目标作为对照，验证两件身体的混合、限位和退出。 */
+    @GameTest(template = "empty_platform", batch = "armsAim", timeoutTicks = 400)
+    public static void leftArmFollowsAim(GameTestHelper helper) {
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular"), new Transform());
+        var player = helper.makeMockPlayer(GameType.SURVIVAL);
+        player.setPos(76, 179, 12);
+        ArmsCore.bindHostOf(player, core);
+        var input = MechaConditionSnapshot.builder().lookWorld(new Vec3(0, .1, 1)).aiming(true).build();
+        var sight = player.getEyePosition().add(input.lookWorld().scale(ArmAim.VIEW_RANGE));
+        core.writeConditionSnapshot(input);
+        core.tickBody();
+        for (var part : core.getPartMap().values()) {
+            var clip = new AnimInstance(part, part.getAnimController().getOriginAnimations().getAnimation("run"));
+            clip.setSpeed(0f);
+            clip.setInTransitionTime(0f);
+            clip.enter();
+        }
+        var level = SparkLevel.getPhysicsLevel(helper.getLevel());
+        var aimed = new CompletableFuture<Void>();
+        var released = new CompletableFuture<Void>();
+        var disposed = released.handle((ok, error) -> core.disposeBody()).thenCompose(future -> future);
+        level.submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                core.enterPhysicsSpace(new Vector3f(76, 180, 12));
+                // 以 100 Hz 推进 300 ms，覆盖精瞄完整的渐入过程。
+                for (int i = 0; i < 29; i++) core.prePhysicsTick(.01f);
+                var shoulder = driverAt(core, "left_shoulder_socket");
+                var elbow = driverAt(core, "left_elbow_socket");
+                var shoulderStart = aimTargets(shoulder);
+                var elbowStart = aimTargets(elbow);
+                core.prePhysicsTick(.01f);
+                checkHandDirection(core, sight);
+                checkAimDrive(shoulder, shoulderStart);
+                checkAimDrive(elbow, elbowStart);
+                checkAimContribution(driverAt(core, "right_shoulder_socket"), false);
+                checkAimContribution(driverAt(core, "waist_socket"), false);
+                aimed.complete(null);
+            } catch (Throwable error) {
+                aimed.completeExceptionally(error);
+            }
+            return null;
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(aimed.isDone(), "等待精瞄姿态"))
+                .thenExecute(() -> {
+                    core.writeConditionSnapshot(input.toBuilder().aiming(false).build());
+                    core.tickBody();
+                    level.submitImmediateTask(PPhase.ALL, () -> {
+                        try {
+                            aimed.join();
+                            var shoulder = driverAt(core, "left_shoulder_socket");
+                            var shoulderStart = aimTargets(shoulder);
+                            core.prePhysicsTick(.01f);
+                            checkAimDrive(shoulder, shoulderStart);
+                            // 松开后第一步保留混合贡献，300 ms 内应完全归还动画。
+                            for (int i = 0; i < 29; i++) core.prePhysicsTick(.01f);
+                            checkAimContribution(driverAt(core, "left_shoulder_socket"), false);
+                            checkAimContribution(driverAt(core, "left_elbow_socket"), false);
+                            released.complete(null);
+                        } catch (Throwable error) {
+                            released.completeExceptionally(error);
+                        }
+                        return null;
+                    });
+                })
+                .thenWaitUntil(() -> helper.assertTrue(disposed.isDone(), "等待精瞄退出和身体卸载"))
+                .thenExecute(() -> {
+                    ArmsCore.bindHostOf(player, null);
+                    disposed.join();
+                    released.join();
+                })
+                .thenSucceed();
+    }
+
+    /** 从实际写入的关节坐标重建手部，检验驱动侧换基、臂长倍率与世界朝向。 */
+    private static void checkHandDirection(ArmsCore core, Vec3 sight) {
+        var shoulder = driverAt(core, "left_shoulder_socket").connector;
+        var elbow = driverAt(core, "left_elbow_socket").connector;
+        var hand = elbow.attachedConnector.subPart;
+        var chest = SparkMathKt.toMatrix4f(shoulder.subPart.body.getTransform(null));
+        var pivot = chest.transformPosition(SparkMathKt.toVector3f(
+                shoulder.joint.getFrameTransform(JointEnd.A, null).getTranslation()));
+        var upper = new org.joml.Matrix4f();
+        var lower = new org.joml.Matrix4f();
+        var pose = new JointTargetPose();
+        pose.compose(chest, shoulder.joint, shoulder, true, upper);
+        pose.compose(upper, elbow.joint, elbow, true, lower);
+        var bone = hand.getBones().get("LeftHandLocator");
+        var local = bone.applyTransformToLocal(new org.joml.Matrix4f().translation(bone.getPivot().toVector3f()),
+                hand.getBones().get(hand.attr.startBone)).getTranslation(new org.joml.Vector3f());
+        hand.attr.getInverseMassCenterMatrix().transformPosition(local.mul(hand.attr.getScale()));
+        var direction = lower.transformPosition(local).sub(pivot);
+        var expected = sight.toVector3f().sub(pivot).normalize();
+        if (!direction.isFinite() || direction.length() < .01f || direction.normalize().dot(expected) < .999f) {
+            throw new AssertionError("肩到手的方向未对准观察点 " + direction + " / " + expected);
+        }
+    }
+
+    /** 物理线程在推进动画前保留关节原生目标，供下一步校验速度前馈。 */
+    private static float[] aimTargets(JointDriverSubsystem driver) {
+        float[] targets = new float[6];
+        for (int axis = 0; axis < targets.length; axis++) targets[axis] = driver.connector.animationTarget(axis);
+        return targets;
+    }
+
+    /**
+     * 物理线程核对精瞄修正。弹簧跟随限位后的姿态，伺服按相邻两步的目标速度提前。
+     *
+     * @param driver 当前关节驱动器
+     * @param previous 步首六轴目标，单位为米或弧度
+     */
+    private static void checkAimDrive(JointDriverSubsystem driver, float[] previous) {
+        var socket = driver.connector;
+        var joint = socket.joint;
+        var physics = driver.getPhysicsLevel();
+        float dt = 1f / physics.getTps();
+        float steps = ServoControl.leadSteps(physics.getWorld().getSolverInfo().jointErp());
+        for (var entry : driver.attr.staticAttribute.axes.entrySet()) {
+            var config = entry.getValue();
+            int axis = entry.getKey().getValue();
+            float target = socket.animationTarget(axis);
+            float low = joint.get(MotorParam.LowerLimit, axis);
+            float high = joint.get(MotorParam.UpperLimit, axis);
+            if (!Float.isFinite(target) || low <= high && (target < low || target > high)
+                    || config.spring() && target != joint.get(MotorParam.Equilibrium, axis)) {
+                throw new AssertionError("精瞄指令未正确写入 " + socket.name + " " + axis + " " + target);
+            }
+            if (config.maxForce() > 0f) {
+                float speed = axis < 3 ? config.maxSpeed() : (float) Math.toRadians(config.maxSpeed());
+                float servo = ServoControl.sampledTarget(previous[axis], target, axis >= 3, speed * dt, steps, low, high);
+                float actual = joint.get(MotorParam.ServoTarget, axis);
+                if (actual != servo) {
+                    throw new AssertionError(socket.name + " 轴 " + axis + " 预期伺服 " + servo + "，实际 " + actual);
+                }
+            }
+        }
+        checkAimContribution(driver, true);
+    }
+
+    /** 物理线程在 IK 任务结束后单独采样动画，对照本步是否有精瞄修正。 */
+    private static void checkAimContribution(JointDriverSubsystem driver, boolean expected) {
+        var socket = driver.connector;
+        float[] values = aimTargets(driver);
+        driver.onPostAnimationPhysicsTick();
+        boolean changed = false;
+        for (var key : driver.attr.staticAttribute.axes.keySet()) {
+            int axis = key.getValue();
+            float raw = socket.animationTarget(axis);
+            changed |= Float.isFinite(values[axis]) != Float.isFinite(raw) || Math.abs(values[axis] - raw) > 1e-4f;
+        }
+        if (changed != expected || socket.subPart.part.getAnimController().getRequireFullPose()) {
+            throw new AssertionError(socket.name + " 预期 IK 修正 " + expected + "，实际 " + changed);
+        }
+    }
+
+    /** 无动画贡献时，两条独立分支分别接管。漏交下一步的任务必须归还驱动和 LOD。 */
+    @GameTest(template = "empty_platform", batch = "armsAim", timeoutTicks = 300)
+    public static void positionTasksReleaseIndependently(GameTestHelper helper) {
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular_wheel"), new Transform());
+        var result = new CompletableFuture<Void>();
+        SparkLevel.getPhysicsLevel(helper.getLevel()).submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                core.enterPhysicsSpace(new Vector3f(84, 180, 12));
+                var controller = core.getSubsystemController();
+                var left = driverAt(core, "left_shoulder_socket").connector;
+                var right = driverAt(core, "right_shoulder_socket").connector;
+                var l = driverAt(core, "left_elbow_socket").connector;
+                var r = driverAt(core, "right_elbow_socket").connector;
+                var point = new org.joml.Vector3f();
+                float spring = l.joint.get(MotorParam.Equilibrium, 3);
+                boolean servo = l.joint.isServoEnabled(3);
+                var first = Objects.requireNonNull(controller.ik().bindPosition(left, l.attachedConnector.subPart, point));
+                var second = Objects.requireNonNull(controller.ik().bindPosition(right, r.attachedConnector.subPart, point));
+                if (controller.ik().bindPosition(left, r.attachedConnector.subPart, point) != null) {
+                    throw new AssertionError("不能从左肩接管右臂");
+                }
+                for (int step = 0; step < 3; step++) {
+                    controller.prePhysicsTick();
+                    if (step == 0) first.submit(new IKTarget(new org.joml.Vector3f(first.origin()).add(0, -.1f, -.25f)));
+                    if (step < 2) second.submit(new IKTarget(new org.joml.Vector3f(second.origin()).add(0, -.1f, -.25f)));
+                    var torso = core.getCorePart().getAnimController();
+                    if (torso.getRequireFullPose() != (step < 2)) throw new AssertionError("躯干采样请求错误");
+                    core.getPartMap().values().forEach(AbstractPart::onPrePhysicsTick);
+                    controller.postAnimationPhysicsTick();
+                    if (Float.isFinite(left.animationTarget(3)) != (step == 0)
+                            || Float.isFinite(l.animationTarget(3)) != (step == 0)
+                            || Float.isFinite(right.animationTarget(3)) != (step < 2)
+                            || Float.isFinite(r.animationTarget(3)) != (step < 2)
+                            || torso.getRequireFullPose()) {
+                        throw new AssertionError("独立分支接管或释放异常，步 " + step);
+                    }
+                }
+                if (l.joint.get(MotorParam.Equilibrium, 3) != spring || l.joint.isServoEnabled(3) != servo) {
+                    throw new AssertionError("纯 IK 退出后没有恢复肘关节预设");
+                }
+                result.complete(null);
+            } catch (Throwable error) {
+                result.completeExceptionally(error);
+            }
+            return null;
+        });
+        var disposed = result.handle((ok, error) -> core.disposeBody()).thenCompose(future -> future);
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(disposed.isDone(), "等待双臂释放和身体卸载"))
+                .thenExecute(() -> {
+                    disposed.join();
+                    result.join();
+                }).thenSucceed();
     }
 
     private static JointDriverSubsystem driverAt(ArmsCore core, String socket) {

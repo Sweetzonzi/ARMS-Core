@@ -1,5 +1,11 @@
 {
   "core": "torso",
+  "aim_arm": {
+    "sub_part": "chest",
+    "connector": "left_shoulder_socket",
+    "hand_bone": "LeftHandLocator",
+    "reach": 0.9
+  },
   "locomotion": {
     "walk": {
       "steering_torque": 500.0,

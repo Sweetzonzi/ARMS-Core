@@ -355,6 +355,7 @@ public final class ARMSClient {
 
         int keyFlags = 0;
         if (interacting) keyFlags |= MechaInputPayload.BIT_INTERACT;
+        if (isAiming(active)) keyFlags |= MechaInputPayload.BIT_AIM;
         if (jumpDown) keyFlags |= MechaInputPayload.BIT_JUMP;
         if (trySprint) keyFlags |= MechaInputPayload.BIT_TRY_SPRINT;
         if (sneakDown) keyFlags |= MechaInputPayload.BIT_TRY_CROUCH;

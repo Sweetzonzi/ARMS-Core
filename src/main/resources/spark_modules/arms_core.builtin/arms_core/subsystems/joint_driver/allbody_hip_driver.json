@@ -3,6 +3,9 @@
   "rotation_order": "XYZ",
   "axes": {
     "XR": {
+      "spring": true,
+      "stiffness": 0.8,
+      "damping": 0.23,
       "max_force": 600,
       "max_speed": 360
     }

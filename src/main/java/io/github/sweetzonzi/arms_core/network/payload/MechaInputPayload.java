@@ -57,6 +57,8 @@ public record MechaInputPayload(
 
     /** 主动交互及其朝向保持期间，允许超限转身。 */
     public static final int BIT_INTERACT = 1 << 4;
+    /** 精瞄开关。独立于水平朝向和镜头过渡。 */
+    public static final int BIT_AIM = 1 << 5;
 
     /** 没有闪避的包省略闪避向量。接收方按事件位读取，不依赖本地按键。 */
     public static final StreamCodec<RegistryFriendlyByteBuf, MechaInputPayload> STREAM_CODEC =

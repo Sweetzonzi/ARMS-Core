@@ -31,6 +31,8 @@ public record MechaConditionSnapshot(
         Vec3 lookWorld,
         /** 自由回望的候选世界方向，零表示不回望。只影响头部姿态。 */
         Vec3 glanceWorld,
+        /** 玩家主动精瞄。指定水平朝向也可用于普通转身。 */
+        boolean aiming,
         /** 交互期间及短暂收尾时允许身体协助转向。 */
         boolean interacting,
         /** 跳跃键是否按住（持续状态，用于保持跳跃助推窗口） */

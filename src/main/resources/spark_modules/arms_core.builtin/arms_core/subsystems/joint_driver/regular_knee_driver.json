@@ -3,10 +3,12 @@
   "rotation_order": "XYZ",
   "axes": {
     "XR": {
+      "spring": true,
       "max_force": 450,
       "max_speed": 1080
     },
     "YR": {
+      "spring": true,
       "max_force": 450,
       "max_speed": 1080
     }

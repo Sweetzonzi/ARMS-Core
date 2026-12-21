@@ -3,15 +3,19 @@
   "rotation_order": "XYZ",
   "axes": {
     "XR": {
+      "spring": true,
       "stiffness": 0.8,
       "damping": 0.066,
-      "max_force": 5,
+      "max_force": 12,
       "max_speed": 900
     },
     "YR": {
-      "spring": true
+      "spring": true,
+      "max_force": 8,
+      "max_speed": 900
     },
     "ZR": {
+      "spring": true,
       "stiffness": 0.8,
       "damping": 0.066,
       "max_force": 5,

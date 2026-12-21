@@ -20,11 +20,13 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /** 素体的静态装配定义；成员名只在当前定义内寻址。 */
 public record ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections,
-                        boolean autoHeadRotation, Locomotion locomotion, Camera camera) {
+                        boolean autoHeadRotation, Locomotion locomotion, Optional<AimArm> aimArm,
+                        Camera camera) {
     private static final class AngularRateCodec {
         /** Content packs express angular rates in degrees per second; runtime values use radians per second. */
         private static final Codec<Float> RADIANS_PER_SECOND = Codec.FLOAT.xmap(
@@ -39,6 +41,7 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
             Connection.CODEC.listOf().fieldOf("connections").forGetter(ArmsFrame::connections),
             Codec.BOOL.optionalFieldOf("auto_head_rotation", true).forGetter(ArmsFrame::autoHeadRotation),
             Locomotion.CODEC.optionalFieldOf("locomotion", Locomotion.DEFAULT).forGetter(ArmsFrame::locomotion),
+            AimArm.CODEC.optionalFieldOf("aim_arm").forGetter(ArmsFrame::aimArm),
             Camera.CODEC.optionalFieldOf("camera", Camera.DEFAULT).forGetter(ArmsFrame::camera)
     ).apply(instance, ArmsFrame::new)).validate(ArmsFrame::validateTopology);
 
@@ -59,7 +62,12 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
 
     public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections,
                      boolean autoHeadRotation, Locomotion locomotion) {
-        this(core, parts, connections, autoHeadRotation, locomotion, Camera.DEFAULT);
+        this(core, parts, connections, autoHeadRotation, locomotion, Optional.empty());
+    }
+
+    public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections,
+                     boolean autoHeadRotation, Locomotion locomotion, Optional<AimArm> aimArm) {
+        this(core, parts, connections, autoHeadRotation, locomotion, aimArm, Camera.DEFAULT);
     }
 
     /** 从呈现根质心沿世界 Y 轴量到第一人称镜头的有符号距离（格）。 */
@@ -71,6 +79,16 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
                         .optionalFieldOf("first_person_offset_y", DEFAULT.firstPersonOffsetY)
                         .forGetter(Camera::firstPersonOffsetY)
         ).apply(instance, Camera::new));
+    }
+
+    /** 精瞄从核心部件的驱动端出发，在对侧部件中按骨名寻找手部。伸臂比例按各段实际长度计算。 */
+    public record AimArm(String subPart, String connector, String handBone, float reach) {
+        public static final Codec<AimArm> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                NAME.fieldOf("sub_part").forGetter(AimArm::subPart),
+                NAME.fieldOf("connector").forGetter(AimArm::connector),
+                NAME.fieldOf("hand_bone").forGetter(AimArm::handBone),
+                Codec.floatRange(Float.MIN_VALUE, 1f).optionalFieldOf("reach", .9f).forGetter(AimArm::reach)
+        ).apply(instance, AimArm::new));
     }
 
     /** 按模式组织行动控制参数，便于不同移动方式独立调校。 */
@@ -206,6 +224,12 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
             neighbors.get(edge.a.member).add(edge.b.member);
             neighbors.get(edge.b.member).add(edge.a.member);
         }
+        if (aimArm.isPresent()) {
+            var arm = aimArm.get();
+            if (!occupied.contains(new Endpoint(core, arm.subPart, arm.connector))) {
+                return DataResult.error(() -> "aim_arm 必须指向核心部件已连接的肩部挂点：" + arm.connector);
+            }
+        }
         // 邻接索引只用于可达性；实际连接列表保留每一条边。
         var visited = new HashSet<String>();
         var pending = new ArrayDeque<String>();
@@ -264,6 +288,12 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
                 throw error("两端部件不满足连接标签条件：" + edge);
             }
         }
+        aimArm.ifPresent(arm -> {
+            var shoulder = new Endpoint(core, arm.subPart, arm.connector);
+            if (resolveConnector(shoulder, variants).isSimpleConnector()) {
+                throw error("aim_arm 需要高级连接点：" + shoulder);
+            }
+        });
         var coreMember = parts.get(core);
         var coreVariant = variants.get(core);
         var candidates = new ArrayList<String>();
