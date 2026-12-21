@@ -28,6 +28,8 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaModelPreset;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimGroups;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMolangContext;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMotionInputs;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
@@ -239,12 +241,14 @@ public final class RegularFrameGameTest {
 
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 300)
     public static void regularDriveRootPose(GameTestHelper helper) {
-        var walk = sampleDrivePose(helper, "drive_walk", 32f, new Vector3f(1.616f, -1.797f, -0.754f),
+        var walk = sampleDrivePose(helper, "drive_walk", 28f, new Vector3f(0, 0.68f, 1.6264f),
+                new Vector3f(-10, 0, 0), -3.38);
+        var run = sampleDrivePose(helper, "drive_run", 32f, new Vector3f(1.616f, -1.797f, -0.754f),
                 new Vector3f(-32.146f, -8.776f, -4.551f), -4.60);
-        var run = sampleDrivePose(helper, "drive_run", 36f, new Vector3f(0, -2.408f, 1.95f),
+        var sprint = sampleDrivePose(helper, "drive_sprint", 36f, new Vector3f(0, -2.408f, 1.95f),
                 new Vector3f(-33.442f, 0, 0), -9.205);
         var idle = sampleDrivePose(helper, "drive_idle", 40f, Vector3f.ZERO, Vector3f.ZERO, 0);
-        var done = CompletableFuture.allOf(idle, walk, run);
+        var done = CompletableFuture.allOf(idle, walk, run, sprint);
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待轮足首帧采样和卸载"))
                 .thenExecute(done::join).thenSucceed();
     }
@@ -266,6 +270,7 @@ public final class RegularFrameGameTest {
                     core.getPartMap().values().forEach(part -> part.onPrePhysicsTick());
                     if (!clip.equals("drive_idle")) checkDriveTarget(core, clip, move, angles, headPitch);
                     checkWheelSupport(core, clip);
+                    if (!clip.equals("drive_idle")) checkDriveLean(core, clip, 1f / level.getTps());
                     core.getCorePart().getAnimController().stopAllAnimation();
                     // Stop 与检查排在同一物理队列。退出过渡结束后，下一步应回到绑定姿态。
                     level.submitImmediateTask(PPhase.ALL, () -> {
@@ -309,13 +314,79 @@ public final class RegularFrameGameTest {
         // 独立按左右髋、膝枢轴及接地球几何推导的最低轮底对应的根高度。
         float expected = switch (clip) {
             case "drive_idle" -> -0.12738f;
-            case "drive_walk" -> -0.25605f;
-            case "drive_run" -> -0.31822f;
+            case "drive_walk" -> -0.18479f;
+            case "drive_run" -> -0.25605f;
+            case "drive_sprint" -> -0.31822f;
             default -> throw new IllegalArgumentException(clip);
         };
         if (!(Math.abs(offset - expected) < 0.001f)) {
             throw new AssertionError(clip + " 相对根高度 " + offset + "，预期 " + expected);
         }
+    }
+
+    /** 固定动画时间与目标偏航，验证压弯量、躯干小幅跟随和内膝收拢、外腿伸展。 */
+    private static void checkDriveLean(ArmsCore core, String clip, float dt) {
+        var root = core.getRootSubPart();
+        var torso = core.getCorePart();
+        var inputs = new MechaMotionInputs(torso.getMechaMolangContext());
+        var pose = new RootBonePose();
+        var inverseStraight = pose.sample(root).getRotation().inverse();
+        var savedAngular = root.body.getAngularVelocity(null);
+        var savedLinear = core.getBody().getLinearVelocity(null);
+        record Turn(float speed, float rightRadiansPerSecond, double lean) {}
+        var left = driverAt(core, "left_wheel_knee_socket");
+        var right = driverAt(core, "right_wheel_knee_socket");
+        double straightKnees = kneeBend(right) - kneeBend(left);
+        float g = 9.80665f;
+        double halfG = Math.toDegrees(Math.atan(0.25));
+        double oneG = Math.toDegrees(Math.atan(0.5));
+        try {
+            for (Turn turn : List.of(new Turn(0, 2, 0), new Turn(10, 0, 0),
+                    new Turn(g / 2, 1, halfG), new Turn(g, 0.5f, halfG),
+                    new Turn(g, 1, oneG), new Turn(g, 2, 45), new Turn(g, -2, -45),
+                    new Turn(g, -0.5f, -halfG), new Turn(g, 3, 45), new Turn(0, -2, 0))) {
+                core.getBody().setLinearVelocity(new Vector3f(0, 0, turn.speed()));
+                root.body.setAngularVelocity(new Vector3f(0, -turn.rightRadiansPerSecond(), 0));
+                // 在同一转速下让压弯滤波收敛，比较稳态值。
+                for (int i = 0; i < Math.ceil(1f / dt); i++) {
+                    double before = torso.getMechaMolangContext().queryDriveLean();
+                    inputs.updateServerInputs(core.getBody(), root.body, dt, false);
+                    double after = torso.getMechaMolangContext().queryDriveLean();
+                    if (Math.abs(after - before) > 150 * dt + 1e-5) {
+                        throw new AssertionError(clip + " 压弯变化过快 " + before + "° → " + after + "°");
+                    }
+                }
+                var source = torso.getMechaMolangContext();
+                for (var part : core.getPartMap().values()) {
+                    if (part.getMolangContext() instanceof MechaMolangContext context) context.copyCoreValuesFrom(source);
+                    part.onPrePhysicsTick();
+                }
+                var delta = pose.sample(root).getRotation().mult(inverseStraight);
+                double roll = Math.toDegrees(2 * Math.atan2(delta.getZ(), delta.getW()));
+                double kneeDelta = kneeBend(right) - kneeBend(left) - straightKnees;
+                double kneeMotion = switch (clip) {
+                    case "drive_walk" -> 17.28;
+                    case "drive_run" -> 5.7;
+                    case "drive_sprint" -> 29.8;
+                    default -> throw new IllegalArgumentException(clip);
+                };
+                double rootRoll = clip.equals("drive_walk") ? 6 : 9;
+                if (!(Math.abs(source.queryDriveLean() - turn.lean()) < 0.05
+                        && Math.abs(roll + rootRoll * turn.lean() / 45) < 0.05
+                        && Math.abs(kneeDelta - 2 * kneeMotion * turn.lean() / 45) < 0.1)) {
+                    throw new AssertionError(clip + " " + turn + " 压弯 " + source.queryDriveLean()
+                            + "°，根侧倾 " + roll + "°，双膝屈曲差变化 " + kneeDelta + "°");
+                }
+            }
+        } finally {
+            core.getBody().setLinearVelocity(savedLinear);
+            root.body.setAngularVelocity(savedAngular);
+        }
+    }
+
+    private static double kneeBend(JointDriverSubsystem driver) {
+        driver.onPostAnimationPhysicsTick();
+        return -Math.toDegrees(driver.connector.animationTarget(3));
     }
 
     private static void checkDriveTarget(ArmsCore core, String clip, Vector3f move, Vector3f angles,
@@ -392,7 +463,8 @@ public final class RegularFrameGameTest {
             }
             for (var part : parts) {
                 var set = part.getAnimController().getOriginAnimations();
-                for (var clip : List.of("idle", "walk", "run", "drive_idle", "drive_walk", "drive_run",
+                for (var clip : List.of("idle", "walk", "walk_left", "walk_right", "walk_back", "run", "sprint",
+                        "drive_idle", "drive_walk", "drive_run", "drive_sprint",
                         "drive_idle_jump_start", "drive_idle_jump_loop", "drive_idle_jump_end")) {
                     helper.assertTrue(set != null && set.getAnimation(clip) != null, id + " 缺少动作 " + clip);
                 }

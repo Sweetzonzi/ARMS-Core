@@ -101,7 +101,8 @@ public final class MechaPresentationGraphs {
 
     /** 地面动作按模式和步态选片，DRIVE 的滑行与着地动作有独立节点。 */
     private static StateMachineGraph stand() {
-        var moving = any(isTrue(IS_CREEPING), isTrue(IS_JOGGING));
+        var creeping = isTrue(IS_CREEPING);
+        var jogging = isTrue(IS_JOGGING);
         var sprinting = isTrue(IS_SPRINTING_G);
         var nodes = new ArrayList<StateNode>();
         var entry = new ArrayList<StateTransition>();
@@ -118,13 +119,14 @@ public final class MechaPresentationGraphs {
                 entry.add(new StateTransition(null, "drive_coast", all(active, isTrue(IS_DRIFTING))));
             }
             entry.add(new StateTransition(null, prefix + "sprint", all(active, sprinting)));
-            entry.add(new StateTransition(null, prefix + "move", all(active, moving)));
+            entry.add(new StateTransition(null, prefix + "move", all(active, jogging)));
+            entry.add(new StateTransition(null, prefix + "creep", all(active, creeping)));
             entry.add(new StateTransition(null, prefix + "idle", active));
         }
 
         for (var mode : LocomotionMode.GROUND_MODES) {
             String prefix = MechaAnimPreset.groundPrefix(mode);
-            var stateNames = new ArrayList<>(List.of(prefix + "idle", prefix + "move", prefix + "sprint"));
+            var stateNames = new ArrayList<>(List.of(prefix + "idle", prefix + "creep", prefix + "move", prefix + "sprint"));
             if (mode == LocomotionMode.DRIVE) stateNames.addAll(List.of("drive_coast", "drive_jump_end"));
             for (String name : stateNames) {
                 var edges = new ArrayList<StateTransition>();

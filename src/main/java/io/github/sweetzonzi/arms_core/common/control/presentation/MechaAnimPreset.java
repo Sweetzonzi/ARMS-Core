@@ -31,10 +31,12 @@ public final class MechaAnimPreset {
 
     /** STAND 静止 */
     public static final String IDLE = "idle";
-    /** STAND 常速 */
+    /** STAND 慢速 */
     public static final String WALK = "walk";
-    /** STAND 冲刺 */
+    /** STAND 常速 */
     public static final String RUN = "run";
+    /** STAND 冲刺 */
+    public static final String SPRINT = "sprint";
     /** AIR 下落 / 助推 */
     public static final String JUMP = "jump";
     /** DRIVE 主动起跳过渡 */
@@ -103,8 +105,9 @@ public final class MechaAnimPreset {
         for (var mode : LocomotionMode.GROUND_MODES) {
             String prefix = groundPrefix(mode);
             map.put(new StateKey(Posture.STAND, prefix + "idle"), prefix + IDLE);
-            map.put(new StateKey(Posture.STAND, prefix + "move"), prefix + WALK);
-            map.put(new StateKey(Posture.STAND, prefix + "sprint"), prefix + RUN);
+            map.put(new StateKey(Posture.STAND, prefix + "creep"), prefix + WALK);
+            map.put(new StateKey(Posture.STAND, prefix + "move"), prefix + RUN);
+            map.put(new StateKey(Posture.STAND, prefix + "sprint"), prefix + SPRINT);
         }
         map.put(new StateKey(Posture.STAND, "drive_coast"), "drive_idle");
         map.put(new StateKey(Posture.STAND, "drive_jump_end"), DRIVE_JUMP_END);

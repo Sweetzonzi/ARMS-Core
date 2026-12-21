@@ -139,12 +139,15 @@ class MechaPresentationGraphsTest {
         variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
         machine.progress(DT);
         assertEquals("drive_idle", nodeOf(machine));
-        setGait(Gait.JOG);
+        setGait(Gait.CREEP);
         machine.progress(DT);
         assertEquals("drive_walk", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
-        setGait(Gait.SPRINT);
+        setGait(Gait.JOG);
         machine.progress(DT);
         assertEquals("drive_run", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
+        setGait(Gait.SPRINT);
+        machine.progress(DT);
+        assertEquals("drive_sprint", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
         setGait(Gait.DRIFT);
         machine.progress(DT);
         assertEquals("drive_coast", nodeOf(machine));
@@ -161,21 +164,24 @@ class MechaPresentationGraphsTest {
     }
 
     @Test
-    void standSelectsIdleMoveAndSprintByGait() {
+    void standSelectsAllThreeSpeedsAndIdleByGait() {
         MultiAnimStateMachine machine = start(MechaPresentationGraphs.STAND);
         setPosture(Posture.STAND);
 
         setGait(Gait.JOG);
         machine.progress(DT);
         assertEquals("move", nodeOf(machine));
+        assertEquals("run", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
 
         setGait(Gait.SPRINT);
         machine.progress(DT);
         assertEquals("sprint", nodeOf(machine));
+        assertEquals("sprint", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
 
         setGait(Gait.CREEP);
         machine.progress(DT);
-        assertEquals("move", nodeOf(machine), "creep 与 jog 同属 move 节点");
+        assertEquals("creep", nodeOf(machine));
+        assertEquals("walk", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
 
         setGait(Gait.IDLE);
         machine.progress(DT);

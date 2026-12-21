@@ -184,6 +184,10 @@ public final class MechaAnimPresenter {
 
         syncPartContexts(current);
         for (MultiAnimStateMachine machine : postureMachines) {
+            if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND
+                    && molangContext instanceof MechaMolangContext context) {
+                WalkDirection.advance(machine, context, reset);
+            }
             machine.progress(dt);
         }
         for (IAnimatable<?> target : current) {

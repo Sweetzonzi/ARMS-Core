@@ -141,7 +141,7 @@ class MechaPresentationPresetTest {
     // ==========================================
 
     @Test
-    void everyMappedAnimationNameExistsInTheContentPack() throws IOException {
+    void twoSpeedBmptHasTheRequiredAnimationNames() throws IOException {
         String json = readMainAnimations();
 
         List<String> names = new ArrayList<>(List.of(
@@ -152,7 +152,7 @@ class MechaPresentationPresetTest {
         names.addAll(MechaAnimPreset.PERSISTENT_SLOT_ANIMATIONS.values());
 
         for (Posture posture : Posture.values()) {
-            for (String state : List.of("idle", "move", "sprint", "fall", "glide", "fly", "float", "swim")) {
+            for (String state : List.of("idle", "creep", "move", "fall", "glide", "fly", "float", "swim")) {
                 String animation = MechaAnimPreset.animationOf(posture, state);
                 if (animation != null) names.add(animation);
             }
