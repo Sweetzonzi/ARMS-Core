@@ -253,7 +253,7 @@
 
 创建包携带核心、成员及实际连接；同一装配体的组成更新保留核心对象和成员表视图。应用时先验证整批数据，确定最终 UUID 到实例的映射，再在这些实例的 Connector 间恢复连接。任何边都不能引用用于预检的临时核心。该步骤需要调整 `common/ArmsCore.java#applyBodySnapshot`，当前入口会用临时核心校验状态，再保留原核心对象。
 
-组成快照提供成员、连接及各 SubPart 的同步 ID 和初始位姿。`common/ArmsCore.java#enterClientBody` 把客户端运动学刚体加入物理空间，服务端负责控制器和关节求解。后续位姿沿用 MM 的 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/network/payload/SubPartSyncPayload.java#handler`，按整数 ID 寻址。目标尚未注册时直接跳过该次增量。F3+B 可检查客户端物理形状，AllBody 绘制见 §6.3。创建载荷内 NBT 的拓扑契约或载荷集合变化时，按 `network/ARMSNetwork.java#PROTOCOL_VERSION` 提升协议版本。
+组成快照提供成员、连接及各 SubPart 的同步 ID 和初始位姿。`common/ArmsCore.java#enterClientBody` 把客户端运动学刚体加入物理空间，服务端负责控制器和关节求解。后续位姿沿用 MM 的 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/network/payload/SubPartSyncPayload.java#handler`，按整数 ID 寻址。目标尚未注册时直接跳过该次增量。F3+B 可检查客户端物理形状，AllBody 绘制见 §6.3。
 
 ## 5. 被动关节物理闭环
 

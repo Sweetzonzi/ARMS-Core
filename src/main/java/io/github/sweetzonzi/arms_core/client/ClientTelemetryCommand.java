@@ -17,8 +17,7 @@ import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
  *
  * <p>为什么单独一条命令而不是让服务端的 {@code /arms debug record} 分包通知：录制的两条通道里，客户端这一份
  * 只有本机进程拿得到（同步值、{@code SubPart.transform} / {@code oldTransform}），而服务端命令无法
- * 判断哪个客户端正在看这具机体。拆成两条命令后，两端各自在自己的终端里开关，不新增网络载荷，
- * 协议版本也不用动。</p>
+ * 判断哪个客户端正在看这具机体。拆成两条命令后，两端各自在自己的终端里开关，不新增网络载荷。</p>
  *
  * <p>客户端命令由 NeoForge 的 {@link RegisterClientCommandsEvent} 注册，只在客户端存在；
  * 它不会发到服务端，因此即使在别人的服务器上也能本地录制。</p>

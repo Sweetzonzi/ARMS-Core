@@ -16,11 +16,6 @@ package io.github.sweetzonzi.arms_core.common.control;
  * 当前实现：ATTACK_PRIMARY、ATTACK_SECONDARY、USE_ITEM、INTERACT、TOGGLE_DRIVE、
  * TOGGLE_PRONE、TOGGLE_FLY、DODGE、HURT、STUN、MOUNT、DISMOUNT、JUMP_RELEASE。
  * 其余战术动作（飞扑/战术冲刺/滑铲等）留给未来扩展。
- * <p>
- * <b>线上身份</b>：{@code MechaInputPayload.eventBits} 的位序取 {@link #ordinal()}，
- * 因此新常量只能追加在末尾；在中间插入会让该位置之后的位全部平移，双端事件错配。
- * {@code ARMSNetworkCodecTest#eventOrdinalsAreAppendOnly} 钉住这份顺序。
- *
  * @author Sweetzonzi
  */
 public enum MechaEvent {
@@ -92,9 +87,6 @@ public enum MechaEvent {
      * 它随每次上行覆盖，被物理线程读到几次不确定；而"松开了"是发生过一次的事实，
      * 必须恰好被 KCC 的助推窗口更新（`MechaCharacter.java#updateJump`）消费一次，
      * 因此走事件闩锁（`MechaControl.java#pendingEventBuffer`）。
-     * <p>
-     * 追加在枚举末尾而不是与跳跃相关的分组里：{@code eventBits} 的位序取 {@link #ordinal()}，
-     * 在中间插入会让 HURT / STUN / MOUNT / DISMOUNT 的位平移（类注释「线上身份」）。
      */
     JUMP_RELEASE,
 

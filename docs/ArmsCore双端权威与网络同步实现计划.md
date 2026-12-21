@@ -167,7 +167,7 @@ variables.set(KCC_JUMP_BOOSTING, kcc.isBoosting());
 | D1 | 服务端为唯一权威端，客户端不运行 `MechaCharacter` 与 `MechaLogicStateMachine`；客户端仍构造 `MechaControl`，但它是无身体、无逻辑树的形态，四项逻辑状态由下行通道写入 | §1.3、`docs/表现层动画接入实现计划.md` §4.1 |
 | D2 | `ArmsCore` 的网络身份使用 `UUID` | 它是装配体级对象，与 `VehicleCore` 同级；宿主形态各异，UUID 免去整数 id 在双端之间的交接 |
 | D3 | 服务端 → 客户端的位姿与状态增量载体为原版 `SynchedEntityData`，由 `ArmsCore` 自身实现 `SyncedDataHolder` 并持有该实例 | 增量同步与变更门控是现成的（§3.3）；`ArmsCore` 已经依赖 `net.minecraft.world.level.Level`，不引入新的分层代价 |
-| D4 | 增量字段固定为 8 项，见 §2.2；**只追加** | 覆盖 KCC 位姿与逻辑层状态；宿主绑定不进增量 |
+| D4 | 增量字段固定为 8 项，见 §2.2 | 覆盖 KCC 位姿与逻辑层状态；宿主绑定不进增量 |
 | D5 | 对象的存在性与宿主绑定走创建 / 移除包，不进每 tick 增量包 | `SynchedEntityData` 的 accessor 需要固定序列化器，装不下多态宿主引用（§3.4） |
 | D6 | 创建包携带**全量初值**（`getNonDefaultValues()`） | `packDirty()` 只在变化时发包，后加入 / 重连的客户端否则永远看不到当前状态（§3.4） |
 | D7 | 输入走独立的上行包 `MechaInputPayload`，客户端每 tick 至多一包；离散边沿带单调序号 | 单帧边沿（跳跃松开 `MechaEvent.JUMP_RELEASE`、`DODGE` 等）跨网络不可靠，序号使其幂等且不丢（§3.11） |
@@ -196,8 +196,6 @@ variables.set(KCC_JUMP_BOOSTING, kcc.isBoosting());
 | `DATA_GAIT` | `String` | `STRING` | `Gait.molangName()` |
 | `DATA_VERTICAL` | `String` | `STRING` | `Vertical.molangName()` |
 | `DATA_ENERGY` | `Float` | `FLOAT` | 逻辑层能量值 |
-
-字段表的变更纪律：**只追加**。删除、重排或在中间插入会使该位置之后的 id 全部平移，导致双端线上格式错配（§3.2）；删除**末尾**项不移动其余 id，是唯一可安全移除的位置。
 
 ### 2.3 两条通道的分工
 
@@ -244,11 +242,7 @@ public int getLastIdFor(Class<?> cls) {
 }
 ```
 
-由此得到三条可操作的约束：
-
-1. **追加安全**：在类的静态初始化里多写一个 `defineId` 调用，只是 `lastId + 1`，已有 id 不变。
-2. **中间插入 / 删除 / 重排不安全**：id 由 `defineId` 的调用顺序决定，即静态字段的文本顺序。
-3. **`Builder` 用运行时类取容量，`build()` 要求 id 区间连续**：`new Builder(holder)` 以 `ID_REGISTRY.getCount(holder.getClass())` 为数组长度（`holder.getClass()` 是运行时类，会沿父类链取起点），而 `build()` 会遍历 `[0, count)` 并在任一槽位为空时抛 `IllegalStateException`。
+**`Builder` 用运行时类取容量，`build()` 要求 id 区间连续**：`new Builder(holder)` 以 `ID_REGISTRY.getCount(holder.getClass())` 为数组长度（`holder.getClass()` 是运行时类，会沿父类链取起点），而 `build()` 会遍历 `[0, count)` 并在任一槽位为空时抛 `IllegalStateException`。
 
 实践要求：**全部 accessor 声明为 `static final`，且其静态初始化先于 `new SynchedEntityData.Builder(this)` 完成。** 把 `Builder` 调用放在构造器内即可满足（类初始化先于任何实例构造）。`ArmsCore` 的 `getSuperclass()` 是 `Object`（`IPartAssembly` 与 `MechaControlHolder` 是接口），因此 id 从 0 开始。
 
@@ -768,7 +762,6 @@ Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）
 | # | 风险 | 应对 |
 |---|------|------|
 | R1 | accessor 的静态初始化顺序错误导致 `build()` 抛 `IllegalStateException` | 全部 accessor 为 `static final` 且不加任何惰性初始化；`Builder` 置于构造器内（§3.2） |
-| R2 | 字段表中间插入导致 id 平移、双端格式错配 | 字段只追加；废弃字段保留并实现为 no-op（§2.2） |
 | R3 | 服务端读取物理体与物理线程写入形成反馈回路 | 引入与 `updateLock` 等价的锁，主线程写 `syncedData` 期间不推回 KCC；`onSyncedDataUpdated` 在服务端不应用位姿（§3.7） |
 | R4 | 主线程从物理体读到的位姿处于物理步中途 | 与 `DestroyableRigidObject.postTick()` 同等接受该竞态；同步结果是"最近一次物理步的近似采样"，由阶段 3.3 的插值吸收 |
 | R5 | 维度广播在实例数量上升后带宽增长 | 承载实体存在时使用 `sendToPlayersTrackingEntity`；阶段 3.2 |
@@ -890,7 +883,7 @@ Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）
 | 持有者不要求是实体 | `net.minecraft.network.syncher.SyncedDataHolder` |
 | 构造器接受接口 | `SynchedEntityData.Builder(SyncedDataHolder)` |
 | accessor 分配 | `SynchedEntityData.defineId(Class<? extends SyncedDataHolder>, EntityDataSerializer)` |
-| id 只追加、沿父类链取起点 | `net.minecraft.util.ClassTreeIdRegistry.define` / `getLastIdFor` |
+| id 沿父类链取起点 | `net.minecraft.util.ClassTreeIdRegistry.define` / `getLastIdFor` |
 | 变更门控按值判等（`Objects.equals`） | `SynchedEntityData.set` → `ObjectUtils.notEqual` |
 | 变更门控 | `SynchedEntityData.packDirty()` |
 | 全量非默认值（创建包用） | `SynchedEntityData.getNonDefaultValues()` |

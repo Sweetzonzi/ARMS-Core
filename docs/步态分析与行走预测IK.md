@@ -57,7 +57,7 @@
 - `common/control/presentation/MechaMotionInputs.java#updateServerInputs` 使用扣除支撑面速度后的水平速率，复用 0.05 s 的指数平滑。移动平台平移、楼梯竖直升降都不计入步频。
 - `common/control/WalkCycle.java#playbackRate` 计算平滑速率除以片段自然速度。暂限 0.35 至 2 倍，顶墙时保留踏步，防止常跑横移共用慢走片段时步频过高。限幅区间外允许滑步。对角移动用水平速率模长，方向选择仍走四向规则。
 - 整机当前节点各实例共用倍率。Spark-Core 1.0.1054 的 `AnimInstance.setSpeed` 保留已播放时间。正常循环每步推进倍率除以物理频率的秒数，混入混出期间 Spark 单独推进权重。常驻层、观察、闪避和 DRIVE 各自保持原有时序。
-- `common/ArmsCore.java#DATA_WALK_RATE` 在 ARMS 协议 18 末尾追加一个浮点倍率。双端须一同更新。倍率随 `common/control/presentation/PoseMotionBuffer.java#advance` 的位姿样本交给客户端。客户端不重算步态。只同步倍率，不保证中途加入时两端步相完全对齐。
+- `common/ArmsCore.java#DATA_WALK_RATE` 是同步到客户端的浮点播放倍率。倍率随 `common/control/presentation/PoseMotionBuffer.java#advance` 的位姿样本交给客户端。客户端不重算步态。只同步倍率，不保证中途加入时两端步相完全对齐。
 
 按 §4 的 800 点参考支撑窗口复测，两个素体三档平地直行，各约 19 m，略过起步 1.2 s 后共得到 73 个完整窗口。对各侧先求均值，再对六组等权平均。首末前后位置差绝对值从原速的 11.34 cm 降到约 2.25 cm，窗口内前后活动范围从 21.65 cm 降到约 13.78 cm。§4 的 0.92 cm 来自按空载速度固定倍率的独立实验。实速调节会响应加减速，无法消除支撑段内非匀速回撤，后续仍需锁脚。
 

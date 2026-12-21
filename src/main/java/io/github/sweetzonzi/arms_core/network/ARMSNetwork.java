@@ -12,22 +12,14 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.MainThreadPayloadHandler;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
-/**
- * 载荷注册器。
- * <p>
- * 版本串 {@link #PROTOCOL_VERSION} 在两端必须一致：任意一侧的载荷集合、字段顺序或字段类型
- * 变化都必须同时提升该版本，否则 NeoForge 会拒绝连接。配合
- * {@code ArmsCore} 字段表的「只追加」纪律，这是双端线上格式的两道闸门。
- *
- * @author Sweetzonzi
- */
+/** 载荷注册器。{@link #PROTOCOL_VERSION} 是注册给 NeoForge 的载荷版本。 */
 @EventBusSubscriber(modid = ARMS.MOD_ID)
 public final class ARMSNetwork {
 
     private ARMSNetwork() {
     }
 
-    /** 18 在机体同步字段末尾追加 WALK 播放倍率。 */
+    /** 当前载荷版本。 */
     public static final String PROTOCOL_VERSION = "arms_core:18";
 
     @SubscribeEvent

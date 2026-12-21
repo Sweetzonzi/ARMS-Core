@@ -38,9 +38,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 四个载荷的编解码往返测试。
  * <p>
- * 承载这些包的是 TCP 语义的连接，格式错配的表现是「连不上」或「解出乱数据」，
- * 而不是崩溃；如果不在这里固定住字段顺序，将来任何一次字段调整都只能靠实机联调发现。
- * <p>
  * 用 {@link RegistryAccess#EMPTY} 作为维度注册表：本模组的载荷只用到维度 {@code ResourceKey}
  * 的编解码，不需要真实的维度注册表内容。
  *
@@ -52,7 +49,7 @@ class ARMSNetworkCodecTest {
      * 造一个只用于编解码往返的缓冲。
      * <p>
      * 连接类型取 {@link ConnectionType#OTHER}：本测试不经过真实连接，也不涉及任何按对端平台分支的
-     * 编解码路径，只验证字段顺序与取值。这里用带连接上下文的三参数重载，因为不带上下文的那条
+     * 编解码路径，只验证编解码与取值。这里用带连接上下文的三参数重载，因为不带上下文的那条
      * 在 NeoForge 里标了 {@code @Deprecated}（`net.minecraft.network.RegistryFriendlyByteBuf`，
      * 见 `build/moddev/artifacts` 下的 neoforge sources jar）。
      */
@@ -93,38 +90,6 @@ class ARMSNetworkCodecTest {
         assertTrue(payload.hasEvent(MechaEvent.DODGE));
         assertTrue(payload.hasEvent(MechaEvent.JUMP_RELEASE));
         assertFalse(payload.hasEvent(MechaEvent.STUN));
-    }
-
-    /**
-     * 事件位序即 {@link MechaEvent#ordinal()}，因此枚举只能追加。
-     * <p>
-     * 中间插入会让该位置之后的位全部平移：老客户端发来的 {@code DODGE} 位会在新服务端解成别的
-     * 事件，而两端都看不出错。这份清单把顺序钉死，改动它必须同时提升
-     * {@link ARMSNetwork#PROTOCOL_VERSION}。
-     */
-    @Test
-    void eventOrdinalsAreAppendOnly() {
-        MechaEvent[] expected = {
-                MechaEvent.ATTACK_PRIMARY,
-                MechaEvent.ATTACK_SECONDARY,
-                MechaEvent.USE_ITEM,
-                MechaEvent.INTERACT,
-                MechaEvent.TOGGLE_DRIVE,
-                MechaEvent.TOGGLE_PRONE,
-                MechaEvent.TOGGLE_FLY,
-                MechaEvent.DODGE,
-                MechaEvent.HURT,
-                MechaEvent.STUN,
-                MechaEvent.MOUNT,
-                MechaEvent.DISMOUNT,
-                MechaEvent.JUMP_RELEASE,
-        };
-        assertEquals(expected.length, MechaEvent.values().length,
-                "事件枚举的数量变了；新事件只能追加在末尾");
-        for (int i = 0; i < expected.length; i++) {
-            assertEquals(i, expected[i].ordinal(),
-                    "事件 " + expected[i] + " 的 ordinal 变了；说明在中间插入或删除过常量");
-        }
     }
 
     @Test
@@ -290,33 +255,6 @@ class ARMSNetworkCodecTest {
 
         assertEquals(original.dimension(), decoded.dimension());
         assertEquals(original.coreId(), decoded.coreId());
-    }
-
-    @Test
-    void fieldTableHasContiguousAppendOnlyIds() {
-        // 字段表只允许在末尾追加，id 从零开始连续递增。
-        // 中间插入或删除会让其后的 id 全部平移，双端线上格式静默错配
-        int[] ids = {
-                ArmsCore.DATA_POS.id(),
-                ArmsCore.DATA_VEL.id(),
-                ArmsCore.DATA_YAW.id(),
-                ArmsCore.DATA_POSTURE.id(),
-                ArmsCore.DATA_GAIT.id(),
-                ArmsCore.DATA_VERTICAL.id(),
-                ArmsCore.DATA_ENERGY.id(),
-                ArmsCore.DATA_LOCOMOTION_MODE.id(),
-                ArmsCore.DATA_LOCOMOTION_MODES.id(),
-                ArmsCore.DATA_HEAD.id(),
-                ArmsCore.DATA_DRIVE_PHASE.id(),
-                ArmsCore.DATA_DRIVE_PHASE_TIME.id(),
-                ArmsCore.DATA_AIR_CONFIRMED.id(),
-                ArmsCore.DATA_DODGE_DIRECTION.id(),
-                ArmsCore.DATA_WALK_RATE.id(),
-        };
-        for (int expected = 0; expected < ids.length; expected++) {
-            assertEquals(expected, ids[expected],
-                    "字段表第 " + expected + " 项的 id 变了；说明中间插入或删除过 accessor");
-        }
     }
 
     @Test

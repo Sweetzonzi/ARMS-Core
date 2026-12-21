@@ -134,13 +134,11 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "allbody_joint_test");
 
     // ═══════════════════════════════════════════════
-    // 同步字段（accessor 表，只追加）
+    // 同步字段（accessor 表）
     // ═══════════════════════════════════════════════
 
     // 全部 accessor 必须是 static final，且其静态初始化先于任何实例构造，
     // 这样 SynchedEntityData.Builder 在构造器内看到的是完整 id 区间 [0, count)。
-    // 字段 id 由 defineId 的调用顺序（即下面的文本顺序）决定，因此只允许在末尾追加；
-    // 删除、重排或在中间插入会让该位置之后的 id 全部平移，导致双端线上格式错配。
 
     /** 由身体根和当前支撑偏移换算的探针中心（世界坐标） */
     public static final EntityDataAccessor<org.joml.Vector3f> DATA_POS =
@@ -179,7 +177,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public static final EntityDataAccessor<Rotations> DATA_HEAD =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.ROTATIONS);
 
-    /** 协议 9 的两个保留字段，仅维持 ID 顺序。 */
+    /** 保留字段，当前不读写。 */
     public static final EntityDataAccessor<String> DATA_DRIVE_PHASE =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.STRING);
     public static final EntityDataAccessor<Float> DATA_DRIVE_PHASE_TIME =
@@ -192,11 +190,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public static final EntityDataAccessor<Float> DATA_WALK_RATE =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.FLOAT);
 
-    /**
-     * 全部 accessor 的标签与默认值，供构造器一次性定义。
-     * <p>
-     * 与上面的 accessor 声明一一对应，顺序即 id 顺序，同样只允许在末尾追加。
-     */
+    /** 全部 accessor 的标签与默认值，供构造器一次性定义。与上面的 accessor 声明一一对应。 */
     private static final Map<EntityDataAccessor<?>, Object> DEFAULT_VALUES = new HashMap<>();
 
     static {

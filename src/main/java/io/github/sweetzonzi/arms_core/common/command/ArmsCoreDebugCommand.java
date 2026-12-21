@@ -313,7 +313,7 @@ public final class ArmsCoreDebugCommand {
      * <p>
      * 服务端这次只开 {@code server-physics} 与 {@code server-main} 两个文件（{@code logs/arms_core/}）。
      * 客户端那一份要客户端自己执行 {@code /armsc debug record start}——两条命令各自写自己的文件，
-     * 不经过网络，也不需要提升协议版本。
+     * 不经过网络。
      *
      * @param start {@code null} 表示切换
      */

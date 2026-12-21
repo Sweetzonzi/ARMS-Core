@@ -169,7 +169,6 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 - **撞墙时速度会归零**（KCC 时代的那条缺陷已随承载物消失）：刚体的速度就是求解器给出的真实速度，被挡住即归零，实测见 `docs/角色控制器-刚体原型与引擎约束.md` §3。KCC 那条「水平通道是位移命令、原生侧从不写回」的成因与上游报告（[Libbulletjme#58](https://github.com/stephengold/Libbulletjme/issues/58)）记在 `docs/角色控制器-KCC制约调研与替换评估.md` §3.2。
 - **已知缺陷：外部位移会被两处回写抹掉。** 宿主实体的位置由 KCC 每 tick 产出并在服务端 level 相位回写（`common/ArmsCoreServerEvents.java#applyPoseToHost`），而 `/tp` 一类的本模组之外的写入只改了宿主实体。客户端那一侧：`PlayerTickEvent.Post` 上的 `client/ClientHostPoseEvents.java#applySyncedPose` 用呈现位姿（`common/ArmsCore.java#lerpPresentationPosition`，比 `DATA_POS` 晚一至两个 tick）把自己放回旧位置，而它只调 `Entity#setPos`、不写 `xo/yo/zo`（原版处理 `ClientboundPlayerPositionPacket` 时把这一族字段写成了目标），于是同一 tick 渲染出的相机按 `xo` 与当前位置插值——外观上是「闪到目标一帧」，位置其实当 tick 就被抹掉。服务端那一侧：同一 tick 的 level 相位用旧 KCC 位置覆盖实体，tick 尾相位（收到的包在 `net.minecraft.server.MinecraftServer#waitUntilNextTick` 里排空）再由客户端上报的旧位置覆盖一次。**摄入已落地**：`common/HostPositionIntake.java` 把外部位移转成 KCC 的 warp 并在落地前钉住 `DATA_POS`；判定点是 `mixin/EntityPositionWriteMixin.java` 对 `Entity#setPos` 的注入，按「作用域栈 + 锚点」分类（三类已知镜像由该 Mixin 与 `mixin/ServerGamePacketListenerMixin.java`、两端运行时回写各压一个作用域；只有栈空且目标不等于锚点才采纳）。**仍未落地的是服务端那次每 tick 位置回写**（`docs/宿主位置权威与位移摄入设计.md` §九 第 4 步要删掉它、宿主位置改由客户端上报维护），以及乘客态与客户端那两半；已完成与未完成的逐条清单见该文 §十一。
 - 客户端与服务端的权威分工：服务端是唯一权威端，客户端不运行 `MechaCharacter` 与 `MechaLogicStateMachine`，只按同步来的位姿摆放非实体可视锚点（`docs/ArmsCore双端权威与网络同步实现计划.md` D1、D18）。客户端的 `MechaControl` 是空壳形态（无身体、无逻辑树），它多出来的那项职责是推进表现层动画——动画编排住在它里面，所以它必须有实例（`docs/表现层动画接入实现计划.md` D1、§4.1）。
-- 字段表纪律：`ArmsCore` 的 `EntityDataAccessor` 只允许在末尾追加（`docs/ArmsCore双端权威与网络同步实现计划.md` §2.2、§3.2）；改动字段表或载荷字段后必须同时提升 `ARMSNetwork.PROTOCOL_VERSION`。
 - 逻辑层状态图与表现层的四台姿态机都已接线，逻辑层仍有 `TODO`（武器本地状态机、动画根位移提取、`ctrl.*` 命名空间的查询面——后者见 `docs/分层控制器与状态机设计.md` §9）。内容包的 `q.*` 查询面已接入（见 `docs/MoLang查询面接入实现计划.md`）。新增逻辑层状态机节点/子图需同时更新 `MechaLogicStateMachine` 的 `children` 映射；新增表现层姿态节点要同时更新 `MechaAnimPreset` 的映射表，否则该节点没有动画（`MechaPresentationGraphsTest` 的映射一致性用例会挡住）。动画播放默认走 `MechaPlayAnimAction`，不要直接构造引擎的 `PlayAnimAction`。
 
 ## 代码风格与依赖
@@ -232,7 +231,7 @@ git diff -U0 -- '*.java' | Select-String -Pattern '^\+.*(docs/|§)'
 - **多组读数与表格。** 一张「相交深度 / 读数」表是标定记录，归文档或测量用例。
 - **复现条件。** 库版本、步频、场景尺寸、场地几何——把读数搬进注释时，这些必然一起被抄进来。
 - **时间叙事。** `原型实测`、`曾经`、`将来换回球面底要重新量`、`旧行为`。当前形态不该靠历史衬托（与「自包含性检查」第 2 条同源）。
-- **测试文件路径。** 指测试用类名加符号（`{@code ARMSNetworkCodecTest#eventOrdinalsAreAppendOnly}`），不写 `src/test/...` 全路径。
+- **测试文件路径。** 指测试用类名加符号（`{@code ARMSNetworkCodecTest#inputPayloadEventBitsMapToTheRightEnum}`），不写 `src/test/...` 全路径。
 
 **判据。** 一个数字是判据，一组数字是实验记录。「余量必须盖过求解器的接触边距，约 3 cm」是判据；「0.427 / 0.429 / 0.431，300 步全部被拒」是记录。删读数时不丢结论：把「下限由读数精度定、上限由最窄踏板定」留下，表可以走。
 

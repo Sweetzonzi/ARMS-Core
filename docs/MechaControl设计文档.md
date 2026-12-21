@@ -132,8 +132,6 @@ public enum MechaEvent {
 }
 ```
 
-线上身份取 `MechaInputPayload.eventBits` 的位序，即位序 = `ordinal()`，因此新常量只能追加在末尾；在中间插入会让该位置之后的全部事件位平移。
-
 ### 与 Snapshot 的分工示例
 
 - `TOGGLE_DRIVE` 必须是事件（不能是快照字段）——它在按下那帧触发一次。放快照里需要 Holder 手动记"上一帧"来比较，容易重复触发。
