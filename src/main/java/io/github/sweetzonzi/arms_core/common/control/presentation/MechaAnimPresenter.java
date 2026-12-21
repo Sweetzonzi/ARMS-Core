@@ -29,7 +29,9 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
+import io.github.sweetzonzi.arms_core.common.control.LocomotionAssembly;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
+import io.github.sweetzonzi.arms_core.common.control.WalkCycle;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -69,6 +71,29 @@ public final class MechaAnimPresenter {
 
     private static final List<String> MACHINE_NAMES = List.of("stand", "air", "water", "crouch", "dodge");
 
+    /** 服务端按实际播放的运动参考根片段取步态，客户端使用随呈现位姿到达的倍率。 */
+    private final @Nullable LocomotionAssembly locomotion;
+    @Getter
+    private float walkRate = 1f;
+    private Map<String, WalkCycle> sampledCycles = Map.of();
+    private @Nullable OAnimation sampledClip;
+    private @Nullable WalkCycle sampledCycle;
+    private @Nullable AnimInstance activeWalk;
+
+    /** 物理线程在部件采样后读取。混入时 Spark 只推进权重，此时放弃预测。 */
+    public @Nullable WalkCycle activeWalkCycle() {
+        return activeWalk != null && activeWalk.getState() == AnimState.WORK ? sampledCycle : null;
+    }
+
+    /** 当前原片步相。无可分析的 WALK 片段时返回 NaN。 */
+    public float walkPhase() {
+        return activeWalk == null ? Float.NaN : activeWalk.getTypedTime() / sampledCycle.period();
+    }
+
+    public void setSyncedWalkRate(float rate) {
+        if (locomotion == null) walkRate = rate;
+    }
+
     /** 四台姿态状态机与逻辑层共用的变量容器 */
     private final StateVariableContainer variables;
     private final MotionTransitions transitions = new MotionTransitions();
@@ -106,12 +131,19 @@ public final class MechaAnimPresenter {
     private boolean started;
 
 
+    public MechaAnimPresenter(StateVariableContainer variables, GameplayTagContainer tags) {
+        this(variables, tags, null);
+    }
+
     /**
      * @param variables 逻辑层与表现层共用的变量容器；必须与逻辑状态机是同一个实例，
      *                  否则姿态机的条件读不到逻辑层的产出
-     * @param tags      共用标签容器，同理由
+     * @param tags 共用标签容器
+     * @param locomotion 服务端装配的步态数据源，客户端传 {@code null}
      */
-    public MechaAnimPresenter(StateVariableContainer variables, GameplayTagContainer tags) {
+    public MechaAnimPresenter(StateVariableContainer variables, GameplayTagContainer tags,
+                              @Nullable LocomotionAssembly locomotion) {
+        this.locomotion = locomotion;
         this.variables = variables;
         this.tags = tags;
     }
@@ -154,7 +186,7 @@ public final class MechaAnimPresenter {
      * 每物理步推进一次：就绪守卫 → 资源失效检查 → 惰性建立 → 中央状态机推进。
      * <p>
      * <b>必须按物理子步调用，不能按游戏刻调用。</b> {@code AnimInstance#physTick} 每次只推进
-     * {@code 1 / tps} 秒，而客户端 {@code tps = 60}、游戏刻是 20 Hz：每游戏刻调用一次会让动画以
+     * {@code speed / tps} 秒，而客户端 {@code tps = 60}、游戏刻是 20 Hz：每游戏刻调用一次会让动画以
      * 三分之一速度播放，并让按秒计时的驻留判据差三倍。
      *
      * @param dt 物理步长 (s)
@@ -164,6 +196,8 @@ public final class MechaAnimPresenter {
     }
 
     public void progress(float dt, List<MotionEvent> events, boolean reset) {
+        activeWalk = null;
+        if (locomotion != null) walkRate = 1f;
         List<IAnimatable<?>> current = targets;
         if (current.isEmpty()) return;
 
@@ -192,11 +226,52 @@ public final class MechaAnimPresenter {
                 WalkDirection.advance(machine, context, reset);
             }
             machine.progress(dt);
+            if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND) applyWalkRate(machine);
         }
         advanceRecovery(recovering, dt);
         for (IAnimatable<?> target : current) {
             if (!(target instanceof AbstractPart<?>)) target.getAnimController().physTick();
         }
+    }
+
+    /** 切档或换向后、Spark 采样前更新本节点实例。保留当前步相，其他层和退场片段各自推进。 */
+    private void applyWalkRate(MultiAnimStateMachine stand) {
+        String node = stand.getCurrentNode().getName();
+        if (!node.equals("creep") && !node.equals("move") && !node.equals("sprint")) return;
+        var active = stand.getActiveAnimInstances();
+        if (locomotion != null && molangContext instanceof MechaMolangContext context) {
+            var root = locomotion.reference();
+            var cycles = locomotion.walkCycles();
+            if (root != null && !cycles.isEmpty()) {
+                for (int i = 0; i < active.size(); i++) {
+                    var anim = active.get(i);
+                    if (anim.getHolder() != root.part) continue;
+                    var cycle = resolveCycle(anim, cycles);
+                    if (cycle != null) {
+                        activeWalk = anim;
+                        walkRate = cycle.playbackRate(context.queryGroundSpeed());
+                    }
+                    break;
+                }
+            }
+        }
+        // 同一姿态广播给整机，防止腿、腰和摆臂各自以不同倍率推进。
+        for (int i = 0; i < active.size(); i++) active.get(i).setSpeed(walkRate);
+    }
+
+    /** Spark 原片没有名字。只在换片或重载后匹配对象身份，兼容方向片段与缺档回退。 */
+    private @Nullable WalkCycle resolveCycle(AnimInstance anim, Map<String, WalkCycle> cycles) {
+        if (sampledClip == anim.getOrigin() && sampledCycles == cycles) return sampledCycle;
+        sampledClip = anim.getOrigin();
+        sampledCycles = cycles;
+        sampledCycle = null;
+        for (var entry : cycles.entrySet()) {
+            if (findAnimation(anim.getHolder(), entry.getKey()) == sampledClip) {
+                sampledCycle = entry.getValue();
+                break;
+            }
+        }
+        return sampledCycle;
     }
 
     // ==========================================
@@ -408,6 +483,10 @@ public final class MechaAnimPresenter {
 
     /** 物理线程撤销整机持有的实例，保留部件本地控制器。 */
     private void stopLayers() {
+        activeWalk = null;
+        sampledCycles = Map.of();
+        sampledCycle = null;
+        sampledClip = null;
         for (MultiAnimStateMachine machine : machines) {
             if (machine.isStarted()) machine.stop();
         }

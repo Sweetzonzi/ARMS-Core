@@ -310,7 +310,7 @@ public class MechaControl {
         this.variables = new StateVariableContainer();
         this.tags = new GameplayTagContainer();
         // 表现层与逻辑层共用同一对容器，因此先建它、再建逻辑树；两者都只被物理线程读写
-        this.presentation = new MechaAnimPresenter(variables, tags);
+        this.presentation = new MechaAnimPresenter(variables, tags, body == null ? null : locomotion);
         if (body != null) {
             this.logicStateMachine = new MechaLogicStateMachine(variables, tags);
             this.logicStateMachine.reset();
@@ -360,7 +360,11 @@ public class MechaControl {
     }
 
     public void presentLogicState(LogicStateSnapshot snapshot, List<MotionEvent> events, boolean reset) {
-        presentationInput.publish(snapshot, events, reset);
+        presentLogicState(snapshot, events, reset, 1f);
+    }
+
+    public void presentLogicState(LogicStateSnapshot snapshot, List<MotionEvent> events, boolean reset, float walkRate) {
+        presentationInput.publish(snapshot, events, reset, walkRate);
     }
 
     /**
@@ -393,6 +397,7 @@ public class MechaControl {
         var frame = presentationInput.drain();
         motionEvents = frame.events();
         resetPresentation = frame.reset();
+        presentation.setSyncedWalkRate(frame.walkRate());
         LogicStateSnapshot state = frame.state();
         if (state == null) return;
         MechaStateActions.writePostureFlags(variables, state.posture());

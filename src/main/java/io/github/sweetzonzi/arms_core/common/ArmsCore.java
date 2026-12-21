@@ -188,6 +188,9 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.BOOLEAN);
     public static final EntityDataAccessor<Byte> DATA_DODGE_DIRECTION =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.BYTE);
+    /** 服务端按支撑面相对速率计算的 WALK 播放倍率。 */
+    public static final EntityDataAccessor<Float> DATA_WALK_RATE =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.FLOAT);
 
     /**
      * 全部 accessor 的标签与默认值，供构造器一次性定义。
@@ -211,6 +214,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         DEFAULT_VALUES.put(DATA_DRIVE_PHASE_TIME, 0f);
         DEFAULT_VALUES.put(DATA_AIR_CONFIRMED, false);
         DEFAULT_VALUES.put(DATA_DODGE_DIRECTION, (byte) 0);
+        DEFAULT_VALUES.put(DATA_WALK_RATE, 1f);
     }
 
     // ═══════════════════════════════════════════════
@@ -390,7 +394,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * @param corePart   尚未归属装配体、尚未入世的核心部件
      */
     public ArmsCore(Level level, UUID assemblyId, BodyPart corePart) {
-        this(level, assemblyId, true, Optional.empty(), null,
+        this(level, assemblyId, BodySource.ASSEMBLY, Optional.empty(), null,
                 new ArmsBodyAssembly(corePart, List.of(corePart), List.of(), "ArmsCore"));
     }
 
@@ -400,7 +404,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         ArmsFrame frame = requireFrame(frameId);
         var prepared = ArmsBodyAssembly.create(level, frame, rootPose);
         try {
-            return new ArmsCore(level, assemblyId, true, Optional.of(frameId), frame, prepared);
+            return new ArmsCore(level, assemblyId, BodySource.FRAME, Optional.of(frameId), frame, prepared);
         } catch (RuntimeException | Error failure) {
             prepared.parts().forEach(AbstractPart::discardUnattached);
             throw failure;
@@ -416,7 +420,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
 
     /** 先解析素体定义，再按存档中的实际成员和连接恢复身体；装配体身份取自快照。 */
     public ArmsCore(Level level, ArmsBodyData data) {
-        this(level, data.assemblyId(), true, data.frameId(),
+        this(level, data.assemblyId(), BodySource.ASSEMBLY, data.frameId(),
                 data.frameId().map(ArmsCore::requireFrame).orElse(null),
                 ArmsBodyAssembly.restore(level, data, true));
     }
@@ -427,11 +431,14 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         return frame;
     }
 
-    private ArmsCore(Level level, UUID assemblyId, boolean authoritative, Optional<ResourceLocation> frameId,
+    /** 只有从完整素体定义直接新建的身体可共用步态。快照即便带素体 ID，也可能已经换装。 */
+    private enum BodySource { FRAME, ASSEMBLY, CLIENT }
+
+    private ArmsCore(Level level, UUID assemblyId, BodySource source, Optional<ResourceLocation> frameId,
                      @Nullable ArmsFrame frame, ArmsBodyAssembly bodyData) {
         this.level = level;
         this.assemblyId = assemblyId;
-        this.authoritative = authoritative;
+        this.authoritative = source != BodySource.CLIENT;
         this.corePart = java.util.Objects.requireNonNull(bodyData.core());
         this.frameId = frameId;
         // 客户端从已发布的客户端素体配置取行动参数；服务端用本次构造/恢复的素体定义。
@@ -478,7 +485,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         controllerSubsystem.bindRuntime(mechaControl);
         refreshBodyBindings();
         subsystemController.initAllSubsystems();
-        rebuildSignalTopology();
+        finishBodyBindings(source == BodySource.FRAME ? frame : null);
         subsystemsInitialized = true;
         this.assemblyName = bodyData.name();
     }
@@ -495,11 +502,12 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         mechaControl.getPresentation().attach(targets);
     }
 
-    /** 主线程：先清空全体成员的信号状态与首跳表，再交给子系统控制器做缓存清理与重新发现。 */
-    private void rebuildSignalTopology() {
+    /** 装配加载收尾。先重建信号和驱动器索引，再按实际关节采样步态，入场时可直接使用。 */
+    private void finishBodyBindings(@Nullable ArmsFrame template) {
         SignalTopology.clearSignalStorage(partMap.values(), subsystemController);
         SignalTopology.rebuildSignalTargets(partMap.values());
         subsystemController.onVehicleStructureChanged();
+        if (authoritative) mechaControl.getLocomotion().loadWalkCycles(template);
     }
 
     /**
@@ -515,7 +523,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * @return 客户端侧实例
      */
     public static ArmsCore newClientInstance(Level level, UUID assemblyId, ArmsBodyData data) {
-        return new ArmsCore(level, requireSameAssembly(assemblyId, data), false, data.frameId(), null,
+        return new ArmsCore(level, requireSameAssembly(assemblyId, data), BodySource.CLIENT, data.frameId(), null,
                 ArmsBodyAssembly.restore(level, data, false));
     }
 
@@ -672,7 +680,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         if (reset) animationMotion.resetMotionFilters();
         var state = ArmsCoreServerEvents.readLogicState(syncedData);
         if (state != null) presentationMotion.push(presentationPose,
-                new MotionChannel.Frame(state, events, reset), mechaControl, MechaMotionInputs.Sample.read(this));
+                new MotionChannel.Frame(state, events, reset, syncedData.get(DATA_WALK_RATE)),
+                mechaControl, MechaMotionInputs.Sample.read(this));
     }
 
     /**
@@ -886,7 +895,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             // 主线程每 tick 才取一次读，多数子步的各项与上一步相同。
             var previous = getLogicState();
             var state = previous == null ? control.snapshotLogicState() : control.snapshotLogicStateIfChanged(previous);
-            outgoing.publish(state, control.motionEvents(), warped);
+            outgoing.publish(state, control.motionEvents(), warped, control.getPresentation().getWalkRate());
         } finally {
             if (ik != null) ik.finish();
             MechaStateTrace.endPhysicsStep();
@@ -1108,7 +1117,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         subsystemController.addSubsystems(part.getAllSubsystems());
         if (subsystemsInitialized) {
             refreshBodyBindings();
-            rebuildSignalTopology();
+            finishBodyBindings(null);
         }
         bodyDirty = true;
     }
@@ -1141,7 +1150,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         part.destroy();
         if (subsystemsInitialized) {
             refreshBodyBindings();
-            rebuildSignalTopology();
+            finishBodyBindings(null);
         }
         bodyDirty = true;
     }
@@ -1513,7 +1522,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         next.values().forEach(part -> subsystemController.addSubsystems(part.getAllSubsystems()));
         subsystemsInitialized = true;
         refreshBodyBindings();
-        rebuildSignalTopology();
+        finishBodyBindings(null);
         if (!authoritative) enterClientBody();
         bodyDirty = true;
     }

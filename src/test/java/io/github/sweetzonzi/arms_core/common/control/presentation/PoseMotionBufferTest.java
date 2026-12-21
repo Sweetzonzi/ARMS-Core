@@ -5,6 +5,7 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl.LogicStateSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.ControllerState;
+import io.github.sweetzonzi.arms_core.common.control.MotionChannel;
 import io.github.sweetzonzi.arms_core.common.control.MotionChannel.Frame;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
@@ -91,6 +92,34 @@ class PoseMotionBufferTest {
         assertTrue(context.queryYawSpeed() > 0 && context.queryYawSpeed() < 60, "只保留根刚体转速的滤波余量");
         tick(GROUND);
         assertEquals(second, motion.presentedMotion());
+    }
+
+    @Test
+    void latestRateKeepsPendingEventsAndReset() {
+        var channel = new MotionChannel();
+        channel.publish(GROUND, List.of(LAND), true, 0.7f);
+        channel.publish(GROUND, List.of(), false, 0.8f);
+        assertEquals(new Frame(GROUND, List.of(LAND), true, 0.8f), channel.drain());
+        assertEquals(new Frame(GROUND, List.of(), false, 0.8f), channel.drain());
+    }
+
+    @Test
+    void rateChangesFollowPresentedPoseAndSurviveDrainWithoutGaitChanges() {
+        var walk = new LogicStateSnapshot(Posture.STAND, Gait.JOG, Vertical.GROUND, 1f, LocomotionMode.WALK, 1);
+        push(walk);
+        for (float rate : new float[]{0.75f, 1.25f}) {
+            pose.repeatLatest();
+            motion.push(pose, new Frame(walk, List.of(), false, rate), control, REST);
+        }
+        tick(walk);
+        assertEquals(0.75f, control.getPresentation().getWalkRate());
+        tick(walk);
+        assertEquals(1.25f, control.getPresentation().getWalkRate());
+        tick(walk);
+        assertEquals(1.25f, control.getPresentation().getWalkRate());
+        motion.push(pose, new Frame(walk, List.of(), true, 0.5f), control, REST);
+        tick(walk);
+        assertEquals(0.5f, control.getPresentation().getWalkRate());
     }
 
     @Test

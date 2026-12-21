@@ -21,9 +21,16 @@ public final class RootBonePose {
     public Transform sample(SubPart root) {
         var model = root.part.getModelController().getModel();
         if (model == null || !root.part.getAnimController().isPlayingAnim()) return Transform.IDENTITY;
+        return sample(root, model.getPose()::getPhysicsLocalTransform);
+    }
+
+    /** 直接读取指定片段的局部变换，独立于播放层状态。 */
+    public Transform sample(SubPart root, Function<String, KeyAnimData> pose) {
+        var model = root.part.getModelController().getModel();
+        if (model == null) return Transform.IDENTITY;
         var start = model.getOrigin().getBone(root.attr.startBone);
         if (start == null || start.getParent() == null) return Transform.IDENTITY;
-        return sample(start, model.getPose()::getPhysicsLocalTransform, root.attr.getScale(),
+        return sample(start, pose, root.attr.getScale(),
                 root.getLocalMassCenterTransform());
     }
 

@@ -1476,6 +1476,13 @@ public class MechaCharacter extends PhysicsRigidBody {
         getLinearVelocity(storeResult).subtractLocal(deckVelocity);
     }
 
+    /** 仅在静态地面持续行走时提供落点外推速度。松键、反向制动和离地立即撤销预测。 */
+    public boolean walkPredictionVelocity(Vector3f velocity) {
+        if (!supported || deckSupport != null || !inputHasMove || jumpHeld || isBoosting()) return false;
+        getHorizontalVelocity(velocity);
+        return velocity.x * inputDirX + velocity.z * inputDirZ > 0f;
+    }
+
     /** 相对于支撑面的水平速率（m/s）。 */
     public float getHSpeed() {
         getHorizontalVelocity(tmp1);

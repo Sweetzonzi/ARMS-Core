@@ -13,9 +13,9 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
 /** 慢走和常跑共用四向选择，正向片段由步态决定。方向保存在每台机体的表现变量中。 */
 enum WalkDirection {
     FORWARD(MechaAnimPreset.WALK, 0f),
-    BACK("walk_back", .5f),
-    LEFT("walk_left", .5f),
-    RIGHT("walk_right", 0f);
+    BACK(MechaAnimPreset.WALK_BACK, .5f),
+    LEFT(MechaAnimPreset.WALK_LEFT, .5f),
+    RIGHT(MechaAnimPreset.WALK_RIGHT, 0f);
 
     private static final StateVariableKey<WalkDirection> DIRECTION = new StateVariableKey<>(
             ResourceLocation.fromNamespaceAndPath("arms_core", "walk_direction"),

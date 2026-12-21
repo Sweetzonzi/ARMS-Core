@@ -27,8 +27,8 @@ public final class ARMSNetwork {
     private ARMSNetwork() {
     }
 
-    /** 16 的逻辑快照允许 hover 模式。接收端必须能解码完整的模式词表。 */
-    public static final String PROTOCOL_VERSION = "arms_core:17";
+    /** 18 在机体同步字段末尾追加 WALK 播放倍率。 */
+    public static final String PROTOCOL_VERSION = "arms_core:18";
 
     @SubscribeEvent
     public static void register(final RegisterPayloadHandlersEvent event) {

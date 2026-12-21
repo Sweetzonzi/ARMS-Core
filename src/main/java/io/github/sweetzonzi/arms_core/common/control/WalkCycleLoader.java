@@ -1,0 +1,175 @@
+package io.github.sweetzonzi.arms_core.common.control;
+
+import cn.solarmoon.spark_core.animation.anim.AnimInstance;
+import cn.solarmoon.spark_core.animation.anim.KeyAnimData;
+import cn.solarmoon.spark_core.animation.anim.origin.Loop;
+import cn.solarmoon.spark_core.animation.anim.origin.OAnimation;
+import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
+import cn.solarmoon.spark_core.animation.anim.origin.OKeyFrame;
+import cn.solarmoon.spark_core.js.molang.Vector3js;
+import com.mojang.serialization.JsonOps;
+import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
+import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis;
+import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
+import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
+import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BiFunction;
+
+import static io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPreset.*;
+
+/** 只在装配加载时采样。原片实例不进入播放层，各部件独立取同名动画，严禁改写正在播放的姿态。 */
+final class WalkCycleLoader {
+    private static final int COUNT = 128;
+    private static final List<String> CLIPS = List.of(WALK, RUN, SPRINT, WALK_BACK, WALK_LEFT, WALK_RIGHT);
+
+    /**
+     * 仅在采样时使用的装配绑定。
+     *
+     * @param ik 提供髋部挂点名及末端参考点
+     * @param chain 从髋关节到末端刚体的正向运动学路径
+     * @param knee 膝关节下游的子零件，用来定位腿部动画集
+     * @param shapes 该脚参与 WALK 的支撑形状，坐标相对末端刚体质心
+     */
+    record Leg(LegIk ik, AssemblyIK.Chain chain, SubPart knee, List<LocomotionAssembly.SupportShape> shapes) {}
+
+    static Map<String, WalkCycle> load(SubPart root, List<Leg> legs) {
+        var result = new HashMap<String, WalkCycle>();
+        for (var name : CLIPS) {
+            try {
+                var cycle = new WalkCycleLoader().sample(root, legs, name);
+                if (cycle != null) result.put(name, cycle);
+            } catch (RuntimeException error) {
+                ARMS.LOGGER.warn("无法提取步态 {}，跳过该片段", name, error);
+            }
+        }
+        return Map.copyOf(result);
+    }
+
+    private final Map<AbstractPart<?>, AnimInstance> clips = new IdentityHashMap<>();
+    private final Map<OAnimation, Map<String, KeyAnimData[]>> tracks = new IdentityHashMap<>();
+    private int index;
+    private boolean dynamic;
+
+    private boolean bind(SubPart node, String name, float period) {
+        var part = node.part;
+        if (clips.containsKey(part)) return true;
+        var set = OAnimationSet.getOrNull(part.getAnimationSetKey());
+        var clip = set == null ? null : set.getAnimation(name);
+        if (clip == null || clip.getLoop() != Loop.TRUE || !Float.isFinite(clip.getAnimationLength())
+                || clip.getAnimationLength() <= 0 || (period > 0 && clip.getAnimationLength() != period)) return false;
+        clips.put(part, new AnimInstance(part, clip));
+        tracks.computeIfAbsent(clip, ignored -> new HashMap<>());
+        return true;
+    }
+
+    /** 只展开根、髋、膝挂点用到的轨道。静态动画集可由不同部件共享。 */
+    @Nullable
+    private KeyAnimData local(SubPart node, String bone) {
+        var instance = clips.get(node.part);
+        if (instance == null) return null;
+        var clip = instance.getOrigin();
+        var track = clip.getBoneAnimation(bone);
+        if (track == null || !track.getHasTransform()) return null;
+        var cache = tracks.get(clip);
+        var keys = cache.get(bone);
+        if (keys == null) {
+            // 依赖运行上下文的表达式不能固化成一次加载时的值，也不能在预采样中触发副作用。
+            if (!constant(track.getRotation()) || !constant(track.getPosition()) || !constant(track.getScale())) {
+                dynamic = true;
+                return null;
+            }
+            keys = new KeyAnimData[COUNT];
+            for (int i = 0; i < COUNT; i++) {
+                float t = clip.getAnimationLength() * i / COUNT;
+                keys[i] = new KeyAnimData(vec(track.getAnimPosAt(t, instance)), vec(track.getAnimRotAt(t, instance)),
+                        vec(track.getAnimScaleAt(t, instance)));
+            }
+            cache.put(bone, keys);
+        }
+        return keys[index];
+    }
+
+    private static boolean constant(Map<Float, OKeyFrame> keys) {
+        for (var key : keys.values()) {
+            if (!numeric(key.getPre()) || (key.getPre() != key.getPost() && !numeric(key.getPost()))) return false;
+        }
+        return true;
+    }
+
+    private static boolean numeric(Vector3js value) {
+        for (var axis : Vector3js.Companion.getCODEC().encodeStart(JsonOps.INSTANCE, value).getOrThrow().getAsJsonArray()) {
+            if (!axis.getAsJsonPrimitive().isNumber() || !Float.isFinite(axis.getAsFloat())) return false;
+        }
+        return true;
+    }
+
+    private static Vec3 vec(Vector3f value) {
+        return new Vec3(value.x, value.y, value.z);
+    }
+
+    @Nullable
+    private WalkCycle sample(SubPart root, List<Leg> legs, String name) {
+        if (!bind(root, name, 0f)) return null;
+        float period = clips.get(root.part).getOrigin().getAnimationLength();
+        for (var leg : legs) if (!bind(leg.knee, name, period)) return null;
+
+        var rootPose = new RootBonePose();
+        var transform = new Matrix4f();
+        var tip = new Vector3f();
+        var rotation = new org.joml.Quaternionf();
+        BiFunction<SubPart, String, KeyAnimData> pose = this::local;
+        var samples = new WalkCycle.Sample[legs.size()][COUNT];
+        // 仅分析时保留。每帧先写各脚支撑形状最低 Y，等所有脚采完再原地换算相对净空。
+        float[][] soleClearance = new float[legs.size()][COUNT];
+        for (index = 0; index < COUNT; index++) {
+            var r = rootPose.sample(root, bone -> local(root, bone)).getRotation();
+            float lowestSoleY = Float.POSITIVE_INFINITY;
+            for (int j = 0; j < legs.size(); j++) {
+                var leg = legs.get(j);
+                transform.rotation(rotation.set(r.getX(), r.getY(), r.getZ(), r.getW()));
+                leg.chain.composeAnimation(transform, pose);
+                if (dynamic || !transform.isFinite()) return null;
+                leg.ik.transformTip(transform, tip);
+                float soleY = Float.POSITIVE_INFINITY;
+                for (var shape : leg.shapes) soleY = Math.min(soleY, shape.lowestY(transform));
+                if (!tip.isFinite() || !Float.isFinite(soleY)) return null;
+                samples[j][index] = new WalkCycle.Sample(tip.x, tip.y, tip.z);
+                soleClearance[j][index] = soleY;
+                lowestSoleY = Math.min(lowestSoleY, soleY);
+            }
+            for (var foot : soleClearance) foot[index] -= lowestSoleY;
+        }
+
+        var feet = new ArrayList<WalkCycle.Foot>();
+        float speed = 0f;
+        float[] along = new float[COUNT];
+        for (int j = 0; j < legs.size(); j++) {
+            for (int i = 0; i < COUNT; i++) {
+                var p = samples[j][i];
+                // 无偏航的装配质心系里，前进沿 -Z，左移沿 -X。
+                along[i] = switch (name) {
+                    case WALK_BACK -> p.z();
+                    case WALK_LEFT -> -p.x();
+                    case WALK_RIGHT -> p.x();
+                    default -> -p.z();
+                };
+            }
+            var stance = GaitAnalysis.findStance(along, soleClearance[j], period);
+            if (stance == null) return null;
+            feet.add(new WalkCycle.Foot(legs.get(j).ik.hipName(), stance, List.of(samples[j])));
+            speed += stance.naturalSpeed();
+        }
+        return new WalkCycle(period, speed / feet.size(), feet);
+    }
+}

@@ -1,0 +1,63 @@
+package io.github.sweetzonzi.arms_core.util.control;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class GaitAnalysisTest {
+    private static final float[] ALONG = {0, -1, -2, -1, 0, 1, 2, 1};
+
+    @Test
+    void joinsAcrossZeroAndMeasuresElapsedIntervals() {
+        var stance = GaitAnalysis.findStance(ALONG, new float[8], 2f);
+        assertNotNull(stance);
+        assertEquals(7f / 8, stance.landingPhase());
+        assertEquals(1f / 8, stance.liftOffPhase());
+        assertEquals(0.25f, stance.fraction());
+        assertEquals(4f, stance.naturalSpeed());
+    }
+
+    @Test
+    void longerLowRetractionWinsOverShorterOneAndForwardSwing() {
+        float[] along = {0, -1, -2, -1, 0, 1, 2, 1, 0, -1, -2, -1, 0, 1, 2, 1};
+        float[] height = new float[16];
+        height[0] = 0.01f;
+        height[1] = 0.011f;
+        var stance = GaitAnalysis.findStance(along, height, 2f);
+        assertNotNull(stance);
+        assertEquals(7f / 16, stance.landingPhase());
+        assertEquals(9f / 16, stance.liftOffPhase());
+        assertEquals(8f, stance.naturalSpeed());
+    }
+
+    @Test
+    void raisedFootIsExcludedEvenWhileRetracting() {
+        float[] soleClearance = new float[8];
+        soleClearance[7] = 0.011f;
+        soleClearance[0] = 0.010f;
+        var stance = GaitAnalysis.findStance(ALONG, soleClearance, 2f);
+        assertNotNull(stance);
+        assertEquals(0f, stance.landingPhase());
+        assertEquals(1f / 8, stance.liftOffPhase());
+    }
+
+    @Test
+    void speedFollowsScaleAndInversePeriod() {
+        var smaller = ALONG.clone();
+        for (int i = 0; i < smaller.length; i++) smaller[i] *= 0.7f;
+        var stance = GaitAnalysis.findStance(smaller, new float[8], 4f);
+        assertNotNull(stance);
+        assertEquals(1.4f, stance.naturalSpeed(), 1e-6f);
+    }
+
+    @Test
+    void rejectsStillPoseIsolatedContactAndMalformedInputs() {
+        assertNull(GaitAnalysis.findStance(new float[8], new float[8], 1f));
+        assertNull(GaitAnalysis.findStance(ALONG, new float[]{0, 1, 0, 0, 0, 0, 0, 1}, 1f));
+        assertNull(GaitAnalysis.findStance(ALONG, new float[7], 1f));
+        assertNull(GaitAnalysis.findStance(ALONG, new float[8], 0f));
+        var heights = new float[8];
+        heights[4] = Float.NaN;
+        assertNull(GaitAnalysis.findStance(ALONG, heights, 1f));
+    }
+}

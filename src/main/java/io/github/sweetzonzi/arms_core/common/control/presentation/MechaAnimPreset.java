@@ -33,6 +33,9 @@ public final class MechaAnimPreset {
     public static final String IDLE = "idle";
     /** STAND 慢速 */
     public static final String WALK = "walk";
+    public static final String WALK_BACK = "walk_back";
+    public static final String WALK_LEFT = "walk_left";
+    public static final String WALK_RIGHT = "walk_right";
     /** STAND 常速 */
     public static final String RUN = "run";
     /** STAND 冲刺 */

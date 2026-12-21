@@ -10,9 +10,11 @@ import com.jme3.bullet.collision.shapes.infos.ChildCollisionShape;
 import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
+import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
 import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyTopology;
@@ -102,6 +104,44 @@ public final class LocomotionAssembly {
 
     private record Foot(Node knee, Support support, boolean wheel, LegIk ik) {}
     private final List<Foot> feet = new ArrayList<>();
+    // 仅保留已发布素体的共享数据，值中没有部件、世界或物理对象。
+    private static final Map<ArmsFrame, Map<String, WalkCycle>> FRAME_CYCLES =
+            Collections.synchronizedMap(new IdentityHashMap<>());
+    private volatile Map<String, WalkCycle> walkCycles = Map.of();
+
+    public static void clearFrameCycles() { FRAME_CYCLES.clear(); }
+
+    /** 按实际播放片段名查询，缺片或无法推断时没有条目。 */
+    public Map<String, WalkCycle> walkCycles() { return walkCycles; }
+
+    /** 装配加载完成时调用，已入场的身体仅在物理线程重载。一次发布整份结果。 */
+    public void loadWalkCycles(@Nullable ArmsFrame template) {
+        try {
+            walkCycles = template == null ? buildWalkCycles()
+                    : FRAME_CYCLES.computeIfAbsent(template, ignored -> buildWalkCycles());
+        } catch (RuntimeException error) {
+            walkCycles = Map.of();
+            ARMS.LOGGER.warn("无法绑定步态分析所需的腿部关节", error);
+        }
+    }
+
+    private Map<String, WalkCycle> buildWalkCycles() {
+        if (root == null || feet.isEmpty()) return Map.of();
+        var legs = new ArrayList<WalkCycleLoader.Leg>();
+        for (var foot : feet) {
+            if (!LocomotionMode.WALK.availableIn(foot.support.modes)) continue;
+            var chain = foot.ik.bindChain(false);
+            if (chain == null) return Map.of();
+            var shapes = new ArrayList<SupportShape>();
+            for (var support : supports) {
+                if (support.node == foot.support.node && LocomotionMode.WALK.availableIn(support.modes)) {
+                    shapes.add(support.shape);
+                }
+            }
+            legs.add(new WalkCycleLoader.Leg(foot.ik, chain, foot.knee.subPart, shapes));
+        }
+        return legs.isEmpty() ? Map.of() : WalkCycleLoader.load(root.subPart, legs);
+    }
 
     /** 按部件归组，多个支持轮分摊同一条腿的出力，力臂取有效轮心的平均值。 */
     private record WheelLeg(Node root, LegDriveAttr attr, List<Support> wheels) {}
@@ -137,6 +177,7 @@ public final class LocomotionAssembly {
         supports.clear();
         wheelLegs.clear();
         feet.clear();
+        walkCycles = Map.of();
         order = new Node[tree.order().size()];
         for (var source : tree.order()) {
             var node = new Node(source, order);

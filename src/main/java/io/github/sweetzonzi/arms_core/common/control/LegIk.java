@@ -97,6 +97,19 @@ final class LegIk {
         this.radius = radius;
     }
 
+    String hipName() { return hip.attr.locatorName; }
+
+    @Nullable
+    AssemblyIK.Chain bindChain(boolean live) {
+        var ik = end.part.assembly.getSubsystemController().ik();
+        var bound = live ? ik.bindPosition(hip, end, tip) : ik.bindAnimation(hip, end, tip);
+        return bound != null && bound.driven(1) && !bound.driven(2) && bound.length() > 0f ? bound : null;
+    }
+
+    void transformTip(Matrix4fc pose, Vector3f dest) {
+        pose.transformPosition(tip, dest);
+    }
+
     /** 支撑高度必须采基础动画，否则膝关节的贴地修正会反馈成下一次站高变化。 */
     @Nullable
     Matrix4fc basePose(SkeletonPose base) {
@@ -126,12 +139,8 @@ final class LegIk {
         }
         if (!frame.plant && weight == 0f) return;
         if (chain == null) {
-            var ik = end.part.assembly.getSubsystemController().ik();
-            chain = ik.bindPosition(hip, end, tip);
-            if (chain == null || !chain.driven(1) || chain.driven(2) || !(chain.length() > 0f)) {
-                chain = null;
-                return;
-            }
+            chain = bindChain(true);
+            if (chain == null) return;
             // 双段腿绕膝关节局部 X 轴屈曲，取远离伸直姿势的那端。
             kneeSlot = chain.coordinateSlot(1, 3);
             float lo = knee.get(MotorParam.LowerLimit, 3);

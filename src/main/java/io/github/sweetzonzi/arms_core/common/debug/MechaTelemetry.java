@@ -183,7 +183,7 @@ public final class MechaTelemetry {
                 appendRigid(session.physics, wall, nanos, tick, seq, session.side, "physics",
                         core.getAssemblyId(), "controller", "body", controller, dtText);
                 appendSupport(session.physics, wall, nanos, tick, seq, session.side,
-                        core.getAssemblyId(), controller, dtText, warped, control);
+                        core.getAssemblyId(), controller, dt, warped, control);
             }
             var physics = core.getBodyPhysics();
             if (physics != null) {
@@ -298,7 +298,7 @@ public final class MechaTelemetry {
      * support_diag 记录探针路径、扫掠区间、原始/有效命中数、筛选计数、接地保留判据和最近有效命中。
      */
     private static void appendSupport(QueuedCsvWriter out, long wall, long nanos, long tick, long seq,
-                                      String side, UUID assembly, MechaCharacter controller, String dtText, boolean warped, MechaControl control) {
+                                      String side, UUID assembly, MechaCharacter controller, float dt, boolean warped, MechaControl control) {
         var root = control.getLocomotion().reference();
         float rootY = root == null ? Float.NaN : root.body.getPhysicsLocation(null).y;
         append(out, wall, nanos, tick, seq, side, "physics", assembly, "support", "state",
@@ -308,7 +308,7 @@ public final class MechaTelemetry {
                 null,
                 controller.isSupported() + "/" + controller.isOnGround() + "/" + controller.isMinRootHeightValid(),
                 control.getCurrentLocomotionMode().name(),
-                dtText, warped + "/" + controller.isSteppedUpThisStep(),
+                format(dt), warped + "/" + controller.isSteppedUpThisStep(),
                 controller.getGroundProbeTrace().toCsv() + "|traction_legs=" + controller.getTractionLegCount()
                         + "|drop_extension=" + controller.getRequiredDropExtension()
                         + "|suspension_travel=" + controller.getDropSuspensionTravel()
@@ -324,11 +324,37 @@ public final class MechaTelemetry {
                         + "|leg_height_offset=" + controller.getLegHeightOffset()
                         + "|planted_legs=" + controller.getPlantedLegCount()
                         + footDiagnostic(control)
+                        + walkDiagnostic(control, dt, warped)
                         + "|min_root_height=" + (controller.isMinRootHeightValid() ? controller.getMinRootHeight() : Float.NaN)
                         + "|min_root_y=" + controller.getLastMinRootY()
                         + "|landing_speed=" + controller.getLandingSpeed()
                         + "|air_confirmed=" + controller.isAirConfirmed()
                         + "|motion_events=" + controller.motionEvents());
+    }
+
+    /** 仅在录制时外推水平落点，不写入 IK 目标。与本行根位姿同一物理步。 */
+    private static String walkDiagnostic(MechaControl control, float dt, boolean warped) {
+        var presenter = control.getPresentation();
+        var cycle = presenter.activeWalkCycle();
+        if (cycle == null || warped) return "";
+        float phase = presenter.walkPhase(), rate = presenter.getWalkRate();
+        var result = new StringBuilder("|walk_rate=").append(rate).append("|walk_phase=").append(phase);
+        var velocity = new Vector3f();
+        var body = control.getBody();
+        var root = control.getLocomotion().reference();
+        if (root == null || !body.walkPredictionVelocity(velocity)) return result.toString();
+        // Spark 的步相已经推进，根刚体还在积分前。先按本步速度把根位置外推到同一个时刻。
+        var position = root.body.getPhysicsLocationDp(null);
+        double rootX = position.x + velocity.x * dt;
+        double rootZ = position.z + velocity.z * dt;
+        var offset = new org.joml.Vector2f();
+        for (var foot : cycle.feet()) {
+            float seconds = cycle.predictLanding(foot, phase, rate, body.getCurrentYaw(), velocity.x, velocity.z, offset);
+            if (!Float.isFinite(seconds)) continue;
+            result.append("|landing_").append(foot.hip()).append('=').append(dt + seconds)
+                    .append('/').append(rootX + offset.x).append('/').append(rootZ + offset.y);
+        }
+        return result.toString();
     }
 
     /** 每个足端的物理 Y 取自本步积分前的刚体，与目标差包含关节驱动的跟随延迟。 */

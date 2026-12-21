@@ -1,10 +1,15 @@
 package io.github.sweetzonzi.arms_core.common;
 
+import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.event.PhysicsLevelTickEvent;
+import cn.solarmoon.spark_core.pack.diagnostic.PackLoadContext;
+import cn.solarmoon.spark_core.pack.diagnostic.event.PackAllFinishedEvent;
+import cn.solarmoon.spark_core.util.PPhase;
 import cn.solarmoon.spark_core.event.PhysicsSnapshotReadyEvent;
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.control.LocomotionAssembly;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
@@ -66,6 +71,21 @@ import java.util.Locale;
 public final class ArmsCoreServerEvents {
 
     private ArmsCoreServerEvents() {
+    }
+
+    /** 内容包全部发布后，已入场的机体按新片段重建步态。新机体随装配加载。 */
+    @SubscribeEvent
+    public static void onPacksLoaded(PackAllFinishedEvent event) {
+        if (event.getContext() != PackLoadContext.SERVER_LOCAL) return;
+        LocomotionAssembly.clearFrameCycles();
+        for (var level : MechaCoreRegistry.serverLevels()) {
+            SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.PRE, () -> {
+                for (var core : MechaCoreRegistry.snapshot(level)) {
+                    if (core.isInLevel()) core.getMechaControl().getLocomotion().loadWalkCycles(null);
+                }
+                return null;
+            });
+        }
     }
 
     // ==========================================
@@ -203,6 +223,7 @@ public final class ArmsCoreServerEvents {
             core.getSyncedData().set(ArmsCore.DATA_LOCOMOTION_MODES, state.availableModes());
             core.getSyncedData().set(ArmsCore.DATA_AIR_CONFIRMED, state.airConfirmed());
             core.getSyncedData().set(ArmsCore.DATA_DODGE_DIRECTION, state.dodgeDirection().id());
+            core.getSyncedData().set(ArmsCore.DATA_WALK_RATE, motion.walkRate());
         }
 
         // 宿主实体的冲刺旗标与逻辑层同源：原版对它的三处消费（视野缩放、攻击击退、疾跑速度修饰符）
