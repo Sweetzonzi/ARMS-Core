@@ -27,8 +27,8 @@ public final class ARMSNetwork {
     private ARMSNetwork() {
     }
 
-    /** 15 的装配体成员包含连接点和根子件的部件状态。版本覆盖机体、子系统字段表与载荷集合。 */
-    public static final String PROTOCOL_VERSION = "arms_core:15";
+    /** 16 的逻辑快照允许 hover 模式。接收端必须能解码完整的模式词表。 */
+    public static final String PROTOCOL_VERSION = "arms_core:16";
 
     @SubscribeEvent
     public static void register(final RegisterPayloadHandlersEvent event) {

@@ -2,12 +2,14 @@ package io.github.sweetzonzi.arms_core.common.control.state.preset;
 
 import cn.solarmoon.spark_core.state_machine.graph.*;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
 
 import java.util.List;
 import java.util.Map;
 
-import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.KCC_JUMP_BOOSTING;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.*;
 import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition.*;
 
 /**
@@ -16,7 +18,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  * <pre>
  * 各 posture 的 vertical 支持范围：
  *   stand:  ground（离地后 posture 切 air，stand_vert 自然停用）
- *   air:    fall / jump_boost / glide / hover / fly
+ *   air:    fall / jump_boost / glide / hover
  *   water:  无（水中不受重力约束）
  *   crouch: 无（跳跃被禁用，永远停在 ground）
  *   prone:  无（跳跃被禁用，永远停在 ground）
@@ -72,10 +74,10 @@ public final class VerticalSubGraphs {
     }
 
     // ═══════════════════════════════════════════════
-    // air 的 vertical 图（fall / jump_boost / glide / hover / fly）
+    // air 的 vertical 图（fall / jump_boost / glide / hover）
     // ═══════════════════════════════════════════════
 
-    /** air posture 的 vertical 子机：fall / jump_boost / glide / hover / fly */
+    /** air posture 的 vertical 子机：fall / jump_boost / glide / hover */
     public static final StateMachineGraph AIR = buildAirVert();
 
     private static StateMachineGraph buildAirVert() {
@@ -83,7 +85,8 @@ public final class VerticalSubGraphs {
         var setJumpBoost = MechaStateActions.verticalFlags(Vertical.JUMP_BOOST);
         var setGlide     = MechaStateActions.verticalFlags(Vertical.GLIDE);
         var setHover     = MechaStateActions.verticalFlags(Vertical.HOVER);
-        var setFly       = MechaStateActions.verticalFlags(Vertical.FLY);
+        var engage = new StateTransition("propulsion", Vertical.HOVER.molangName(),
+                new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.HOVER));
 
         // fall: 默认空中状态——无动力摔落（上升段 + 下落段统一）；助推窗口活跃时进入 jump_boost
         StateNode fallNode = new StateNode(
@@ -92,10 +95,7 @@ public final class VerticalSubGraphs {
                         new StateTransition(null, Vertical.JUMP_BOOST.molangName(), COND_KCC_BOOSTING),
                         new StateTransition("glide_activate", Vertical.GLIDE.molangName(),
                                 StateCondition.True.INSTANCE),
-                        new StateTransition("hover", Vertical.HOVER.molangName(),
-                                StateCondition.True.INSTANCE),
-                        new StateTransition("fly", Vertical.FLY.molangName(),
-                                StateCondition.True.INSTANCE)
+                        engage
                 ),
                 List.of(setFall, MechaStateActions.enableVerticalMoveOnly()),
                 NO_ACTIONS, NO_SUBGRAPHS);
@@ -103,7 +103,7 @@ public final class VerticalSubGraphs {
         // jump_boost: 由 KCC 助推窗口状态驱动；窗口关闭即回 fall（保留空中水平控制）
         StateNode jumpBoostNode = new StateNode(
                 Vertical.JUMP_BOOST.molangName(),
-                List.of(
+                List.of(engage,
                         new StateTransition(null, Vertical.FALL.molangName(), COND_KCC_NOT_BOOSTING)
                 ),
                 List.of(setJumpBoost, MechaStateActions.enableVerticalMoveOnly()),
@@ -115,37 +115,15 @@ public final class VerticalSubGraphs {
                 List.of(
                         new StateTransition("glide_deactivate", Vertical.FALL.molangName(),
                                 StateCondition.True.INSTANCE),
-                        new StateTransition("hover", Vertical.HOVER.molangName(),
-                                StateCondition.True.INSTANCE),
-                        new StateTransition("fly", Vertical.FLY.molangName(),
-                                StateCondition.True.INSTANCE)
+                        engage
                 ),
                 List.of(setGlide, MechaStateActions.enableVerticalMoveOnly()),
                 NO_ACTIONS, NO_SUBGRAPHS);
 
-        // hover: 推进悬浮
-        StateNode hoverNode = new StateNode(
-                Vertical.HOVER.molangName(),
-                List.of(
-                        new StateTransition("hover", Vertical.FALL.molangName(),
-                                StateCondition.True.INSTANCE),
-                        new StateTransition("fly", Vertical.FLY.molangName(),
-                                StateCondition.True.INSTANCE)
-                ),
-                List.of(setHover, MechaStateActions.enableVerticalMoveOnly()),
-                NO_ACTIONS, NO_SUBGRAPHS);
-
-        // fly: 创造飞行
-        StateNode flyNode = new StateNode(
-                Vertical.FLY.molangName(),
-                List.of(
-                        new StateTransition("fly", Vertical.FALL.molangName(),
-                                StateCondition.True.INSTANCE)
-                ),
-                List.of(setFly, MechaStateActions.enableVerticalMoveOnly()),
-                NO_ACTIONS, NO_SUBGRAPHS);
-
-        // 默认初始态为 fall
-        return new StateMachineGraph(fallNode, List.of(jumpBoostNode, glideNode, hoverNode, flyNode));
+        StateNode hoverNode = new StateNode(Vertical.HOVER.molangName(),
+                List.of(new StateTransition("propulsion", Vertical.FALL.molangName(),
+                        new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) != LocomotionMode.HOVER))),
+                List.of(setHover, MechaStateActions.enableVerticalMoveOnly()), NO_ACTIONS, NO_SUBGRAPHS);
+        return new StateMachineGraph(fallNode, List.of(jumpBoostNode, glideNode, hoverNode));
     }
 }

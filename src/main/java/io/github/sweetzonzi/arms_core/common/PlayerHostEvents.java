@@ -36,7 +36,14 @@ public final class PlayerHostEvents {
 
     @SubscribeEvent
     public static void onPlayerTickPost(PlayerTickEvent.Post event) {
-        if (!(event.getEntity() instanceof Player player)) return;
+        Player player = event.getEntity();
+        if (!(player instanceof IArmsHost host)) return;
+        var core = host.getControlledArmsCore();
+        if (core == null) return;
+        if (!player.level().isClientSide()) {
+            // 游戏模式变化可能发生在没有上行输入的刻，绑定授予的 mayFly 不能用作推进能力。
+            core.getMechaControl().setCreativeFlight(player.isCreative());
+        }
         player.noPhysics = true;
         player.resetFallDistance();
     }

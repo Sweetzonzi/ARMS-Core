@@ -117,6 +117,14 @@ public class MechaControl {
     /** 独立逻辑单测注入的当步可用运动模式；生产路径为 {@code null}，由装配连通性刷新给出。 */
     private final @Nullable IntSupplier availableModesOverride;
 
+    /** 服务端主线程按实际游戏模式授予，独立于装配体和防悬空检测的宿主属性。 */
+    @Setter
+    private volatile boolean creativeFlight;
+    /** 关闭悬浮的第二次按下不能在接地后重新起跳。 */
+    private boolean waitForJumpRelease;
+    /** 下降着地后继续按住潜行键不会立刻蹲伏。 */
+    private boolean waitForCrouchRelease;
+
     /** 最近一次由连通支撑几何求得的有效站高偏移（m）；没有有效样本时为 NaN。 */
     private float lastValidOffsetY = Float.NaN;
 
@@ -510,7 +518,9 @@ public class MechaControl {
         var pose = rootPose.sample(root);
         var mode = getCurrentLocomotionMode();
         float halfHeight = attr.height() * 0.5f;
-        float offset = locomotion.supportOffsetY(mode, pose.getRotation(), halfHeight);
+        var supportMode = mode == LocomotionMode.HOVER
+                ? variables.get(RETURN_MODE).groundFallback(variables.get(LOCOMOTION_MODES)) : mode;
+        float offset = locomotion.supportOffsetY(supportMode, pose.getRotation(), halfHeight);
         boolean canSupport = Float.isFinite(offset) || !locomotion.requiresFootShape();
         float rawOffset;
         if (Float.isFinite(offset)) {
@@ -538,7 +548,7 @@ public class MechaControl {
             return 0f;
         }
         int modes = refreshAvailableLocomotionModes();
-        LocomotionMode initial = LocomotionMode.WALK.select(modes, false);
+        LocomotionMode initial = LocomotionMode.WALK.groundFallback(modes);
         float offset = initial.availableIn(modes)
                 ? locomotion.initialSupportOffsetY(initial, attr.height() * 0.5f) : Float.NaN;
         if (!Float.isFinite(offset)) {
@@ -561,8 +571,9 @@ public class MechaControl {
      * 未绑定的独立控制器保留兼容步行，独立逻辑测试可注入当步结果。
      */
     public int refreshAvailableLocomotionModes() {
-        if (availableModesOverride != null) return availableModesOverride.getAsInt();
-        return locomotion.isBound() ? locomotion.refresh() : LocomotionMode.WALK.bit();
+        int modes = availableModesOverride != null ? availableModesOverride.getAsInt()
+                : locomotion.isBound() ? locomotion.refresh() : LocomotionMode.WALK.bit();
+        return creativeFlight ? modes | LocomotionMode.HOVER.bit() : modes;
     }
 
     /**
@@ -584,13 +595,13 @@ public class MechaControl {
         float safeDt = Math.max(dt, 1.0e-6f);
         int available = refreshAvailableLocomotionModes();
         variables.set(LOCOMOTION_MODES, available);
-        // 步行按目标朝向投影，行驶先解码镜头按键，待移动许可确定后再更新车头。
-        boolean wasDriving = getCurrentLocomotionMode() == LocomotionMode.DRIVE;
-        if (!wasDriving) applyFacing(snap);
-        writeStateInputs(available != 0, snap);
+        // 活跃姿态先消费步态意图，动力学与方向投影交由本步选中的模式。
+        var previous = getCurrentLocomotionMode();
+        boolean mobile = previous.availableIn(available);
+        writeStateInputs(mobile, snap);
 
         // —— 2. 事件广播到当前活跃状态树 ——
-        if (!snap.isDead()) broadcastPendingEvents(available != 0);
+        if (!snap.isDead()) broadcastPendingEvents(mobile);
 
         // —— 3. 推进整棵状态树，并由逻辑机合并最终输入许可 ——
         logicStateMachine.progress(safeDt);
@@ -600,14 +611,20 @@ public class MechaControl {
         applyLogicOutput();
 
         // —— 4. 按旁路/反向模式转发输入到控制器 ——
+        if (!snap.jumpPressed() || pendingEvents.contains(MechaEvent.JUMP_RELEASE)) waitForJumpRelease = false;
+        if (previous == LocomotionMode.HOVER && getCurrentLocomotionMode() != previous) {
+            waitForJumpRelease = snap.jumpPressed();
+            waitForCrouchRelease = snap.tryCrouch();
+        }
         forwardInput(snap);
         if (getCurrentLocomotionMode() == LocomotionMode.DRIVE) {
             applyDriveFacing(snap);
         } else {
             vehicleAiming = vehicleSteering = false;
-            if (wasDriving) applyFacing(snap);
+            applyFacing(snap);
         }
 
+        writeMovementAxes(snap);
         // —— 状态变化日志 ——
         logStateChanges();
     }
@@ -623,7 +640,7 @@ public class MechaControl {
         // 因此同一次闪避不会逐步重复投递，而 dodge 退出后再次进入又会投递一次。
         Gait gait = variables.get(GAIT);
         boolean dodgingNow = gait == Gait.DODGE;
-        if (dodgingNow && !dodgingLastFrame && variables.get(LOCOMOTION_MODES) != 0) {
+        if (dodgingNow && !dodgingLastFrame && getCurrentLocomotionMode().availableIn(variables.get(LOCOMOTION_MODES))) {
             var dir = resolveDodgeDirection();
             if (dir.present()) {
                 body.requestDodgeImpulse(dir.x(), dir.z(), DODGE_IMPULSE, DODGE_INVULNERABLE_SECONDS);
@@ -648,18 +665,16 @@ public class MechaControl {
         // 纯差速原地转向维持双轮着地的待机姿态，横向输入仍可供表现层读取。
         boolean hasInput = driving && snap.facingWorld().present()
                 ? DriveIntent.aimedThrottle(move, snap.facingWorld()) != 0 : move.present();
-        double yaw = driving
-                ? Math.toRadians((snap.facingWorld().present() ? snap.facingWorld() : move).yawDegrees())
-                : body.getCurrentYaw();
-        double sin = Math.sin(yaw), cos = Math.cos(yaw);
-        variables.set(StateVariableKeys.INPUT_FORWARD, (float) (move.z() * cos - move.x() * sin));
-        variables.set(StateVariableKeys.INPUT_STRAFE, (float) (move.x() * cos + move.z() * sin));
         variables.set(TRY_SPRINT, mobile && snap.trySprint());
         variables.set(StateVariableKeys.IS_DEAD, snap.isDead());
         variables.set(HAS_INPUT, mobile && hasInput);
-        variables.set(TRY_WALK, snap.tryWalk());
+        boolean hovering = getCurrentLocomotionMode() == LocomotionMode.HOVER;
+        variables.set(HOVER_LANDED, hovering && snap.tryCrouch() && !snap.jumpPressed() && body.isSupported());
+        if (!snap.tryCrouch()) waitForCrouchRelease = false;
+        boolean groundKeys = !hovering && !waitForCrouchRelease;
+        variables.set(TRY_WALK, groundKeys && snap.tryWalk());
         variables.set(IN_WATER, snap.inWater());
-        variables.set(TRY_CROUCH, snap.tryCrouch());
+        variables.set(TRY_CROUCH, groundKeys && snap.tryCrouch());
 
         variables.set(StateVariableKeys.ON_GROUND, body.isOnGround());
         variables.set(COYOTE_JUMP_AVAILABLE, body.isCoyoteJumpAvailable());
@@ -680,15 +695,25 @@ public class MechaControl {
         variables.set(EVENT_TOGGLE_FLY, pendingEvents.contains(MechaEvent.TOGGLE_FLY));
     }
 
+    /** 切换当步按已经接管的驱动方式解释方向。 */
+    private void writeMovementAxes(MechaConditionSnapshot snap) {
+        var move = snap.moveWorld();
+        boolean driving = getCurrentLocomotionMode() == LocomotionMode.DRIVE;
+        double yaw = driving
+                ? Math.toRadians((snap.facingWorld().present() ? snap.facingWorld() : move).yawDegrees())
+                : body.getCurrentYaw();
+        double sin = Math.sin(yaw), cos = Math.cos(yaw);
+        variables.set(StateVariableKeys.INPUT_FORWARD, (float) (move.z() * cos - move.x() * sin));
+        variables.set(StateVariableKeys.INPUT_STRAFE, (float) (move.x() * cos + move.z() * sin));
+    }
+
     /**
      * 广播逻辑层事件。死亡时忽略普通输入事件，让 ragdoll 自动转移拥有绝对优先级。
      */
     private void broadcastPendingEvents(boolean mobile) {
-
         for (MechaEvent event : pendingEvents) {
             String eventType = switch (event) {
                 case TOGGLE_PRONE -> "prone";
-                case TOGGLE_FLY -> "fly";
                 case DODGE -> mobile ? "dodge" : null;
                 case STUN -> "stun";
                 case MOUNT -> "mount";
@@ -841,15 +866,24 @@ public class MechaControl {
         var move = snap.moveWorld();
         boolean jumpRelease = pendingEvents.contains(MechaEvent.JUMP_RELEASE);
 
-        if (variables.get(LOCOMOTION_MODES) == 0) {
+        if (!getCurrentLocomotionMode().availableIn(variables.get(LOCOMOTION_MODES))) {
             body.setMoveIntent(WorldDirection.NONE);
             body.setJumpInput(false, body.isBoosting());
+            return;
+        }
+        if (getCurrentLocomotionMode() == LocomotionMode.HOVER) {
+            boolean enabled = !snap.isDead() && (bypassObservation || canMove());
+            body.setMoveIntent(enabled ? move : WorldDirection.NONE);
+            // 两次短按全部落在支撑期内时也能起飞。离地后只响应按键和速度。
+            boolean rise = snap.jumpPressed() || (body.isSupported() && !snap.tryCrouch());
+            body.setHoverInput(enabled && rise, enabled && snap.tryCrouch(),
+                    enabled && snap.trySprint());
             return;
         }
         if (bypassObservation) {
             // 旁路仍保留松键制动，腿力预算由控制器统一计算。
             body.setMoveIntent(move);
-            body.setJumpInput(snap.jumpPressed(), jumpRelease);
+            body.setJumpInput(!waitForJumpRelease && snap.jumpPressed(), jumpRelease);
         } else {
             // 反向控制：CAN_MOVE / CAN_JUMP 门控
             body.setMoveIntent(variables.get(CAN_MOVE) ? move : WorldDirection.NONE);
@@ -857,7 +891,7 @@ public class MechaControl {
             // CAN_JUMP 只限制开始跳跃；已经开始助推后仍须透传 held/released 才能正常终止窗口。
             // 离地后的宽限期由 CAN_JUMP 的土狼分支放行；窗口结束或开始助推后靠「正在助推」旁路继续透传 held
             boolean boosting = body.isBoosting();
-            boolean jumpHeld = snap.jumpPressed() && (variables.get(CAN_JUMP) || boosting);
+            boolean jumpHeld = !waitForJumpRelease && snap.jumpPressed() && (variables.get(CAN_JUMP) || boosting);
             boolean jumpReleased = jumpRelease && boosting;
             body.setJumpInput(jumpHeld, jumpReleased);
         }
@@ -872,12 +906,13 @@ public class MechaControl {
      * @param dt 物理步长（s）
      */
     private void pushDriveInput(float dt) {
-        if (variables.get(LOCOMOTION_MODES) == 0) {
+        var mode = getCurrentLocomotionMode();
+        if (mode == LocomotionMode.HOVER || !mode.availableIn(variables.get(LOCOMOTION_MODES))) {
             driveWeights = null;
-            body.setDriveInput(List.of(), GearResponse.zeroWeights());
+            body.clearDriveInput();
             return;
         }
-        boolean driving = getCurrentLocomotionMode() == LocomotionMode.DRIVE;
+        boolean driving = mode == LocomotionMode.DRIVE;
         List<LegDriveAttr> attrs = locomotion.walkingLegs();
         if (!driving && attrs.isEmpty()) {
             driveWeights = null;

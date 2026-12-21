@@ -94,7 +94,7 @@ public final class MechaPresentationGraphs {
 
     /** 物理失地的确认窗口保留地面动作，滑翔与飞行有独立的空中动作。 */
     static boolean showGround(StateVariableContainer v) {
-        return (v.get(IS_STANDING) || v.get(IS_AIRBORNE)
+        return v.get(LOCOMOTION_MODE) != LocomotionMode.HOVER && (v.get(IS_STANDING) || v.get(IS_AIRBORNE)
                 && !v.get(IS_GLIDING) && !v.get(IS_HOVERING) && !v.get(IS_FLYING))
                 && !v.get(AIR_CONFIRMED);
     }
@@ -105,7 +105,7 @@ public final class MechaPresentationGraphs {
         var sprinting = isTrue(IS_SPRINTING_G);
         var nodes = new ArrayList<StateNode>();
         var entry = new ArrayList<StateTransition>();
-        for (var mode : LocomotionMode.values()) {
+        for (var mode : LocomotionMode.GROUND_MODES) {
             String prefix = MechaAnimPreset.groundPrefix(mode);
             StateCondition active = new SimpleVariableCondition(v -> showGround(v) && v.get(LOCOMOTION_MODE) == mode);
             if (mode == LocomotionMode.DRIVE) {
@@ -122,7 +122,7 @@ public final class MechaPresentationGraphs {
             entry.add(new StateTransition(null, prefix + "idle", active));
         }
 
-        for (var mode : LocomotionMode.values()) {
+        for (var mode : LocomotionMode.GROUND_MODES) {
             String prefix = MechaAnimPreset.groundPrefix(mode);
             var stateNames = new ArrayList<>(List.of(prefix + "idle", prefix + "move", prefix + "sprint"));
             if (mode == LocomotionMode.DRIVE) stateNames.addAll(List.of("drive_coast", "drive_jump_end"));
@@ -147,6 +147,8 @@ public final class MechaPresentationGraphs {
     /** DRIVE 使用起跳、空中和着地动作，WALK 继续沿用通用空中动画。 */
     private static StateMachineGraph air() {
         Map<String, StateCondition> states = new LinkedHashMap<>();
+        StateCondition hover = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.HOVER
+                && (v.get(IS_STANDING) || v.get(IS_AIRBORNE)));
         StateCondition airborne = new SimpleVariableCondition(v -> v.get(IS_AIRBORNE) && !showGround(v));
         StateCondition drive = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.DRIVE);
         StateCondition walk = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.WALK);
@@ -157,9 +159,10 @@ public final class MechaPresentationGraphs {
                 isFalse(PLAY_TAKEOFF)));
         states.put("fall", all(airborne, walk, fallOrBoost));
         states.put("glide", all(airborne, isTrue(IS_GLIDING)));
-        states.put("fly", all(airborne, any(isTrue(IS_HOVERING), isTrue(IS_FLYING))));
+        states.put("fly", any(hover, all(airborne, any(isTrue(IS_HOVERING), isTrue(IS_FLYING)))));
 
-        return compact(Posture.AIR, states, new SimpleVariableCondition(v -> !v.get(IS_AIRBORNE) || showGround(v)));
+        return compact(Posture.AIR, states, new SimpleVariableCondition(v -> (!v.get(IS_AIRBORNE) && !(v.get(IS_STANDING)
+                && v.get(LOCOMOTION_MODE) == LocomotionMode.HOVER)) || showGround(v)));
     }
 
     /**

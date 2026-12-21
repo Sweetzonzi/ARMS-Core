@@ -58,6 +58,11 @@ public final class MechaStateVariableKeys {
     /** 当前运动模式和整机可用模式位。物理线程一次写入，表现图只读。 */
     public static final StateVariableKey<LocomotionMode> LOCOMOTION_MODE =
             key("arms_core:locomotion_mode", LocomotionMode.WALK);
+    /** 上一次地面模式。悬浮期间沿用其支撑几何，退出时优先恢复。 */
+    public static final StateVariableKey<LocomotionMode> RETURN_MODE =
+            key("arms_core:return_mode", LocomotionMode.WALK);
+    public static final StateVariableKey<Boolean> HOVER_LANDED =
+            key("arms_core:hover_landed", false);
     public static final StateVariableKey<Integer> LOCOMOTION_MODES =
             key("arms_core:locomotion_modes", LocomotionMode.WALK.bit());
 
@@ -166,7 +171,7 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Boolean> IS_HOVERING =
             key("arms_core:is_hovering", false);
 
-    /** 创造飞行 */
+    /** 保留的飞行表现标记，创造悬浮使用 IS_HOVERING。 */
     public static final StateVariableKey<Boolean> IS_FLYING =
             key("arms_core:is_flying", false);
 

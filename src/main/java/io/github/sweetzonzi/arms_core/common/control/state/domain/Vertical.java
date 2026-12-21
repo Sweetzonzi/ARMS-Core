@@ -28,10 +28,10 @@ public enum Vertical {
     /** 鞘翅滑翔 — 减重力 + 俯仰→升力转换，需要水平速度 */
     GLIDE("glide"),
 
-    /** 推进悬浮 — 持续推力平衡重力，可水平移动，消耗能量 */
+    /** 悬浮驱动在空中的垂直状态 */
     HOVER("hover"),
 
-    /** 创造飞行 — 6DOF 自由垂直控制 */
+    /** 保留的飞行表现词条 */
     FLY("fly");
 
     private final String molangName;

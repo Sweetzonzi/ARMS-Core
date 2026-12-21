@@ -42,7 +42,7 @@ public final class MechaStateActions {
     // ═══════════════════════════════════════════════
 
     /** 写入字符串变量 */
-    public static StateAction writeVar(StateVariableKey<String> key, String value) {
+    public static <T> StateAction writeVar(StateVariableKey<T> key, T value) {
         return new SimpleWriteAction<>(key, value);
     }
 

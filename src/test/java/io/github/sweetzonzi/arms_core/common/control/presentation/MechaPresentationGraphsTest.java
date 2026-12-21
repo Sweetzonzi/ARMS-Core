@@ -254,6 +254,25 @@ class MechaPresentationGraphsTest {
     // ==========================================
 
     @Test
+    void hoverStartsBeforeSeparationAndHandsBackToGroundWithoutAJump() {
+        var air = start(MechaPresentationGraphs.AIR);
+        var stand = newMachine(MechaPresentationGraphs.STAND);
+        setPosture(Posture.STAND);
+        setGait(Gait.IDLE);
+        setVertical(Vertical.GROUND);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.HOVER);
+        air.progress(DT);
+        stand.progress(DT);
+        assertEquals("fly", nodeOf(air));
+        assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(stand));
+        variables.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        air.progress(DT);
+        stand.progress(DT);
+        assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(air));
+        assertEquals("drive_idle", nodeOf(stand));
+    }
+
+    @Test
     void airSelectsByVertical() {
         MultiAnimStateMachine machine = start(MechaPresentationGraphs.AIR);
         assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(machine));

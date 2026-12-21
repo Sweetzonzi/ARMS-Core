@@ -9,6 +9,7 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import lombok.Getter;
@@ -168,6 +169,60 @@ class MechaControlTest {
         available = 1;
         control.frameLogic(DT);
         assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+    }
+
+    @Test
+    void hoverRequiresCreativeGrantAndConsumesJumpUntilReleased() {
+        control.postEvent(MechaEvent.TOGGLE_FLY);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+        control.setCreativeFlight(true);
+        kcc.groundForTest = false;
+        control.applyConditionSnapshot(MechaConditionSnapshot.builder().jumpPressed(true).build());
+        control.postEvent(MechaEvent.TOGGLE_FLY);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.HOVER, control.getCurrentLocomotionMode());
+        assertEquals(1, kcc.getHoverLift());
+        assertFalse(kcc.isJumpHeld());
+
+        control.applyConditionSnapshot(MechaConditionSnapshot.builder().tryCrouch(true).build());
+        control.frameLogic(DT);
+        assertEquals(-1, kcc.getHoverLift());
+        assertEquals(LocomotionMode.HOVER, control.getCurrentLocomotionMode());
+
+        kcc.groundForTest = true;
+        control.applyConditionSnapshot(MechaConditionSnapshot.builder().jumpPressed(true).build());
+        control.postEvent(MechaEvent.TOGGLE_FLY);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+        control.frameLogic(DT);
+        assertFalse(kcc.isJumpHeld());
+        control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
+        control.frameLogic(DT);
+        control.applyConditionSnapshot(MechaConditionSnapshot.builder().jumpPressed(true).build());
+        control.frameLogic(DT);
+        assertTrue(kcc.isJumpHeld());
+    }
+
+    @Test
+    void aLandingConsumesCrouchUntilTheKeyIsReleased() {
+        control.setCreativeFlight(true);
+        control.postEvent(MechaEvent.TOGGLE_FLY);
+        control.frameLogic(DT);
+        var down = MechaConditionSnapshot.builder().tryCrouch(true).tryWalk(true).build();
+        control.applyConditionSnapshot(down);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.HOVER, control.getCurrentLocomotionMode());
+        kcc.supportedForTest = true;
+        control.frameLogic(DT);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+        assertEquals(Posture.STAND, control.getCurrentPosture());
+        control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
+        control.frameLogic(DT);
+        control.applyConditionSnapshot(down);
+        control.frameLogic(DT);
+        assertEquals(Posture.CROUCH, control.getCurrentPosture());
     }
 
     @Test
@@ -614,6 +669,13 @@ class MechaControlTest {
         private boolean boostingForTest;
         /** 覆写 {@code onGround()} 的返回值，用于构造"离地后"的门控场景；默认与原生初值一致（着地） */
         private boolean groundForTest = true;
+        private boolean supportedForTest;
+
+        @Override
+        public boolean isSupported() {
+            return supportedForTest;
+        }
+
         /** 覆写土狼宽限查询，用于隔离状态机门控接线。 */
         private boolean coyoteForTest;
 

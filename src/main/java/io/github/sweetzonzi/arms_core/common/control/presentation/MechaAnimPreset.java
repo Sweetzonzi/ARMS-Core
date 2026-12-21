@@ -100,7 +100,7 @@ public final class MechaAnimPreset {
 
     private static Map<StateKey, String> createPostureStateAnimations() {
         Map<StateKey, String> map = new HashMap<>();
-        for (var mode : LocomotionMode.values()) {
+        for (var mode : LocomotionMode.GROUND_MODES) {
             String prefix = groundPrefix(mode);
             map.put(new StateKey(Posture.STAND, prefix + "idle"), prefix + IDLE);
             map.put(new StateKey(Posture.STAND, prefix + "move"), prefix + WALK);

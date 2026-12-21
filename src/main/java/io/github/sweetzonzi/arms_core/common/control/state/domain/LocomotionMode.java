@@ -4,10 +4,15 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import org.jetbrains.annotations.Nullable;
 
-/** 运动方式与步态正交。能力位用于同步，枚举声明顺序决定手动切换的顺序。 */
+import java.util.List;
+
+/** 运动方式与步态正交。能力位用于同步，地面驱动共用支撑几何和快捷切换。 */
 public enum LocomotionMode {
     WALK("walk", 1),
-    DRIVE("drive", 2);
+    DRIVE("drive", 2),
+    HOVER("hover", 4);
+
+    public static final List<LocomotionMode> GROUND_MODES = List.of(WALK, DRIVE);
 
     private static final LocomotionMode[] ORDER = values();
     public static final Codec<LocomotionMode> CODEC = Codec.STRING.comapFlatMap(name -> {
@@ -32,15 +37,10 @@ public enum LocomotionMode {
         return null;
     }
 
-    /** 失效时优先恢复可用的首选模式。全部失效时保留姿态，主动移动许可由能力位控制。 */
-    public LocomotionMode select(int available, boolean cycle) {
-        boolean valid = availableIn(available);
-        if (valid && !cycle) return this;
-        int start = valid ? ordinal() + 1 : 0;
-        for (int i = 0; i < ORDER.length; i++) {
-            var mode = ORDER[(start + i) % ORDER.length];
-            if (mode.availableIn(available)) return mode;
-        }
-        return this;
+    /** 布放与退出悬浮时优先保留选中的支撑方式。双腿失效时仍保留被动支撑。 */
+    public LocomotionMode groundFallback(int available) {
+        var preferred = this == DRIVE ? DRIVE : WALK;
+        var other = preferred == DRIVE ? WALK : DRIVE;
+        return !preferred.availableIn(available) && other.availableIn(available) ? other : preferred;
     }
 }

@@ -23,6 +23,7 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.UUID;
@@ -66,6 +67,8 @@ public final class ARMSClient {
 
     /** 上帧跳跃键状态，用于检测松开边沿 */
     private static boolean wasJumpDown;
+    private static final int JUMP_WINDOW_TICKS = 7;
+    private static int jumpWindowTicks;
 
     /**
      * 双击前进键的触发窗口（tick）。
@@ -191,10 +194,21 @@ public final class ARMSClient {
     /** 清除跨世界和跨机体不可复用的状态，事件序号继续递增。 */
     private static void resetInput() {
         events.clear();
+        jumpWindowTicks = 0;
         aimOwner = null;
         hasSentOnce = wasJumpDown = wasForwardDown = trySprint = false;
         sprintWindowTicks = 0;
         interactionTicks = 0;
+    }
+
+    /** 绑定期间跳跃由机体读取原始按键，避免同一次双击还改变宿主自己的飞行状态。 */
+    @SubscribeEvent
+    public static void onMovementInput(MovementInputUpdateEvent event) {
+        var player = event.getEntity();
+        if (!player.isPassenger() && !player.isSpectator() && player instanceof IArmsHost host
+                && host.getControlledArmsCore() != null) {
+            event.getInput().jumping = false;
+        }
     }
 
     /**
@@ -315,6 +329,17 @@ public final class ARMSClient {
 
         // ── 连续输入 ──
         boolean jumpDown = mc.options.keyJump.isDown();
+        if (jumpWindowTicks > 0) jumpWindowTicks--;
+        if (!player.isCreative() || player.isPassenger() || mc.screen != null || mc.getOverlay() != null) {
+            jumpWindowTicks = 0;
+        } else if (jumpDown && !wasJumpDown) {
+            if (jumpWindowTicks > 0) {
+                queueEvent(MechaEvent.TOGGLE_FLY);
+                jumpWindowTicks = 0;
+            } else {
+                jumpWindowTicks = JUMP_WINDOW_TICKS;
+            }
+        }
         boolean jumpReleased = wasJumpDown && !jumpDown;
         wasJumpDown = jumpDown;
 

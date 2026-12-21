@@ -39,6 +39,7 @@ final class GroundProbe {
     private final CylinderCollisionShape shape;
     private final List<PhysicsSweepTestResult> results = new ArrayList<>();
     private final List<PhysicsRayTestResult> rimHits = new ArrayList<>();
+    private final List<PhysicsRayTestResult> undersideHits = new ArrayList<>();
     private final List<Hit> hits = new ArrayList<>();
     private Diagnostics lastDiagnostics = new Diagnostics(Float.NaN, Float.NaN, 0, 0, 0, 0, 0, 0, 0);
 
@@ -76,32 +77,51 @@ final class GroundProbe {
      * 从名义鞋底高度 {@code soleY} 向下核验一段路径。
      *
      * @param maxDrop 本步需要核验的最大向下距离 (m)，不得为负
+     * @param recoveryTopY 脚底穿入静态地形时的复核上界 (m)，传入鞋底高度即可禁用
      */
     List<Hit> query(PhysicsSpace space, PhysicsRigidBody owner, AssemblyMotion motion,
-                    Vector3f center, float soleY, float maxDrop, @Nullable IPartAssembly riding) {
+                    Vector3f center, float soleY, float maxDrop, float recoveryTopY, @Nullable IPartAssembly riding) {
         queryShape(space, owner, motion, shape, new Vector3f(center.x, soleY + PROBE_HALF, center.z),
                 IDENTITY, soleY, START_CLEARANCE, EPSILON, maxDrop, riding);
-        if (hits.isEmpty()) {
-            // 坡面穿过脚底中心时，圆柱上坡侧可能在扫掠起点就已经重叠。仅用中心正下方的
-            // 真实斜面补一次读数，保持相同的高度窗口，不能用平顶、侧壁或圆角授予支撑。
-            float length = Math.max(MIN_SWEEP, START_CLEARANCE + maxDrop + 2f * EPSILON);
-            var from = new Vector3f(center.x, soleY + START_CLEARANCE, center.z);
+        // 重新接地时，短扫即使命中了下层，起点也可能已在上层方块里。
+        // 只沿脚底中心复核，足缘擦到高台不能授予支撑。连续承重时保留短扫快路径。
+        if (hits.isEmpty() || recoveryTopY > soleY + EPSILON) {
+            float startY = Math.max(soleY + START_CLEARANCE, recoveryTopY);
+            float length = Math.max(MIN_SWEEP, startY - soleY + maxDrop + 2f * EPSILON);
+            var from = new Vector3f(center.x, startY, center.z);
             for (var hit : space.rayTest(from, from.add(0f, -length, 0f), rimHits)) {
                 var body = hit.getCollisionObject();
                 if (body.getCollisionGroup() != CollisionGroups.TERRAIN || !body.isContactResponse()) continue;
                 var normal = hit.getHitNormalLocal(new Vector3f());
-                float gap = hit.getHitFraction() * length - START_CLEARANCE;
-                if (normal.y >= NORMAL_THRESHOLD && normal.y < 0.99999f
-                        && gap >= -EPSILON && gap <= maxDrop + EPSILON) {
+                float surfaceY = startY - hit.getHitFraction() * length;
+                float gap = soleY - surfaceY;
+                // 斜面上的圆柱可能仅上坡侧重叠。平顶只在脚底中心已穿入时允许恢复。
+                boolean slope = hits.isEmpty() && normal.y < 0.99999f
+                        && gap >= -EPSILON && gap <= maxDrop + EPSILON;
+                boolean embedded = gap < -EPSILON && surfaceY < recoveryTopY
+                        && !hasUnderside(space, center, soleY, surfaceY);
+                if (normal.y >= NORMAL_THRESHOLD && (slope || embedded)) {
                     hits.add(surface(gap, soleY - gap, normal, null, center.x, center.z));
                     var d = lastDiagnostics;
                     lastDiagnostics = new Diagnostics(d.startY, d.endY, d.rawResults + 1, d.rejectedOwner,
-                            d.rejectedContact, d.rejectedGroup, d.rejectedNormal, d.rejectedRange, 1);
+                            d.rejectedContact, d.rejectedGroup, d.rejectedNormal, d.rejectedRange, hits.size());
                 }
                 break;
             }
         }
         return hits;
+    }
+
+    /** 从脚底反查。如果先碰到悬空台面的底面，脚底在台面下方的空隙里。 */
+    private boolean hasUnderside(PhysicsSpace space, Vector3f center, float soleY, float topY) {
+        var from = new Vector3f(center.x, soleY, center.z);
+        var to = new Vector3f(center.x, topY, center.z);
+        for (var hit : space.rayTest(from, to, undersideHits)) {
+            var body = hit.getCollisionObject();
+            if (body.getCollisionGroup() == CollisionGroups.TERRAIN && body.isContactResponse()
+                    && hit.getHitNormalLocal(null).y < 0f) return true;
+        }
+        return false;
     }
 
     /** 对实际支撑几何保持世界旋转，扫程补足量不计入允许接地距离。 */

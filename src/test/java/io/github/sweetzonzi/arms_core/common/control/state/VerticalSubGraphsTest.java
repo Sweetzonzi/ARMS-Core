@@ -61,13 +61,13 @@ class VerticalSubGraphsTest extends LogicStateMachineTestSupport {
     }
 
     @Test
-    void flyEventOnlyAffectsActiveAirVerticalMachine() {
+    void flyEventCannotBypassDriveAuthority() {
         machine.broadcastEvent("fly");
         assertEquals(Vertical.GROUND, variables.get(VERTICAL));
 
         enterPosture(Posture.AIR);
         machine.broadcastEvent("fly");
-        assertEquals(Vertical.FLY, variables.get(VERTICAL));
+        assertEquals(Vertical.FALL, variables.get(VERTICAL));
 
         machine.broadcastEvent("fly");
         assertEquals(Vertical.FALL, variables.get(VERTICAL));

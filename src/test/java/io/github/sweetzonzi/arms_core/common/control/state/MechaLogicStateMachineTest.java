@@ -31,6 +31,75 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
     }
 
     @Test
+    void hoverWinsOverCycleAndSurvivesPostureChangesUntilActualLanding() {
+        variables.set(LOCOMOTION_MODES, 7);
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+        variables.set(EVENT_TOGGLE_FLY, true);
+        machine.progress(TEST_DT);
+        variables.set(EVENT_TOGGLE_FLY, false);
+        assertEquals(LocomotionMode.HOVER, variables.get(LOCOMOTION_MODE));
+        assertEquals(LocomotionMode.DRIVE, variables.get(RETURN_MODE));
+        assertFinalPermissions(true, false);
+
+        setEnvironment(false, false, false);
+        variables.set(COYOTE_JUMP_AVAILABLE, true);
+        machine.progress(TEST_DT);
+        assertEquals(Vertical.HOVER, variables.get(VERTICAL));
+        assertFinalPermissions(true, false);
+        assertEquals("hover", machine.snapshotStates().get("logic.locomotion"));
+        setEnvironment(true, false, false);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.HOVER, variables.get(LOCOMOTION_MODE));
+        variables.set(HOVER_LANDED, true);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+        machine.reset();
+        assertEquals(LocomotionMode.WALK, variables.get(RETURN_MODE));
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+    }
+
+    @Test
+    void airborneSwitchAndPowerLossUseTheRemainingGroundModeEvenDuringStun() {
+        setEnvironment(false, false, false);
+        variables.set(LOCOMOTION_MODES, 7);
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        machine.progress(TEST_DT);
+        variables.set(EVENT_TOGGLE_DRIVE, false);
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+        variables.set(KCC_JUMP_BOOSTING, true);
+        variables.set(EVENT_TOGGLE_FLY, true);
+        machine.progress(TEST_DT);
+        variables.set(EVENT_TOGGLE_FLY, false);
+        assertEquals(Vertical.HOVER, variables.get(VERTICAL));
+        variables.set(KCC_JUMP_BOOSTING, false);
+        machine.broadcastEvent("stun");
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit());
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.STUN, Vertical.FALL);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        assertFinalPermissions(false, false);
+    }
+
+    @Test
+    void hoverNeedsAnExplicitRequestEvenWithoutPoweredLegs() {
+        variables.set(LOCOMOTION_MODES, LocomotionMode.HOVER.bit());
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        assertFinalPermissions(false, false);
+        variables.set(EVENT_TOGGLE_FLY, true);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.HOVER, variables.get(LOCOMOTION_MODE));
+        assertFinalPermissions(true, false);
+        variables.set(EVENT_TOGGLE_FLY, false);
+        variables.set(LOCOMOTION_MODES, 0);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        assertFinalPermissions(false, false);
+    }
+
+    @Test
     void parallelChildrenKeepIndependentPermissionSources() {
         // jump_boost 只在 air 图存在：先离地进入 air，再置助推标志
         setMovement(true, false, false, 1f);

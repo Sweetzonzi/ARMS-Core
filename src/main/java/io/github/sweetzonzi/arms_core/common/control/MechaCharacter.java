@@ -89,6 +89,9 @@ public class MechaCharacter extends PhysicsRigidBody {
     private volatile boolean jumpHeld;
     /** 跳跃键本帧松开（单帧标记，物理线程消费后清零） */
     private volatile boolean jumpReleased;
+    @Getter(AccessLevel.PACKAGE)
+    private int hoverLift;
+    private boolean hoverSprint;
 
     /** 整机世界偏航（弧度，0 朝南 +Z，正方向转向西 -X） */
     private volatile float bodyYaw;
@@ -230,6 +233,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         inputHasMove = false;
         jumpHeld = false;
         jumpReleased = false;
+        hoverLift = 0;
+        hoverSprint = false;
         jumpBoostRemainingS = 0f;
         coyoteRemainingS = 0f;
         dodgeImpulseX = dodgeImpulseZ = 0f;
@@ -445,6 +450,15 @@ public class MechaCharacter extends PhysicsRigidBody {
         }
     }
 
+    /** 升降接管跳跃键，截断残留助推和离地宽限。 */
+    void setHoverInput(boolean ascend, boolean descend, boolean sprint) {
+        hoverLift = (ascend ? 1 : 0) - (descend ? 1 : 0);
+        hoverSprint = sprint;
+        jumpHeld = jumpReleased = false;
+        cancelBoost();
+        coyoteRemainingS = 0f;
+    }
+
     /** 控制状态只影响主动出力，不抹除身体已有动量。 */
     public void setMoveSpeedModifier(float modifier) {
         this.moveSpeedModifier = Math.max(0f, modifier);
@@ -542,6 +556,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                         ControllerState state) {
         boolean active = state == ControllerState.ACTIVE;
         boolean driving = mode == LocomotionMode.DRIVE;
+        boolean hovering = mode == LocomotionMode.HOVER;
         this.riding = riding;
         mass = motion.mass();
         if (!(mass > 0f)) throw new IllegalStateException("控制根必须连接到动态身体");
@@ -564,19 +579,20 @@ public class MechaCharacter extends PhysicsRigidBody {
         poseRootOffsetY = requestedRootOffsetY;
         float rootY = center.y;
         center.y = controllerBottomY + controllerHalfHeight;
-        boolean adapt = active && riding == null;
+        boolean adapt = active && riding == null && !hovering;
         float stepHeight = controlAttr.stepHeight(driving);
         List<WheelDrive.Leg> wheels = active && driving && canDrive && wheelInput != null
                 ? wheelInput.assembly.poweredWheels(comStart, wheelInput.forward) : List.of();
         boolean powered = canDrive && (wheelInput == null || !wheels.isEmpty());
         prepareSteps(adapt && powered, driving, stepHeight, rootY);
         // 冲坡期间继续核实脚下几何，让下一阶能够接住轮子。几何命中不授予超行程的轮子牵引。
-        updateGround(dt, motion, canSupport, supported || trackingDriveStep());
+        updateGround(dt, motion, canSupport, supported || trackingDriveStep(),
+                adapt ? Math.min(rootY, center.y) : controllerBottomY);
         if (trackingDriveStep()) updateDriveContact(rootY);
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
         boolean beforeJump = grounded;
-        boolean launched = active && updateJump(dt, motion);
+        boolean launched = active && !hovering && updateJump(dt, motion);
         if (riding != null) resetFlight();
         else if (active) flight.advance(dt, beforeJump, landingSpeed, launched);
         if (active) updateDodge(motion);
@@ -587,12 +603,16 @@ public class MechaCharacter extends PhysicsRigidBody {
         steppedUpThisStep = false;
         lastStepTopY = Float.NaN;
         if (active) {
-            if (driving) {
-                if (supported && !wheels.isEmpty() && !isBoosting()) updateWheels(dt, motion, root, wheels);
-            } else {
-                updateWalk(dt, motion);
+            switch (mode) {
+                case WALK -> updateWalk(dt, motion);
+                case DRIVE -> {
+                    if (supported && !wheels.isEmpty() && !isBoosting()) updateWheels(dt, motion, root, wheels);
+                }
+                case HOVER -> {
+                    if (canDrive && riding == null) updateHover(dt, motion);
+                }
             }
-            if (!supported && !trackingDriveStep()) blockLowWall(motion, dt);
+            if (hovering || !supported && !trackingDriveStep()) blockLowWall(motion, dt);
         }
 
         if (adapt && (supported || trackingDriveStep()) && deckSupport == null) {
@@ -852,7 +872,8 @@ public class MechaCharacter extends PhysicsRigidBody {
      * 探针从名义鞋底上方起扫，按本步预计下落距离延长。只有即将触地或已经承重才启用限位，
      * 否则单向关节会在空中提前刹车。短时漏检只保留步态，不沿用已消失的平台。
      */
-    private void updateGround(float dt, AssemblyMotion motion, boolean canSupport, boolean continuous) {
+    private void updateGround(float dt, AssemblyMotion motion, boolean canSupport, boolean continuous,
+                              float recoveryTopY) {
         boolean previousGrounded = grounded;
         boolean previousDeckSupport = deckSupport != null;
         boolean mayHold = previousGrounded && !previousDeckSupport;
@@ -873,7 +894,8 @@ public class MechaCharacter extends PhysicsRigidBody {
                 ? groundY : controllerBottomY;
         float drop = Math.max(GROUND_WINDOW_BELOW, (gravity * dt - velocity.y) * dt + STEP_RISE_MIN);
         if (Float.isFinite(lowerTreadY)) drop = Math.max(drop, querySole - lowerTreadY);
-        List<GroundProbe.Hit> hits = groundProbe.query(space, this, motion, center, querySole, drop, riding);
+        List<GroundProbe.Hit> hits = groundProbe.query(space, this, motion, center, querySole, drop,
+                continuous ? querySole : recoveryTopY, riding);
         GroundProbe.Diagnostics diagnostics = groundProbe.lastDiagnostics();
         groundProbeState.startY = diagnostics.startY();
         groundProbeState.endY = diagnostics.endY();
@@ -925,8 +947,10 @@ public class MechaCharacter extends PhysicsRigidBody {
                 stepRim = null;
             }
         }
-        if (Math.abs(querySole - best - lowerTreadY) <= GroundProbe.EPSILON && deckSupport == null) {
-            groundProbeState.path = "lower_tread";
+        boolean recovered = best < -GroundProbe.EPSILON;
+        if (recovered || Math.abs(querySole - best - lowerTreadY) <= GroundProbe.EPSILON && deckSupport == null) {
+            // 修正逻辑脚底。根关节从当前实测站高重新承重，按正常起身速率伸展。
+            groundProbeState.path = recovered ? "sole_recovery" : "lower_tread";
             controllerBottomY = querySole - best;
             center.y = controllerBottomY + controllerHalfHeight;
         }
@@ -1050,6 +1074,19 @@ public class MechaCharacter extends PhysicsRigidBody {
         }
         applyGroundForce(dt, motion, friction);
         motion.velocity(velocity);
+    }
+
+    /** 整机连通成员共享速度增量，保留关节相对运动与角动量。 */
+    private void updateHover(float dt, AssemblyMotion motion) {
+        var dv = HoverController.impulsePerMass(velocity, inputDirX, inputDirZ, hoverLift,
+                hoverSprint, gravity, dt, tmp1);
+        motion.accelerate(dv.x, dv.y, dv.z);
+        velocity.addLocal(dv);
+        lastAppliedForce.set(dv).multLocal(mass / dt);
+        // 承重期间脚底会随支撑面更新。净上升时释放它，让脚底跟随质心离地。
+        if (supported && velocity.y - gravity * dt > deckVelocity.y + GROUNDED_VERTICAL_SNAP) {
+            releaseSupport();
+        }
     }
 
     /** 行走按甲板相对速度制动。中央竖直约束承担重力，坡向重力只在附着不足时产生下滑。 */

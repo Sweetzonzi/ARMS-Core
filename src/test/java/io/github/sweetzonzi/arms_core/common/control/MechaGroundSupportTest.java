@@ -53,7 +53,7 @@ class MechaGroundSupportTest {
         var attr = new MechaControlAttr(0.4f, 2f * H, 73f, 0.6f);
         var rig = new VirtualCharacterRig(attr, space);
         var floor = terrain(space, floorAndStep(1f, 1.2f));
-        var hits = new GroundProbe(attr).query(space, rig, rig.motion, new Vector3f(0f, H, 0f), 1.005f, 0f, null);
+        var hits = new GroundProbe(attr).query(space, rig, rig.motion, new Vector3f(0f, H, 0f), 1.005f, 0f, H, null);
         assertFalse(hits.isEmpty(), "复合刚体中的地板必须独立返回");
         for (var hit : hits) {
             assertTrue(hit.surfaceY() <= 1.005f + GroundProbe.EPSILON,
@@ -71,8 +71,71 @@ class MechaGroundSupportTest {
         var shape = new CompoundCollisionShape();
         shape.addChildShape(new BoxCollisionShape(new Vector3f(1f, 0.5f, 20f)), new Vector3f(1.05f, 1.5f, 0f));
         terrain(space, shape);
-        var hits = new GroundProbe(attr).query(space, rig, rig.motion, new Vector3f(0f, H, 0f), 1.005f, 0f, null);
+        var hits = new GroundProbe(attr).query(space, rig, rig.motion, new Vector3f(0f, H, 0f), 1.005f, 0f, H, null);
         assertTrue(hits.isEmpty(), "只有高出足底的侧壁时必须返回空，不得按起点推算地面");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, 14", "true, 40", "false, 14", "false, 40"})
+    void lateTerrainReacquiresSupportWithoutTeleportingRoot(boolean driving, int missingSteps) {
+        var floor = new CompoundCollisionShape();
+        floor.addChildShape(new BoxCollisionShape(20f, 0.5f, 20f), new Vector3f(0f, -0.5f, 0f));
+        var ground = terrain(space, floor);
+        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.driving = driving;
+        rig.setPhysicsLocation(new Vector3f(0f, H, 0f));
+        rig.enter();
+        step();
+        assertTrue(rig.isSupported());
+
+        space.removeCollisionObject(ground);
+        rig.root.setLinearVelocity(new Vector3f(0f, 0f, 14f));
+        for (int i = 0; i < missingSteps; i++) {
+            step();
+            assertFalse(rig.isSupported(), "没有实测地面时必须自由下落");
+        }
+        assertTrue(rig.getBottomY() < -0.05f);
+        float sunkY = rig.root.getPhysicsLocation(null).y;
+        space.addCollisionObject(ground);
+        step();
+        assertTrue(rig.isSupported(), rig.getGroundProbeTrace()::toString);
+        assertEquals(0f, rig.getBottomY(), 0.001f);
+        assertEquals(sunkY, rig.root.getPhysicsLocation(null).y, 0.01f);
+        assertFalse(rig.isSteppedUpThisStep());
+        assertTrue(rig.root.getLinearVelocity(null).z > 10f);
+        rig.root.setLinearVelocity(Vector3f.ZERO);
+        for (int i = 0; i < 90; i++) step();
+        assertTrue(rig.isSupported());
+        assertEquals(H, rig.root.getPhysicsLocation(null).y, 0.01f);
+    }
+
+    @ParameterizedTest
+    @ValueSource(floats = {0.86f, 1f})
+    void embeddedSoleCanRecoverWithoutAnyPriorGroundSample(float depth) {
+        var floor = new CompoundCollisionShape();
+        floor.addChildShape(new BoxCollisionShape(4f, 0.5f, 4f), new Vector3f(0f, -0.5f, 0f));
+        // 下陷整格时，短扫会返回下层表面。上层地形应优先。
+        floor.addChildShape(new BoxCollisionShape(4f, 0.5f, 4f), new Vector3f(0f, -1.5f, 0f));
+        terrain(space, floor);
+        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.setPhysicsLocation(new Vector3f(0f, H - depth, 0f));
+        rig.enter();
+        step();
+        assertTrue(rig.isSupported());
+        assertEquals(0f, rig.getBottomY(), 0.001f);
+    }
+
+    @Test
+    void undersideBetweenSoleAndTreadIsNotPenetration() {
+        var slab = new CompoundCollisionShape();
+        slab.addChildShape(new BoxCollisionShape(4f, 0.25f, 4f), new Vector3f(0f, 0.5f, 0f));
+        terrain(space, slab);
+        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.setPhysicsLocation(new Vector3f(0f, H, 0f));
+        rig.enter();
+        step();
+        assertFalse(rig.isSupported(), "脚底在悬空半砖下方，不能隔空站上顶面");
+        assertTrue(rig.getBottomY() < 0f);
     }
 
     @Test

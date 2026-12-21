@@ -91,6 +91,7 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
         var legacy = pair.getSecond();
         if (legacy.isEmpty()) return DataResult.success(pair.getFirst().orElse(NONE));
         if (pair.getFirst().isPresent()) return DataResult.error(() -> "不能同时声明 locomotion 和 locomotion_modes");
+        if (legacy.get().contains(LocomotionMode.HOVER)) return DataResult.error(() -> "部件不能通过 locomotion_modes 授予悬浮能力");
         return DataResult.success(new LocomotionAttr(Map.of(),
                 legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG)),
                 legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of()))));

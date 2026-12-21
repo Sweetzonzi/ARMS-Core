@@ -69,7 +69,6 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  * </ul>
  *
  * <p>
- * 飞行切换（fly toggle）由 MechaControl 直接操作 air_vert 子控，不进 posture 图。
  * 击倒（knockdown）从任意非 ragdoll 姿态强制转入 prone。
  *
  * @author Sweetzonzi
@@ -167,7 +166,6 @@ public final class PostureLogicGraphs {
                         new StateTransition(null, Posture.STAND.molangName(), COND_ON_GROUND),
                         new StateTransition("mount", Posture.RIDING.molangName(), StateCondition.True.INSTANCE),
                         new StateTransition("knockdown", Posture.PRONE.molangName(), COND_KNOCKDOWN)
-                        // 飞行切换（fly toggle）由 MechaControl 直接操作 air_vert 子控
                 ),
                 List.of(SET_POSTURE_AIR),
                 NO_ACTIONS,

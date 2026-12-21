@@ -11,6 +11,8 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.machine_max.mixin_interface.IEntityMixin;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
@@ -169,7 +171,18 @@ public class PlayerHostMixin implements IArmsHost, BFHitResolver {
         Player player = getHostEntity();
         // 自身传感器随实际归属交接。座位占用、镜头模式与玩家手持物都不写这一绑定。
         if (!player.level().isClientSide()) {
-            if (previous != null) previous.getControllerSubsystem().targetLock().clear();
+            boolean wasFlying = player.getAbilities().flying;
+            if (previous != null) {
+                previous.getControllerSubsystem().targetLock().clear();
+                previous.getMechaControl().setCreativeFlight(false);
+                var state = previous.getLogicState();
+                wasFlying = state != null && state.locomotionMode() == LocomotionMode.HOVER;
+            }
+            if (core != null) {
+                core.getMechaControl().setCreativeFlight(player.isCreative());
+                if (player.isCreative() && wasFlying) core.postEvent(MechaEvent.TOGGLE_FLY);
+            }
+            if (player.isCreative()) player.getAbilities().flying = core == null && wasFlying;
         } else if (player.isLocalPlayer() && player instanceof IEntityMixin binding) {
             if (previous != null) binding.machine_Max$unbindIntrinsicLockHost(previous.getControllerSubsystem());
             if (core != null && core.getControllerSubsystem().currentTargeting() != null) {
