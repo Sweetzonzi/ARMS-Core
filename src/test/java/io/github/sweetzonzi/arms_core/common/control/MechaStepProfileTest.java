@@ -6,12 +6,15 @@ import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape;
 import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Vector3f;
+import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -94,7 +97,7 @@ class MechaStepProfileTest {
             assertTrue(rig.isSupported(), this::sample);
             assertTrue(rig.joint.isSupporting(), this::sample);
             float delta = rig.getSmoothGroundY() - previous;
-            // 半格宽时两条三次曲线重叠，最大斜率为 1.125。下行受重力加速，按实际位移检查。
+            // 半格宽时两条三次曲线重叠，最大斜率为 1.125。按实际位移检查。
             float maxDelta = Math.abs(x - lastX) * (width == .5f ? 1.125f : .75f);
             lastX = x;
             assertTrue(Math.abs(delta) <= maxDelta + .001f && (up ? delta : -delta) >= -0.002f,
@@ -103,6 +106,7 @@ class MechaStepProfileTest {
             assertEquals(0f, rig.root.getLinearVelocity(null).y, 0.05f, this::sample);
             var stepForce = rig.getLastStepForce();
             assertTrue(stepForce.x <= 0f, this::sample);
+            if (!up) assertEquals(0f, stepForce.x, .001f, this::sample);
             assertEquals(vx + stepForce.x * DT / rig.getControllerMass(), rig.root.getLinearVelocity(null).x, 0.002f, this::sample);
             assertEquals(0f, stepForce.z, 0.002f);
             previous = rig.getSmoothGroundY();
@@ -111,23 +115,48 @@ class MechaStepProfileTest {
         assertEquals(up ? 2f : 0f, previous, 0.003f, this::sample);
     }
 
+    private void setLiftPower(float left, float right) {
+        rig.setDriveInput(List.of(
+                new LegDriveAttr(350, 350, 1.6f, 4.317f, 5.612f, 1, 350, left),
+                new LegDriveAttr(350, 350, 1.6f, 4.317f, 5.612f, 1, 350, right)
+        ), new double[]{0, 1, 0});
+    }
+
     /** 只给一次初速度，持续给定通行方向，台架禁用主动加速。检查真实动能变化。 */
     @ParameterizedTest
-    @CsvSource({"5", "-5"})
-    void walkExchangesHorizontalKineticAndPotentialEnergy(float vx) {
+    @CsvSource({"5, 0, 0", "5, 170, 430", "5, 3000, 0", "-5, 300, 300"})
+    void walkSpendsOnlyUncoveredLiftWorkAndAbsorbsDescent(float vx, float left, float right) {
         stairs(1, 1f, .5f);
         boolean up = vx > 0f;
         start(up ? -1f : 1f, up ? 0f : .5f);
+        setLiftPower(left, right);
         rig.setMoveIntent(new WorldDirection(vx, 0f));
         rig.root.setLinearVelocity(new Vector3f(vx, 0f, 0f));
         float g = -rig.root.getGravity(null).y;
+        float peakResistance = 0f;
         for (int i = 0; i < 55; i++) {
+            float x = rig.root.getPhysicsLocation(null).x;
+            float speed = rig.root.getLinearVelocity(null).x;
             advance();
             assertTrue(rig.isSupported(), this::sample);
+            // 半格台阶的过渡区为 [-0.5, 0.5]，区内坡度为 3t(1−t)。
+            float t = Math.clamp(x + .5f, 0f, 1f);
+            float required = rig.getControllerMass() * g * 3f * t * (1f - t) * speed;
+            float resistance = -rig.getLastStepForce().x;
+            assertEquals(Math.max(0f, required - left - right), resistance * Math.abs(speed), .5f, this::sample);
+            peakResistance = Math.max(peakResistance, resistance);
         }
         float v = rig.root.getLinearVelocity(null).x;
         assertEquals(up ? .5f : 0f, rig.getSmoothGroundY(), .002f, this::sample);
-        assertEquals(up ? -.5f * g : .5f * g, .5f * (v * v - vx * vx), .05f, this::sample);
+        float loss = .5f * (vx * vx - v * v);
+        if (!up || left + right >= 3000f) {
+            assertEquals(0f, peakResistance, .001f);
+            assertEquals(0f, loss, .01f);
+        } else if (left + right == 0f) {
+            assertEquals(.5f * g, loss, .05f, this::sample);
+        } else {
+            assertTrue(loss > 0f && loss < .5f * g, this::sample);
+        }
         assertEquals(0f, rig.root.getLinearVelocity(null).y, .01f, this::sample);
         assertEquals(0f, rig.getLastStepForce().length(), .001f, this::sample);
     }
@@ -213,9 +242,23 @@ class MechaStepProfileTest {
         assertEquals(2.5f, rig.getGroundY(), .003f, this::sample);
     }
 
-    @Test void insufficientMomentumStallsWithoutRollingBack() {
+    @Test void independentLiftCarriesSlowWalkOverTheStepWithoutHorizontalThrust() {
         stairs(1, 1f, .5f);
         start(-.8f, 0f);
+        rig.setMoveIntent(new WorldDirection(1f, 0f));
+        rig.root.setLinearVelocity(new Vector3f(1.8f, 0f, 0f));
+        for (int i = 0; i < 150; ++i) {
+            advance();
+            assertTrue(rig.isSupported(), this::sample);
+            assertTrue(rig.root.getLinearVelocity(null).x > 0f, this::sample);
+        }
+        assertEquals(.5f, rig.getSmoothGroundY(), .001f, this::sample);
+    }
+
+    @Test void insufficientMomentumWithoutLiftStallsWithoutRollingBack() {
+        stairs(1, 1f, .5f);
+        start(-.8f, 0f);
+        setLiftPower(0f, 0f);
         rig.setMoveIntent(new WorldDirection(1f, 0f));
         rig.root.setLinearVelocity(new Vector3f(1.8f, 0f, 0f));
         for (int i = 0; i < 150; ++i) {

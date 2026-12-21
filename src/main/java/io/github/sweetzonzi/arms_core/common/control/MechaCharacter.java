@@ -881,20 +881,24 @@ public class MechaCharacter extends PhysicsRigidBody {
     }
 
     /**
-     * 静态台阶按 F = -mg∇h 计入升降功。只改变跨棱分速度，沿棱速度和关节相对速度不变。
-     * 上行冲量最多抵消本步的前进动量，避免低速失速时被反推。下行时允许低速驻停。
+     * WALK 以跨棱上行速度 v 计算抬升需求 mg·坡度·v（W）。有效腿的独立功率先承担抬升，
+     * 剩余功率由水平动能支付。冲量最多抵消上行速度，沿棱速度保持不变。
+     * 下阶由腿吸收势能，驻停和下行均无水平助推。
      */
     private void applyStepGravity(float dt, AssemblyMotion motion) {
         float slope = stepDownhill.length();
         if (slope <= 0f) return;
         float nx = stepDownhill.x / slope, nz = stepDownhill.z / slope;
-        float speed = velocity.x * nx + velocity.z * nz;
-        float dv = gravity * slope * dt;
-        if (speed < 0f) {
-            dv = Math.min(dv, -speed);
-        } else if (speed <= EPSILON || (speed <= dv && !propellingAlong(nx, nz))) {
-            return;
+        float uphill = -(velocity.x * nx + velocity.z * nz);
+        if (uphill <= 0f) return;
+
+        float deficit = mass * gravity * slope * uphill;
+        if (driveInput != null) {
+            var legs = driveInput.attrs();
+            for (int i = 0; i < legs.size(); i++) deficit -= legs.get(i).liftPower();
         }
+        if (deficit <= 0f) return;
+        float dv = Math.min(uphill, deficit / uphill * dt / mass);
         lastStepForce.set(nx, 0f, nz).multLocal(mass * dv / dt);
         motion.accelerate(nx * dv, 0f, nz * dv);
         velocity.addLocal(nx * dv, 0f, nz * dv);

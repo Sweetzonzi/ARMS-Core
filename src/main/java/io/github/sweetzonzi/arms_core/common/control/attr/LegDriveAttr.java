@@ -23,10 +23,17 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
  * @param sprintSpeed 冲刺档零出力速度 {@code V_i,SPRINT}（m/s）
  * @param brakeAssist 低速制动辅助混合比例 [0,1]，0 表示关闭；五参数构造器默认关闭
  * @param brakeForce 松开纵向输入时的基础制动力上限（N），省略时取最大驱动力
+ * @param liftPower WALK 上阶时额外可用的抬升机械功率（W），各档共用，轮履驱动取零
  * @author Sweetzonzi
  */
 public record LegDriveAttr(float maxForce, float dragLimit,
-                           float walkSpeed, float jogSpeed, float sprintSpeed, float brakeAssist, float brakeForce) {
+                           float walkSpeed, float jogSpeed, float sprintSpeed, float brakeAssist,
+                           float brakeForce, float liftPower) {
+
+    public LegDriveAttr(float maxForce, float dragLimit, float walkSpeed, float jogSpeed,
+                        float sprintSpeed, float brakeAssist, float brakeForce) {
+        this(maxForce, dragLimit, walkSpeed, jogSpeed, sprintSpeed, brakeAssist, brakeForce, 0f);
+    }
 
     public LegDriveAttr(float maxForce, float dragLimit, float walkSpeed, float jogSpeed,
                         float sprintSpeed, float brakeAssist) {
@@ -42,6 +49,7 @@ public record LegDriveAttr(float maxForce, float dragLimit,
         requireNonNegative("maxForce", maxForce);
         requireNonNegative("dragLimit", dragLimit);
         requireNonNegative("brakeForce", brakeForce);
+        requireNonNegative("liftPower", liftPower);
         requirePositiveSpeed("walkSpeed", walkSpeed);
         requirePositiveSpeed("jogSpeed", jogSpeed);
         requirePositiveSpeed("sprintSpeed", sprintSpeed);

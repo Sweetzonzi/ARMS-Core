@@ -25,6 +25,7 @@
             "wheel"
           ],
           "max_force": 350,
+          "lift_power": 300,
           "drag_limit": 350,
           "walk_speed": 1.6,
           "jog_speed": 4.317,
@@ -157,6 +158,7 @@
             "wheel"
           ],
           "max_force": 350,
+          "lift_power": 300,
           "drag_limit": 350,
           "walk_speed": 1.6,
           "jog_speed": 4.317,

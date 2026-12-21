@@ -15,7 +15,7 @@ import java.util.Optional;
 /** 单个身体变体授予的运动能力。支撑点名称只在该变体内有效。 */
 public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk, Optional<Drive> drive) {
     public static final LocomotionAttr NONE = new LocomotionAttr(Map.of(), Optional.empty(), Optional.empty());
-    public static final LegDriveAttr DEFAULT_LEG = new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f);
+    public static final LegDriveAttr DEFAULT_LEG = new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f, 350f, 300f);
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "支撑点引用不能为空") : DataResult.success(name));
 
@@ -33,7 +33,7 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
     private static final Codec<Float> SPEED = Codec.floatRange(Float.MIN_VALUE, Float.MAX_VALUE);
 
     /** 两种模式共用平铺字段。制动力跟随本件解析出的最大力，显式零允许松键滑行。 */
-    private static MapCodec<LegDriveAttr> legFields(LegDriveAttr defaults) {
+    private static MapCodec<LegDriveAttr> legFields(LegDriveAttr defaults, MapCodec<Float> liftPower) {
         return RecordCodecBuilder.mapCodec(i -> i.group(
                 FORCE.optionalFieldOf("max_force", defaults.maxForce()).forGetter(LegDriveAttr::maxForce),
                 FORCE.optionalFieldOf("drag_limit", defaults.dragLimit()).forGetter(LegDriveAttr::dragLimit),
@@ -43,15 +43,17 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
                 Codec.floatRange(0f, 1f).optionalFieldOf("brake_assist", defaults.brakeAssist())
                         .forGetter(LegDriveAttr::brakeAssist),
                 FORCE.optionalFieldOf("brake_force").forGetter(leg -> leg.brakeForce() == leg.maxForce()
-                        ? Optional.empty() : Optional.of(leg.brakeForce()))
-        ).apply(i, (force, drag, walk, jog, sprint, assist, brake) ->
-                new LegDriveAttr(force, drag, walk, jog, sprint, assist, brake.orElse(force))));
+                        ? Optional.empty() : Optional.of(leg.brakeForce())),
+                liftPower.forGetter(LegDriveAttr::liftPower)
+        ).apply(i, (force, drag, walk, jog, sprint, assist, brake, lift) ->
+                new LegDriveAttr(force, drag, walk, jog, sprint, assist, brake.orElse(force), lift)));
     }
 
     public record Walk(List<String> supports, LegDriveAttr leg) {
         static final Codec<Walk> CODEC = RecordCodecBuilder.create(i -> i.group(
                 NAME.listOf().optionalFieldOf("supports", List.of()).forGetter(Walk::supports),
-                legFields(DEFAULT_LEG).forGetter(Walk::leg)
+                legFields(DEFAULT_LEG, Codec.floatRange(0f, Float.MAX_VALUE)
+                        .optionalFieldOf("lift_power", DEFAULT_LEG.liftPower())).forGetter(Walk::leg)
         ).apply(i, Walk::new));
     }
 
@@ -65,7 +67,7 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
 
         static final Codec<Drive> CODEC = RecordCodecBuilder.create(i -> i.group(
                 NAME.listOf().optionalFieldOf("supports", List.of()).forGetter(Drive::supports),
-                legFields(DEFAULT).forGetter(Drive::leg)
+                legFields(DEFAULT, MapCodec.unit(0f)).forGetter(Drive::leg)
         ).apply(i, Drive::new));
     }
 
