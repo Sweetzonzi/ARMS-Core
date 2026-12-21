@@ -102,7 +102,7 @@ class VirtualCharacterTest {
     }
 
     @Test
-    void walkDriveWalkKeepsMomentumAndOnlyWalkUsesFloor() {
+    void walkDriveWalkKeepsMomentumAndFloor() {
         start(0f);
         step();
         assertTrue(rig.joint.isSupporting());
@@ -110,12 +110,12 @@ class VirtualCharacterTest {
         rig.root.setLinearVelocity(new Vector3f(3f, 0f, 0f));
         rig.setMoveIntent(1f, 0f);
         step();
-        assertFalse(rig.joint.isSupporting());
+        assertTrue(rig.joint.isSupporting());
         assertEquals(3f, rig.getLinearVelocity(null).x, 1e-4f);
         assertEquals(0f, rig.getLinearVelocity(null).z, 1e-4f);
-        assertTrue(rig.getLinearVelocity(null).y < 0f);
+        assertEquals(0f, rig.getLinearVelocity(null).y, 0.01f);
         step();
-        assertTrue(rig.getLastHipForce() > 0f);
+        assertEquals(H, rig.getLastMinRootY(), 0.002f);
         rig.driving = false;
         step();
         assertTrue(rig.joint.isSupporting());

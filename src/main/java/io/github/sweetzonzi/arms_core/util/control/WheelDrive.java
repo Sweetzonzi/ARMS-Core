@@ -11,11 +11,12 @@ public final class WheelDrive {
 
     private WheelDrive() {}
 
-    /** 每条有动力的接地腿只提交一次。力臂为轮心相对整机质心向左的有符号距离（m）。 */
+    /** 整机承重时，每条有效动力轮腿只提交一次。力臂为轮心相对整机质心向左的有符号距离（m）。 */
     public record Leg(LegDriveAttr attr, double arm) {}
 
-    /** 纵向力（N）与向右的偏航力矩（N·m）。施加给 Bullet 时偏航取世界负 Y。 */
-    public record Plan(double force, double yawTorque) {
+    /** 纵向力（N）、向右的偏航力矩（N·m）和侧向力（N）。施加给 Bullet 时偏航取世界负 Y。 */
+    public record Plan(double force, double yawTorque, double sideForce) {
+        public Plan(double force, double yawTorque) { this(force, yawTorque, 0); }
         public static final Plan ZERO = new Plan(0, 0);
     }
 
@@ -38,12 +39,19 @@ public final class WheelDrive {
         return mass * speed * targetRate * Math.clamp(coefficient, 0, 1);
     }
 
+    public static Plan evaluate(List<Leg> legs, double[] weights, double throttle, double turn,
+                                double speed, double rate, double scale, double mass, double dt,
+                                double friction, double load) {
+        return evaluate(legs, weights, throttle, turn, speed, rate, scale, mass, dt, friction, load, 0);
+    }
+
     /**
      * 推进与差速按比例分配每条腿的可用力。差速围绕按最大力加权的轮组中心分配，
      * 因而原地转向不产生净推力，单腿也不能靠差速凭空获得转向。实际力矩始终相对整机质心计算。
      * 同向、反向的轮力都占用附着预算，不能靠相互抵消绕过限制。
      *
-     * @param legs 接地且可用的轮足，每个部件一项
+     * @param sideSpeed 沿机体右轴的地面相对速度（m/s）
+     * @param legs 承重时可用的轮足，每个部件一项
      * @param weights 当前三档响应权重
      * @param throttle 有符号油门 [-1,1]，零请求制动
      * @param turn 有符号差速请求 [-1,1]，向右为正
@@ -57,7 +65,7 @@ public final class WheelDrive {
      */
     public static Plan evaluate(List<Leg> legs, double[] weights, double throttle, double turn,
                                 double speed, double rate, double scale, double mass, double dt,
-                                double friction, double load) {
+                                double friction, double load, double sideSpeed) {
         if (legs.isEmpty()) return Plan.ZERO;
         double capacity = 0, moment = 0, brakes = 0, assist = 0;
         double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY;
@@ -108,6 +116,10 @@ public final class WheelDrive {
             force = -Math.copySign(GroundDrive.assistBrake(Math.abs(force), Math.abs(speed),
                     assist / brakes, mass, friction, dt), speed);
         }
-        return new Plan(force, yaw);
+        // 轮腿由控制器承重。用附着圆的剩余容量抑制侧滑，差速两侧反向用力也占预算。
+        double longitudinal = Math.max(used * factor, Math.abs(force));
+        double available = Math.sqrt(Math.max(0, adhesion * adhesion - longitudinal * longitudinal));
+        double side = ContactBudget.brakeForce(sideSpeed, available, mass, dt);
+        return new Plan(force, yaw, side == 0 ? 0 : -Math.copySign(side, sideSpeed));
     }
 }

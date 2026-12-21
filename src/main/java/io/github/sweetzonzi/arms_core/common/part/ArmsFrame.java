@@ -11,6 +11,7 @@ import io.github.sweetzonzi.machine_max.common.mech.part.attr.VariantAttr;
 import io.github.sweetzonzi.machine_max.common.mech.part.attr.connector.ConnectorAttr;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.dimension.DimensionType;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayDeque;
@@ -23,7 +24,7 @@ import java.util.Set;
 
 /** 素体的静态装配定义；成员名只在当前定义内寻址。 */
 public record ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections,
-                        boolean autoHeadRotation, Locomotion locomotion) {
+                        boolean autoHeadRotation, Locomotion locomotion, Camera camera) {
     private static final class AngularRateCodec {
         /** Content packs express angular rates in degrees per second; runtime values use radians per second. */
         private static final Codec<Float> RADIANS_PER_SECOND = Codec.FLOAT.xmap(
@@ -37,13 +38,15 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
             Codec.unboundedMap(NAME, Member.CODEC).fieldOf("parts").forGetter(ArmsFrame::parts),
             Connection.CODEC.listOf().fieldOf("connections").forGetter(ArmsFrame::connections),
             Codec.BOOL.optionalFieldOf("auto_head_rotation", true).forGetter(ArmsFrame::autoHeadRotation),
-            Locomotion.CODEC.optionalFieldOf("locomotion", Locomotion.DEFAULT).forGetter(ArmsFrame::locomotion)
+            Locomotion.CODEC.optionalFieldOf("locomotion", Locomotion.DEFAULT).forGetter(ArmsFrame::locomotion),
+            Camera.CODEC.optionalFieldOf("camera", Camera.DEFAULT).forGetter(ArmsFrame::camera)
     ).apply(instance, ArmsFrame::new)).validate(ArmsFrame::validateTopology);
 
     public ArmsFrame {
         parts = Map.copyOf(parts);
         connections = List.copyOf(connections);
         java.util.Objects.requireNonNull(locomotion, "locomotion");
+        java.util.Objects.requireNonNull(camera, "camera");
     }
 
     public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections) {
@@ -52,6 +55,22 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
 
     public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections, boolean autoHeadRotation) {
         this(core, parts, connections, autoHeadRotation, Locomotion.DEFAULT);
+    }
+
+    public ArmsFrame(String core, Map<String, Member> parts, List<Connection> connections,
+                     boolean autoHeadRotation, Locomotion locomotion) {
+        this(core, parts, connections, autoHeadRotation, locomotion, Camera.DEFAULT);
+    }
+
+    /** 从呈现根质心沿世界 Y 轴量到第一人称镜头的有符号距离（格）。 */
+    public record Camera(float firstPersonOffsetY) {
+        public static final Camera DEFAULT = new Camera(0.58f);
+        public static final Codec<Camera> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                // 避障逐格遍历镜头路径，偏移长度最多取一个维度的最大高度。
+                Codec.floatRange(-DimensionType.Y_SIZE, DimensionType.Y_SIZE)
+                        .optionalFieldOf("first_person_offset_y", DEFAULT.firstPersonOffsetY)
+                        .forGetter(Camera::firstPersonOffsetY)
+        ).apply(instance, Camera::new));
     }
 
     /** 按模式组织行动控制参数，便于不同移动方式独立调校。 */

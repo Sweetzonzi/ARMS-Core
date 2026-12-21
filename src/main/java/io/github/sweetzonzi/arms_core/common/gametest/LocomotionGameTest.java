@@ -112,7 +112,7 @@ public final class LocomotionGameTest {
         helper.succeed();
     }
 
-    /** 由正式地形接触触发牵引。单独的控制器扫掠命中不能证明轮胎正在支撑。 */
+    /** 验证足底承重时的轮式牵引、转向、制动以及离地后的动力释放。 */
     @GameTest(template = "empty_platform", batch = "armsWheel", timeoutTicks = 18000)
     public static void wheelTractionReleaseBrakeAndPivot(GameTestHelper helper) {
         var level = helper.getLevel();
@@ -162,7 +162,7 @@ public final class LocomotionGameTest {
                             var body = core.getBody();
                             if ((!body.isOnGround() || body.isAirConfirmed() || !body.motionEvents().isEmpty()) && !firstMiss.isDone()) {
                                 firstMiss.complete(sample + " " + body.getGroundProbeTrace().toCsv()
-                                        + core.getMechaControl().getLocomotion().driveDiagnostics());
+                                        + " tractionLegs=" + body.getTractionLegCount());
                             }
                             return null;
                         });
@@ -188,7 +188,8 @@ public final class LocomotionGameTest {
                         return null;
                     });
                     physics.submitDelayedTask(PPhase.POST, 280, () -> {
-                        jump.complete(!core.getBody().isOnGround() && core.getBody().getLinearVelocity(null).y > 0f);
+                        jump.complete(!core.getBody().isOnGround() && core.getBody().getLinearVelocity(null).y > 0f
+                                && core.getBody().getTractionLegCount() == 0 && !core.getBody().isMinRootHeightValid());
                         core.writeConditionSnapshot(idle);
                         return null;
                     });
@@ -271,9 +272,8 @@ public final class LocomotionGameTest {
                 control.postEvent(MechaEvent.TOGGLE_DRIVE);
                 core.prePhysicsTick(0.01f);
                 if (control.getCurrentLocomotionMode() != LocomotionMode.DRIVE) throw new AssertionError("未进入行驶 " + control.snapshotLogicState());
-                // 将根放进弹簧行程内，校验写入锚点的目标高度，避免只测到行程钳制。
                 var constraint = Objects.requireNonNull(core.getBodyPhysics()).rootConstraint();
-                if (controller.isInWorld() || constraint.isSupporting()) throw new AssertionError("行驶不应注册圆柱或锁住髋部");
+                if (controller.isInWorld() || !constraint.isSupporting()) throw new AssertionError("行驶应由根约束承重，探针不入世");
                 root.setLinearVelocity(new Vector3f(3f, 0f, -1f));
                 core.postPhysicsTick();
                 float fraction = root.getMass() / core.supportedMass();

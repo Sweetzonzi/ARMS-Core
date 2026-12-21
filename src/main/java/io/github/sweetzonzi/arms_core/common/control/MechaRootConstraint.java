@@ -113,7 +113,7 @@ public final class MechaRootConstraint {
     }
 
     /**
-     * 是否用单向限位托住髋部。离地和轮履行驶均允许三个轴自由平移。
+     * 是否用单向限位托住髋部。两种模式均在离地时放开三个平移轴。
      */
     @Getter
     private boolean supporting;
@@ -169,23 +169,23 @@ public final class MechaRootConstraint {
      * 偏航通过根部旋转伺服辅助。支撑仅阻止继续下沉，向上的冲量能直接带动身体脱离。
      *
      * @param localPose 混合后的根姿态，平移部分已在支撑几何中处理
-     * @param floorY 根质心的最低允许世界高度（m），无支撑时传 NaN
+     * @param minRootY 根质心的最低允许世界高度（m），无支撑时传 NaN
      * @param surfaceVy 支撑点的竖直速度（m/s），禁止由台阶高度差分取得
      */
-    public void followControllerStep(Transform localPose, float floorY, float surfaceVy, LocomotionMode mode) {
-        followControllerStep(localPose, floorY, surfaceVy, mode, 0f);
+    public void followControllerStep(Transform localPose, float minRootY, float surfaceVy, LocomotionMode mode) {
+        followControllerStep(localPose, minRootY, surfaceVy, mode, 0f);
     }
 
     /** 按地面相对速率限制轮履转向伺服的角速度，步行仍使用素体的固定上限。 */
-    public void followControllerStep(Transform localPose, float floorY, float surfaceVy,
+    public void followControllerStep(Transform localPose, float minRootY, float surfaceVy,
                                      LocomotionMode mode, float horizontalSpeed) {
         resume();
         var root = rootJoint.getBodyB();
-        support(Float.isFinite(floorY));
+        support(Float.isFinite(minRootY));
         controller.getTransform(targetPose);
         targetPose.getRotation().multLocal(BODY_FACING);
         root.getPhysicsLocation(targetPose.getTranslation());
-        if (supporting) targetPose.getTranslation().y = floorY;
+        if (supporting) targetPose.getTranslation().y = minRootY;
         BODY_FACING.mult(targetPose.getRotation(), targetRotation);
         targetRotation.multLocal(localPose.getRotation()).normalizeLocal();
         targetPose.getRotation().set(BODY_FACING);
@@ -221,8 +221,8 @@ public final class MechaRootConstraint {
     }
 
     /** 兼容只验证步行控制器行为的调用方。 */
-    public void followControllerStep(Transform localPose, float floorY, float surfaceVy) {
-        followControllerStep(localPose, floorY, surfaceVy, LocomotionMode.WALK);
+    public void followControllerStep(Transform localPose, float minRootY, float surfaceVy) {
+        followControllerStep(localPose, minRootY, surfaceVy, LocomotionMode.WALK);
     }
 
     /**

@@ -1,7 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
-import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent;
 import com.jme3.bullet.PhysicsSpace;
 import com.jme3.bullet.collision.PhysicsCollisionObject;
 import com.jme3.bullet.collision.PhysicsRayTestResult;
@@ -21,7 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 步行使用足底短圆柱，行驶使用支撑件的实际凸形。它只判断脚底附近可站立的表面，不兼任上半身净空。
+ * 步行与行驶共用足底短圆柱。它只判断脚底附近可站立的表面，不兼任上半身净空。
  * 扫掠起点在名义鞋底上方 {@code a}，把额外的长度放在下方以满足引擎的最短扫程；
  * 起点已经重叠的几何只会给出 {@code gap = -a}，落在有效窗口外。
  */
@@ -49,17 +48,6 @@ final class GroundProbe {
 
     record Hit(float gap, float surfaceY, Vector3f normal, @Nullable PhysicsRigidBody deck,
                Vector3f deckVelocity) {}
-
-    record Contact(PhysicsCollisionObject other, Vector3f point, Vector3f normal, float distance) {}
-
-    static Contact contact(PhysicsBodyEvent.Collide.Processed event, Contact previous) {
-        float distance = event.getO1Point().getDistance();
-        if (!Float.isFinite(distance) || distance > EPSILON || !event.getO2().isContactResponse()
-                || previous != null && distance >= previous.distance()) return previous;
-        var normal = event.getO2Point().getNormalWorld(new Vector3f());
-        if (!(normal.y >= NORMAL_THRESHOLD)) return previous;
-        return new Contact(event.getO2(), event.getO2Point().getPositionWorld(new Vector3f()), normal, distance);
-    }
 
     record Diagnostics(float startY, float endY, int rawResults, int rejectedOwner,
                        int rejectedContact, int rejectedGroup, int rejectedNormal,
@@ -91,8 +79,29 @@ final class GroundProbe {
      */
     List<Hit> query(PhysicsSpace space, PhysicsRigidBody owner, AssemblyMotion motion,
                     Vector3f center, float soleY, float maxDrop, @Nullable IPartAssembly riding) {
-        return queryShape(space, owner, motion, shape, new Vector3f(center.x, soleY + PROBE_HALF, center.z),
+        queryShape(space, owner, motion, shape, new Vector3f(center.x, soleY + PROBE_HALF, center.z),
                 IDENTITY, soleY, START_CLEARANCE, EPSILON, maxDrop, riding);
+        if (hits.isEmpty()) {
+            // 坡面穿过脚底中心时，圆柱上坡侧可能在扫掠起点就已经重叠。仅用中心正下方的
+            // 真实斜面补一次读数，保持相同的高度窗口，不能用平顶、侧壁或圆角授予支撑。
+            float length = Math.max(MIN_SWEEP, START_CLEARANCE + maxDrop + 2f * EPSILON);
+            var from = new Vector3f(center.x, soleY + START_CLEARANCE, center.z);
+            for (var hit : space.rayTest(from, from.add(0f, -length, 0f), rimHits)) {
+                var body = hit.getCollisionObject();
+                if (body.getCollisionGroup() != CollisionGroups.TERRAIN || !body.isContactResponse()) continue;
+                var normal = hit.getHitNormalLocal(new Vector3f());
+                float gap = hit.getHitFraction() * length - START_CLEARANCE;
+                if (normal.y >= NORMAL_THRESHOLD && normal.y < 0.99999f
+                        && gap >= -EPSILON && gap <= maxDrop + EPSILON) {
+                    hits.add(surface(gap, soleY - gap, normal, null, center.x, center.z));
+                    var d = lastDiagnostics;
+                    lastDiagnostics = new Diagnostics(d.startY, d.endY, d.rawResults + 1, d.rejectedOwner,
+                            d.rejectedContact, d.rejectedGroup, d.rejectedNormal, d.rejectedRange, 1);
+                }
+                break;
+            }
+        }
+        return hits;
     }
 
     /** 对实际支撑几何保持世界旋转，扫程补足量不计入允许接地距离。 */
@@ -167,15 +176,5 @@ final class GroundProbe {
                     .addLocal(deck.getLinearVelocity(new Vector3f()));
         }
         return new Hit(gap, y, normal, deck, velocity);
-    }
-
-    /** 上一步窄相支撑仅供本步使用，重新核对平台和乘坐关系。 */
-    static @Nullable Hit confirmed(Contact contact, PhysicsRigidBody owner, AssemblyMotion motion, IPartAssembly riding) {
-        var other = contact.other();
-        if (!other.isInWorld() || other == owner || motion.contains(other) || !other.isContactResponse()
-                || !validSurface(owner, other, riding)) return null;
-        PhysicsRigidBody deck = other.getCollisionGroup() == CollisionGroups.TERRAIN ? null : (PhysicsRigidBody) other;
-        var point = contact.point();
-        return surface(contact.distance(), point.y, contact.normal(), deck, point.x, point.z);
     }
 }

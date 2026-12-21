@@ -250,7 +250,7 @@ public final class ArmsEntityGameTest {
                             "中枢失效后应放开根约束的六个自由度并关闭偏航伺服");
                     helper.assertTrue(body.getLastAppliedForce().lengthSquared() == 0f,
                             "中枢失效后不得继续施加行走或轮履辅助力");
-                    helper.assertTrue(body.getLastHipForce() == 0f, "中枢失效后髋部辅助力必须归零");
+                    helper.assertTrue(body.getTractionLegCount() == 0, "中枢失效后轮腿不得参与牵引");
                     helper.assertTrue(body.getLastEffectiveLoad() == 0d, "中枢失效后不得生成主动附着载荷");
                 })
                 .thenExecute(() -> core.getControllerSubsystem().setActive(true))

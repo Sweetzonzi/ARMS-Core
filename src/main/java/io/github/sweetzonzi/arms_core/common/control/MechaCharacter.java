@@ -68,7 +68,12 @@ public class MechaCharacter extends PhysicsRigidBody {
     private final PhysicsSpace space;
     private final MechaControlAttr controlAttr;
     private final GroundProbe groundProbe;
-    private final float bodyHalfTotal;
+    private final StepProfile stepProfile;
+    private final Vector3f stepDownhill = new Vector3f();
+    /** 台阶地形对整机施加的等效水平重力（N），独立于主动驱动力。 */
+    @Getter
+    private final Vector3f lastStepForce = new Vector3f();
+    private final float controllerHalfHeight;
     @Getter(AccessLevel.PACKAGE)
     private volatile float inputDirX;
     /** 本步移动方向的世界坐标 Z 分量（已归一化），与 {@link #inputDirX} 同一次变换的产物 */
@@ -110,8 +115,6 @@ public class MechaCharacter extends PhysicsRigidBody {
     private final GroundProbeState groundProbeState = new GroundProbeState();
     private volatile DriveInput driveInput;
     private WheelInput wheelInput;
-    private LocomotionAssembly.DriveSupport primarySupport;
-    private float driveSoleY;
     private final AirborneTracker flight = new AirborneTracker();
 
     public boolean isAirConfirmed() { return flight.airborne(); }
@@ -256,17 +259,27 @@ public class MechaCharacter extends PhysicsRigidBody {
     private final Vector3f comNow = new Vector3f();
     private final Quaternion facing = new Quaternion();
     @Getter
-    private float offsetY;
+    private float poseRootOffsetY;
     @Getter
     private float groundY = Float.NaN;
-    /** 步行根关节相对支撑面的指令高度（m）。仅在获得支撑时用实测高度初始化。 */
+    /** 身体跟随的连续支撑面世界高度（m）。无支撑时无效，不能用于授权着地或起跳。 */
     @Getter
-    private float loadHeight;
+    private float smoothGroundY = Float.NaN;
+    private boolean followingSteps;
+    /** 上一物理步的整机水平行程。姿态动画可以移动根刚体，不能单独推动台阶过渡。 */
+    private float stepTravel;
+    /** 仅当上一物理步确实站在相邻的静态踏面上，才允许向指定下一级延伸探针。 */
+    private float lowerTreadY = Float.NaN;
+    /** 只续接主动进入的连续下阶，停住、离开阶面或实际反向即失效。 */
+    private @Nullable StepProfile.Edge descentEdge;
+    /** 根关节相对支撑面的指令高度（m）。仅在获得支撑时用实测高度初始化。 */
     @Getter
-    private boolean loadHeightValid;
+    private float minRootHeight;
+    @Getter
+    private boolean minRootHeightValid;
     /** 逻辑脚底高度 (m)。接地时取实测支撑面，腾空时随整机质心位移。 */
     @Getter
-    private float bottomY;
+    private float controllerBottomY;
     private boolean bottomInitialized;
     /** 迈阶时足底迎向立面的边缘相对圆心的偏移，直到足底圆柱接管承重或实测失去覆盖。 */
     private @Nullable Vector3f stepRim;
@@ -274,7 +287,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     private boolean supported;
     /** 最近一次写入根约束的绝对下限 (m)，无支撑时为 NaN，仅供诊断读取。 */
     @Getter
-    private float lastFloorY = Float.NaN;
+    private float lastMinRootY = Float.NaN;
     @Getter
     private boolean lastDriving;
     /**
@@ -286,20 +299,26 @@ public class MechaCharacter extends PhysicsRigidBody {
     private int missedSteps;
     private float mass;
     private float gravity;
+    /** 本步参与牵引与制动的动力轮腿数。 */
+    @Getter
+    private int tractionLegCount;
+    @Getter
+    private float lastStepTopY = Float.NaN;
     /**
-     * 髋部竖直辅助力（N），向上为正。
-     */
-    @Getter
-    private float lastHipForce;
-    @Getter
-    private float lastStepProbeTop = Float.NaN;
-    @Getter
-    private boolean lastStepProbeAccepted;
-    /**
-     * 本步行走附着预算使用的持续法向载荷（N）。
+     * 本步附着预算使用的持续法向载荷（N）。
      */
     @Getter
     private double lastEffectiveLoad;
+
+    public float getPoseRootHeight() { return controllerHalfHeight + poseRootOffsetY; }
+
+    // 已公开的读口和同步快照保留原有语义。
+    public float getBottomY() { return controllerBottomY; }
+    public float getOffsetY() { return poseRootOffsetY; }
+    public float getLoadHeight() { return minRootHeight; }
+    public boolean isLoadHeightValid() { return minRootHeightValid; }
+    public float getLastFloorY() { return lastMinRootY; }
+    public float getLastStepProbeTop() { return lastStepTopY; }
 
     /** 与根部件同一物理步的站高偏移、逻辑脚底高度（米）、整机质心速度（米/秒）和控制偏航（弧度）。 */
     public record SyncState(float offsetY, float bottomY, float vx, float vy, float vz, float yaw) {
@@ -326,7 +345,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /** 只在构造期或 Spark 暂停物理步、向主线程交接刚体状态时读取这些量。 */
     public final void captureSyncState() {
-        syncState = new SyncState(offsetY, bottomY, velocity.x, velocity.y, velocity.z, bodyYaw);
+        syncState = new SyncState(poseRootOffsetY, controllerBottomY, velocity.x, velocity.y, velocity.z, bodyYaw);
     }
 
     /** 主线程读取上次交接的量。跳过物理步时与根部件一起保持上一帧。 */
@@ -350,7 +369,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         this.space = physicsSpace;
         this.controlAttr = attr;
         this.groundProbe = new GroundProbe(attr);
-        this.bodyHalfTotal = attr.height() / 2f;
+        this.stepProfile = new StepProfile(physicsSpace, attr.radius());
+        this.controllerHalfHeight = attr.height() / 2f;
 
         captureSyncState();
         setContactResponse(false);
@@ -443,13 +463,12 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 出生和传送重置支撑历史，不能把跨越的距离当作物理速度。 */
     public void warp(Vector3f location) {
         resetFlight();
-        primarySupport = null;
         landingSpeed = 0f;
         hasMotionBaseline = false;
         center.set(location);
-        bottomY = location.y - bodyHalfTotal;
+        controllerBottomY = location.y - controllerHalfHeight;
         bottomInitialized = true;
-        groundY = groundGap = lastFloorY = Float.NaN;
+        groundY = groundGap = lastMinRootY = Float.NaN;
         velocity.y = 0f;
         releaseSupport();
         jumpBoostRemainingS = 0f;
@@ -464,7 +483,7 @@ public class MechaCharacter extends PhysicsRigidBody {
      */
     public void initializeSupportOffset(float offset) {
         if (!Float.isFinite(offset)) throw new IllegalArgumentException("offset");
-        offsetY = offset;
+        poseRootOffsetY = offset;
         captureSyncState();
     }
 
@@ -473,15 +492,16 @@ public class MechaCharacter extends PhysicsRigidBody {
         motion.position(comNow);
         root.getPhysicsLocation(center);
         if (!bottomInitialized) {
-            bottomY = center.y - bodyHalfTotal;
+            controllerBottomY = center.y - controllerHalfHeight;
             bottomInitialized = true;
         } else if (supported) {
-            bottomY = groundY;
+            controllerBottomY = groundY;
         } else if (hasMotionBaseline) {
-            bottomY += comNow.y - comStart.y;
+            controllerBottomY += comNow.y - comStart.y;
         }
+        stepTravel = hasMotionBaseline ? (float) Math.hypot(comNow.x - comStart.x, comNow.z - comStart.z) : 0f;
         hasMotionBaseline = false;
-        center.y = bottomY + bodyHalfTotal;
+        center.y = controllerBottomY + controllerHalfHeight;
         motion.velocity(velocity);
         publish();
     }
@@ -500,20 +520,19 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /**
      * 消费本步动画、移动请求和地面样本。所有刚体读写必须位于物理线程。
-     * @param rawOffset 目标根相对探针中心的竖直偏移（m）
+     * <p>失能时仍采样支撑以维持探针位置与同步，停止全部主动出力与动作事件，并放开根约束。
+     *
+     * @param requestedRootOffsetY 目标根相对探针中心的竖直偏移（m）
      * @param canSupport 身体是否有可用支撑几何，与腿能否主动出力分开
-     * @param canDrive 是否有仍能主动提供行驶辅助的部件
+     * @param canDrive 当前模式是否有可用动力
      * @param riding 正在乘坐的装配，不能作为脚下平台
      */
-    /**
-     * 控制器物理步。{@code state == ControllerState.DISABLED} 时仍采样支撑以维持探针位置与同步，
-     * 但停止全部主动出力与动作事件，并把根约束放开为六个自由轴。
-     */
     void prePhysicsTick(float dt, AssemblyMotion motion, PhysicsRigidBody root, MechaRootConstraint joint,
-                        Transform pose, float rawOffset, boolean canSupport, boolean driving, boolean canDrive,
-                        @Nullable IPartAssembly riding, LocomotionMode mode, List<LocomotionAssembly.DriveSupport> supports,
+                        Transform pose, float requestedRootOffsetY, boolean canSupport, boolean canDrive,
+                        @Nullable IPartAssembly riding, LocomotionMode mode,
                         ControllerState state) {
         boolean active = state == ControllerState.ACTIVE;
+        boolean driving = mode == LocomotionMode.DRIVE;
         this.riding = riding;
         mass = motion.mass();
         if (!(mass > 0f)) throw new IllegalStateException("控制根必须连接到动态身体");
@@ -525,17 +544,25 @@ public class MechaCharacter extends PhysicsRigidBody {
         hasMotionBaseline = true;
         root.getPhysicsLocation(center);
         if (!bottomInitialized) {
-            bottomY = center.y - bodyHalfTotal;
+            controllerBottomY = center.y - controllerHalfHeight;
             bottomInitialized = true;
         }
+        // 承重下限的起身速度有上限。明显超过它的外部上抛应立刻退出阶面跟随，
+        // 否则逻辑脚底仍会停在原来的踏面上，持续开放地面控制。
+        if (followingSteps && velocity.y > SupportHeight.MAX_SPEED + GROUNDED_VERTICAL_SNAP) {
+            releaseSupport();
+        }
         boolean wasGrounded = grounded;
-        offsetY = rawOffset;
-        float actualRootY = center.y;
-        float targetHeight = bodyHalfTotal + rawOffset;
-        // 无支撑几何的旧装配保留中央圆柱。具备实体支撑时不以动画目标移动探针。
-        center.y = driving && supports.isEmpty() ? actualRootY - offsetY : bottomY + bodyHalfTotal;
-        driveSoleY = center.y - bodyHalfTotal;
-        updateGround(dt, motion, canSupport, driving, supported, supports);
+        poseRootOffsetY = requestedRootOffsetY;
+        float rootY = center.y;
+        center.y = controllerBottomY + controllerHalfHeight;
+        boolean adapt = active && riding == null;
+        float stepHeight = controlAttr.stepHeight(driving);
+        List<WheelDrive.Leg> wheels = active && driving && canDrive && wheelInput != null
+                ? wheelInput.assembly.poweredWheels(comStart, wheelInput.forward) : List.of();
+        boolean powered = canDrive && (wheelInput == null || !wheels.isEmpty());
+        prepareSteps(adapt && powered, stepHeight, rootY);
+        updateGround(dt, motion, canSupport, supported);
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
         boolean beforeJump = grounded;
@@ -543,45 +570,54 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (riding != null) resetFlight();
         else if (active) flight.advance(dt, beforeJump, landingSpeed, launched);
         if (active) updateDodge(motion);
-        lastHipForce = 0f;
+        tractionLegCount = 0;
         lastAppliedForce.zero();
+        lastStepForce.zero();
         lastEffectiveLoad = 0;
         steppedUpThisStep = false;
-        lastStepProbeTop = Float.NaN;
-        lastStepProbeAccepted = false;
-        if (driving) {
-            if (active && canDrive && !isBoosting()) updateWheels(dt, motion, root);
-            if (active && supported && canDrive) {
-                // 前探只为本步髋弹簧选目标，保留脚下实测表面，供切回 WALK 时复核。
-                lastStepProbeAccepted = tryStepUp(dt, motion, true);
-                float hipTargetY = lastStepProbeAccepted ? lastStepProbeTop : groundY;
-                lastHipForce = hipForce(mass, hipTargetY + targetHeight - actualRootY,
-                        deckVelocity.y - root.getLinearVelocity(tmp1).y, gravity);
-                root.applyCentralForce(tmp1.set(0f, lastHipForce, 0f));
-            }
-        } else {
-            if (active) {
+        lastStepTopY = Float.NaN;
+        if (active) {
+            if (driving) {
+                if (supported && !wheels.isEmpty() && !isBoosting()) updateWheels(dt, motion, root, wheels);
+            } else {
                 updateWalk(dt, motion);
-                if (supported && deckSupport == null) steppedUpThisStep = tryStepUp(dt, motion, false);
-                else if (!supported) blockLowWall(motion, dt);
             }
+            if (!supported) blockLowWall(motion, dt);
         }
-        float minimum = Float.NaN;
-        if (active && supported && !driving) {
-            float target = bodyHalfTotal + offsetY;
-            float measured = root.getPhysicsLocation(tmp1).y - groundY;
-            loadHeight = loadHeightValid
-                    ? SupportHeight.advance(loadHeight, target, measured, gravity, dt)
-                    : measured;
-            loadHeightValid = true;
-            minimum = groundY + loadHeight;
+
+        if (adapt && supported && deckSupport == null) {
+            if (!Float.isFinite(smoothGroundY)) smoothGroundY = groundY;
+            var rise = tryStepUp(dt, motion, stepHeight, powered);
+            followSteps(dt, motion, stepHeight, rise);
+            // 扣除爬升冲量后本步可能够不到上沿。只在足底实际将跨过立面时换层。
+            if (rise != null && -velocity.dot(faceNormal) * dt >= rise.normalGap()) {
+                controllerBottomY = groundY = rise.top();
+                // 根刚体随关节摆动，求解后的行程会略短于质心预测。仅在复核已获准的
+                // 上沿时沿用净空扫掠的几何容差，不能用它提早换层或增加实际行程。
+                stepRim = faceNormal.mult(-(controlAttr.radius() + STEP_CLEARANCE_PENETRATION));
+                steppedUpThisStep = true;
+            }
         } else {
-            loadHeightValid = false;
+            resetStepProfile();
+            if (supported) smoothGroundY = groundY;
         }
-        center.y = bottomY + bodyHalfTotal;
-        lastFloorY = minimum;
+
+        float minRootY = Float.NaN;
+        if (active && supported) {
+            // 实测站高和约束下限必须以同一参考面为原点，且实测值取平移后的刚体位置。
+            float actualRootHeight = root.getPhysicsLocation(tmp1).y - smoothGroundY;
+            minRootHeight = minRootHeightValid
+                    ? SupportHeight.advance(minRootHeight, getPoseRootHeight(), actualRootHeight, gravity, dt)
+                    : actualRootHeight;
+            minRootHeightValid = true;
+            minRootY = smoothGroundY + minRootHeight;
+        } else {
+            minRootHeightValid = false;
+        }
+        center.y = controllerBottomY + controllerHalfHeight;
+        lastMinRootY = minRootY;
         lastDriving = driving;
-        if (active) joint.followControllerStep(pose, minimum, deckVelocity.y, mode, getHSpeed());
+        if (active) joint.followControllerStep(pose, minRootY, deckVelocity.y, mode, getHSpeed());
         else joint.suspend();
         updateInvulnerability(dt);
         // 只更新物理线程读口，跨线程样本等求解完成后再发布。
@@ -589,23 +625,111 @@ public class MechaCharacter extends PhysicsRigidBody {
         setLinearVelocity(motion.velocity(velocity));
     }
 
+    private void resetStepProfile() {
+        stepProfile.clear();
+        descentEdge = null;
+        smoothGroundY = lowerTreadY = Float.NaN;
+        followingSteps = false;
+    }
+
+    /** 行驶按实际车头与有符号油门判断，瞄准转向和制动都不产生迈阶请求。 */
+    private boolean propellingAlong(float dx, float dz) {
+        if (wheelInput != null) {
+            var front = wheelInput.forward;
+            return wheelInput.enabled && wheelInput.throttle * (front.x * dx + front.z * dz) > 0f;
+        }
+        return inputHasMove && inputDirX * dx + inputDirZ * dz > 0f
+                && driveInput != null && !driveInput.attrs().isEmpty();
+    }
+
+    /** 下行必须从上一已确认的静态支撑出发。被动移动不能发起下阶。 */
+    private void prepareSteps(boolean adapt, float stepHeight, float rootY) {
+        lowerTreadY = Float.NaN;
+        if (!adapt || !supported || deckSupport != null || stepHeight <= STEP_RISE_MIN) {
+            resetStepProfile();
+            return;
+        }
+        float speed = (float) Math.hypot(velocity.x, velocity.z);
+        // 伸腿时根仍压在上一物理步的单向限位上，质心上升不代表足底离地。
+        boolean extending = rootY <= lastMinRootY + GroundProbe.EPSILON
+                && velocity.y <= SupportHeight.MAX_SPEED + GROUNDED_VERTICAL_SNAP;
+        boolean descending = speed > EPSILON && (velocity.y <= GROUNDED_VERTICAL_SNAP || extending)
+                && !jumpHeld && !isBoosting();
+        stepProfile.validate(center, stepHeight);
+        // 制动距离可能跨越多级。只要仍沿上一次主动进入的楼梯向下走，就逐级复核相邻踏面。
+        boolean continuing = descentEdge != null && velocity.x * descentEdge.nx() + velocity.z * descentEdge.nz() > 0f;
+        if (!descending || !(continuing || propellingAlong(velocity.x, velocity.z))) {
+            descentEdge = null;
+            return;
+        }
+        stepProfile.observeDrop(center, velocity.x / speed, velocity.z / speed, groundY, stepHeight);
+        var edge = stepProfile.descent(velocity, groundY);
+        // 足底后缘离开上一级后，当前过渡区还有一小段。仅保留探测方向，不沿用旧落点。
+        if (edge != null || !continuing || !stepProfile.active()) descentEdge = edge;
+        if (edge != null && edge.distance(center) < 0f) {
+            lowerTreadY = edge.lowY();
+            // 下行时同样复核仍覆盖上一级的后缘，避免把圆柱倒角当成一段陡坡。
+            stepRim = new Vector3f(-edge.nx() * controlAttr.radius(), 0f, -edge.nz() * controlAttr.radius());
+        }
+    }
+
+    /** 两种模式都只对静态阶差平移装配体。普通地面、斜面和动态甲板继续使用原有支撑解算。 */
+    private void followSteps(float dt, AssemblyMotion motion, float stepHeight, @Nullable StepUp rise) {
+        if (!stepProfile.active() && !followingSteps && rise == null) {
+            smoothGroundY = groundY;
+            return;
+        }
+        float supportY = rise == null ? groundY : rise.top();
+        float targetY = stepProfile.referenceY(center, supportY, stepDownhill);
+        // 正常跟踪由空间曲线决定。仅限制晚发现棱线、模式切换或地形编辑造成的目标突变。
+        float limit = stepTravel * stepHeight / controlAttr.radius();
+        // 刚发现或已离开棱线时允许补齐高度差。仍在阶面上时，失速后随质心停住。
+        if (!followingSteps || !stepProfile.active()) limit = Math.max(2f * dt, limit);
+        limit = Math.min(0.25f * stepHeight, limit);
+        float deltaY = Math.clamp(targetY - smoothGroundY, -limit, limit);
+        if (deltaY != 0f) {
+            if (bodyBlocked(motion, deltaY, velocity.x * dt, velocity.z * dt)) {
+                deltaY = 0f;
+                stepDownhill.zero();
+            } else {
+                motion.translateY(deltaY);
+                comStart.y += deltaY;
+            }
+        }
+        smoothGroundY += deltaY;
+        applyStepGravity(dt, motion);
+        followingSteps = stepProfile.active() || Math.abs(supportY - smoothGroundY) > STEP_RISE_TOLERANCE;
+    }
+
     /**
-     * 髋部辅助力（N）。向上最多托举一个体重，回弹阻尼最多下压四分之一个体重。
-     * 名义站高不承担静载，避免从轮胎抽走附着。速度只读物理量，整格台阶不会形成阻尼尖峰。
+     * 静态台阶按 F = -mg∇h 计入升降功。只改变跨棱分速度，沿棱速度和关节相对速度不变。
+     * 上行冲量最多抵消本步的前进动量，避免低速失速时被反推。下行时允许低速驻停。
      */
-    static float hipForce(float mass, float error, float relativeVy, float gravity) {
-        float a = 16f * Math.clamp(error, -1.25f, 1.25f) + 4f * relativeVy;
-        return mass * Math.clamp(a, -0.25f * gravity, gravity);
+    private void applyStepGravity(float dt, AssemblyMotion motion) {
+        float slope = stepDownhill.length();
+        if (slope <= 0f) return;
+        float nx = stepDownhill.x / slope, nz = stepDownhill.z / slope;
+        float speed = velocity.x * nx + velocity.z * nz;
+        float dv = gravity * slope * dt;
+        if (speed < 0f) {
+            dv = Math.min(dv, -speed);
+        } else if (speed <= EPSILON || (speed <= dv && !propellingAlong(nx, nz))) {
+            return;
+        }
+        lastStepForce.set(nx, 0f, nz).multLocal(mass * dv / dt);
+        motion.accelerate(nx * dv, 0f, nz * dv);
+        velocity.addLocal(nx * dv, 0f, nz * dv);
     }
 
     /** 释放支撑时同时清除平台参考和姿态残差，空中不得沿用历史支撑。 */
     private void releaseSupport() {
+        resetStepProfile();
         stepRim = null;
         grounded = supported = false;
         missedSteps = 0;
         deckSupport = null;
         deckVelocity.zero();
-        loadHeightValid = false;
+        minRootHeightValid = false;
         coyoteRemainingS = 0f;
     }
 
@@ -627,134 +751,53 @@ public class MechaCharacter extends PhysicsRigidBody {
      * 探针从名义鞋底上方起扫，按本步预计下落距离延长。只有即将触地或已经承重才启用限位，
      * 否则单向关节会在空中提前刹车。短时漏检只保留步态，不沿用已消失的平台。
      */
-    private void updateGround(float dt, AssemblyMotion motion,
-                              boolean canSupport, boolean driving, boolean continuous,
-                              List<LocomotionAssembly.DriveSupport> supports) {
+    private void updateGround(float dt, AssemblyMotion motion, boolean canSupport, boolean continuous) {
         boolean previousGrounded = grounded;
         boolean previousDeckSupport = deckSupport != null;
         boolean mayHold = previousGrounded && !previousDeckSupport;
-        groundProbeState.reset(driving ? "drive_body_sweep" : "walk_sole_probe",
+        groundProbeState.reset("sole_probe",
                 continuous, previousGrounded, mayHold);
         deckSupport = null;
         deckVelocity.zero();
         supported = false;
         float best = Float.POSITIVE_INFINITY;
-        for (var support : supports) support.sampled = support.hadContact = false;
-        if (!driving || !canSupport || supports.isEmpty()) primarySupport = null;
         if (!canSupport) {
             groundProbeState.path = "no_support_geometry";
             groundProbeState.decision = "no_support_geometry";
             releaseSupport();
             return;
         }
-        if (!driving) {
-            // 只复用 WALK 确认过的表面。刚从 DRIVE 切回时，宽范围下扫可能已命中更高的台面。
-            boolean nearKnownSurface = bottomY < groundY && groundY - bottomY <= RECOVERY_PENETRATION;
-            float querySole = !lastDriving && Float.isFinite(groundY) && (continuous || nearKnownSurface)
-                    ? groundY : bottomY;
-            float drop = Math.max(GROUND_WINDOW_BELOW, (gravity * dt - velocity.y) * dt + STEP_RISE_MIN);
-            List<GroundProbe.Hit> hits = groundProbe.query(space, this, motion, center, querySole, drop, riding);
-            GroundProbe.Diagnostics diagnostics = groundProbe.lastDiagnostics();
-            groundProbeState.startY = diagnostics.startY();
-            groundProbeState.endY = diagnostics.endY();
-            groundProbeState.rawResults = diagnostics.rawResults();
-            groundProbeState.rejectedOwner = diagnostics.rejectedOwner();
-            groundProbeState.rejectedContact = diagnostics.rejectedContact();
-            groundProbeState.rejectedGroup = diagnostics.rejectedGroup();
-            groundProbeState.rejectedNormal = diagnostics.rejectedNormal();
-            groundProbeState.rejectedRange = diagnostics.rejectedRange();
-            for (var hit : hits) {
-                Vector3f normal = hit.normal();
-                float gap = hit.gap();
-                float approach = hit.deckVelocity().dot(normal) - velocity.dot(normal);
-                if (!continuous && approach < -GROUNDED_VERTICAL_SNAP) {
-                    groundProbeState.rejectedApproach++;
-                    continue;
-                }
-                float reach = continuous ? GROUND_WINDOW_BELOW : STEP_RISE_MIN;
-                if (gap > Math.max(reach, (approach / normal.y + gravity * dt) * dt)) {
-                    groundProbeState.rejectedRange++;
-                    continue;
-                }
-                groundProbeState.accepted++;
-                if (gap >= best) continue;
-                best = gap;
-                groundNormal.set(normal);
-                deckSupport = hit.deck();
-                deckVelocity.set(hit.deckVelocity());
-                groundProbeState.gap = gap;
-                groundProbeState.normalY = normal.y;
-                groundProbeState.approach = approach;
-            }
-            if (stepRim != null) {
-                if (deckSupport == null && best > STEP_RISE_TOLERANCE
-                        && groundProbe.coversTread(space, center, stepRim, groundY)) {
-                    groundProbeState.path = "walk_sole_plus_tread_ray";
-                    groundProbeState.accepted++;
-                    best = 0f;
-                    groundNormal.set(0f, 1f, 0f);
-                    groundProbeState.gap = 0f;
-                    groundProbeState.normalY = 1f;
-                } else {
-                    stepRim = null;
-                }
-            }
-            finishGroundSample(mayHold, querySole - best, best);
-            return;
-        }
-        stepRim = null;
-        if (!supports.isEmpty()) {
-            sampleDriveGround(dt, motion, supports, previousGrounded, mayHold);
-            return;
-        }
-        float above = Math.max(1.25f, controlAttr.stepHeight(true));
-        float below = Math.max(GROUND_WINDOW_BELOW, (gravity * dt - velocity.y) * dt + STEP_RISE_MIN);
-        float feet = center.y - bodyHalfTotal;
-        groundProbeState.startY = feet + above;
-        groundProbeState.endY = feet - below;
-        sweep(center.add(0f, above, 0f), center.add(0f, -below, 0f));
-        groundProbeState.rawResults = sweepResults.size();
-        for (var result : sweepResults) {
-            var hit = result.getCollisionObject();
-            if (hit == null || hit == this || motion.contains(hit)) {
-                groundProbeState.rejectedOwner++;
-                continue;
-            }
-            if (!hit.isContactResponse()) {
-                groundProbeState.rejectedContact++;
-                continue;
-            }
-            PhysicsRigidBody deck = null;
-            if (hit.getCollisionGroup() != CollisionGroups.TERRAIN) {
-                if (!(hit instanceof PhysicsRigidBody rigid) || hit.getCollisionGroup() != CollisionGroups.PHYSICS_BODY
-                        || ignores(rigid) || rigid.ignores(this)
-                        || (hit.getCollideWithGroups() & CollisionGroups.PAWN) == 0
-                        || riding != null && hit.getUserObject() instanceof SubPart part && part.part.assembly == riding) {
-                    groundProbeState.rejectedGroup++;
-                    continue;
-                }
-                deck = rigid;
-            }
-            Vector3f normal = result.getHitNormalLocal(tmp3);
-            if (normal.y < GROUND_NORMAL_THRESHOLD) {
-                groundProbeState.rejectedNormal++;
-                continue;
-            }
-            float gap = result.getHitFraction() * (above + below) - above;
-            candidateDeckVelocity.zero();
-            if (deck != null && deck.isDynamic()) {
-                Vector3f arm = deck.getPhysicsLocation(tmp4).negateLocal().addLocal(center.x, feet - gap, center.z);
-                deck.getAngularVelocity(candidateDeckVelocity).crossLocal(arm.x, arm.y, arm.z)
-                        .addLocal(deck.getLinearVelocity(tmp4));
-            }
-            float approach = candidateDeckVelocity.dot(normal) - velocity.dot(normal);
-            if (approach < -GROUNDED_VERTICAL_SNAP
-                    && (!continuous || gap >= 0f)) {
+        boolean nearKnownSurface = controllerBottomY < groundY && groundY - controllerBottomY <= RECOVERY_PENETRATION;
+        float querySole = Float.isFinite(groundY) && (continuous || nearKnownSurface)
+                ? groundY : controllerBottomY;
+        float drop = Math.max(GROUND_WINDOW_BELOW, (gravity * dt - velocity.y) * dt + STEP_RISE_MIN);
+        if (Float.isFinite(lowerTreadY)) drop = Math.max(drop, querySole - lowerTreadY);
+        List<GroundProbe.Hit> hits = groundProbe.query(space, this, motion, center, querySole, drop, riding);
+        GroundProbe.Diagnostics diagnostics = groundProbe.lastDiagnostics();
+        groundProbeState.startY = diagnostics.startY();
+        groundProbeState.endY = diagnostics.endY();
+        groundProbeState.rawResults = diagnostics.rawResults();
+        groundProbeState.rejectedOwner = diagnostics.rejectedOwner();
+        groundProbeState.rejectedContact = diagnostics.rejectedContact();
+        groundProbeState.rejectedGroup = diagnostics.rejectedGroup();
+        groundProbeState.rejectedNormal = diagnostics.rejectedNormal();
+        groundProbeState.rejectedRange = diagnostics.rejectedRange();
+        for (var hit : hits) {
+            Vector3f normal = hit.normal();
+            float gap = hit.gap();
+            float approach = hit.deckVelocity().dot(normal) - velocity.dot(normal);
+            if (!continuous && approach < -GROUNDED_VERTICAL_SNAP) {
                 groundProbeState.rejectedApproach++;
                 continue;
             }
-            float reach = continuous || driving ? GROUND_WINDOW_BELOW : STEP_RISE_MIN;
-            if (gap > Math.max(reach, (approach / normal.y + gravity * dt) * dt)) {
+            float reach = continuous ? GROUND_WINDOW_BELOW : STEP_RISE_MIN;
+            boolean lowerTread = hit.deck() == null && Math.abs(hit.surfaceY() - lowerTreadY) <= GroundProbe.EPSILON;
+            if (Float.isFinite(lowerTreadY) && hit.deck() == null && !lowerTread
+                    && gap > STEP_RISE_TOLERANCE && gap < querySole - lowerTreadY) {
+                groundProbeState.rejectedRange++;
+                continue;
+            }
+            if (!lowerTread && gap > Math.max(reach, (approach / normal.y + gravity * dt) * dt)) {
                 groundProbeState.rejectedRange++;
                 continue;
             }
@@ -762,104 +805,40 @@ public class MechaCharacter extends PhysicsRigidBody {
             if (gap >= best) continue;
             best = gap;
             groundNormal.set(normal);
-            deckSupport = deck;
-            deckVelocity.set(candidateDeckVelocity);
+            deckSupport = hit.deck();
+            deckVelocity.set(hit.deckVelocity());
             groundProbeState.gap = gap;
             groundProbeState.normalY = normal.y;
             groundProbeState.approach = approach;
         }
-        finishGroundSample(mayHold, feet - best, best);
-    }
-
-    /** 每个支撑形状独立向下查询。真实接触优先，同类候选在一厘米内沿用原支撑件。 */
-    private void sampleDriveGround(float dt, AssemblyMotion motion, List<LocomotionAssembly.DriveSupport> supports,
-                                   boolean previousGrounded, boolean mayHold) {
-        var trace = groundProbeState;
-        trace.path = "drive_support_sweep";
-        float reach = previousGrounded && lastDriving ? GROUND_WINDOW_BELOW : 0.03f;
-        float drop = Math.max(reach, (gravity * dt - velocity.y) * dt + STEP_RISE_MIN);
-        float best = Float.POSITIVE_INFINITY;
-        float bestScore = Float.POSITIVE_INFINITY;
-        LocomotionAssembly.DriveSupport chosen = null;
-        for (var support : supports) {
-            if (!motion.contains(support.part.body) || !support.part.getHitBox(support.convex.nativeId()).isActive()) continue;
-            support.sample();
-            support.sampled = true;
-            var contact = support.contact == null ? null : GroundProbe.confirmed(support.contact, this, motion, riding);
-            // 主动起跳后，忽略上一求解步的接触。
-            if (contact != null && (isBoosting() || !previousGrounded
-                    && velocity.dot(contact.normal()) - contact.deckVelocity().dot(contact.normal()) > GROUNDED_VERTICAL_SNAP)) {
-                contact = null;
-            }
-            float startY = Float.NaN;
-            float endY = Float.NaN;
-            List<GroundProbe.Hit> hits;
-            support.hadContact = contact != null;
-            if (contact != null) {
-                hits = List.of(contact);
-                trace.rawResults++;
+        if (stepRim != null) {
+            if (deckSupport == null && best > STEP_RISE_TOLERANCE
+                    && groundProbe.coversTread(space, center, stepRim, groundY)) {
+                groundProbeState.path = "sole_plus_tread_ray";
+                groundProbeState.accepted++;
+                best = 0f;
+                groundNormal.set(0f, 1f, 0f);
+                groundProbeState.gap = 0f;
+                groundProbeState.normalY = 1f;
             } else {
-                hits = groundProbe.queryShape(space, this, motion, support.convex, support.center, support.rotation,
-                        support.soleY, 0.06f, RECOVERY_PENETRATION, drop, riding);
-                var d = groundProbe.lastDiagnostics();
-                trace.rawResults += d.rawResults();
-                trace.rejectedOwner += d.rejectedOwner();
-                trace.rejectedContact += d.rejectedContact();
-                trace.rejectedGroup += d.rejectedGroup();
-                trace.rejectedNormal += d.rejectedNormal();
-                trace.rejectedRange += d.rejectedRange();
-                startY = support.soleY + 0.06f;
-                endY = startY - (d.startY() - d.endY());
-                if (chosen == null) {
-                    trace.startY = startY;
-                    trace.endY = endY;
-                }
-            }
-            for (var hit : hits) {
-                float approach = hit.deckVelocity().dot(hit.normal()) - velocity.dot(hit.normal());
-                if (isBoosting() || !previousGrounded && approach < -GROUNDED_VERTICAL_SNAP) {
-                    trace.rejectedApproach++;
-                    continue;
-                }
-                if (hit.gap() > Math.max(reach, (approach / hit.normal().y + gravity * dt) * dt)) {
-                    trace.rejectedRange++;
-                    continue;
-                }
-                trace.accepted++;
-                float score = hit.gap() - (primarySupport == support ? GroundProbe.EPSILON : 0f);
-                if (chosen != null && (chosen.hadContact != support.hadContact
-                        ? chosen.hadContact : score >= bestScore)) continue;
-                bestScore = score;
-                best = hit.gap();
-                chosen = support;
-                driveSoleY = support.soleY;
-                groundNormal.set(hit.normal());
-                deckSupport = hit.deck();
-                deckVelocity.set(hit.deckVelocity());
-                trace.startY = startY;
-                trace.endY = endY;
-                trace.path = contact == null ? "drive_support_sweep" : "drive_support_contact";
-                trace.gap = best;
-                trace.approach = approach;
-                trace.normalY = groundNormal.y;
-                groundY = hit.surfaceY();
+                stepRim = null;
             }
         }
-        primarySupport = chosen;
-        finishGroundSample(mayHold, groundY, best);
-        if (chosen != null && deckSupport != null && deckSupport.isDynamic()) {
-            deckArm.set(chosen.center.x, groundY, chosen.center.z).subtractLocal(deckSupport.getPhysicsLocation(tmp4));
+        if (Math.abs(querySole - best - lowerTreadY) <= GroundProbe.EPSILON && deckSupport == null) {
+            groundProbeState.path = "lower_tread";
+            controllerBottomY = querySole - best;
+            center.y = controllerBottomY + controllerHalfHeight;
         }
+        finishGroundSample(mayHold, querySole - best, best);
     }
 
-    /** 按本步筛选出的最近有效支撑写入支撑状态，不把有效区间外的命中带入承重。 */
     private void finishGroundSample(boolean mayHold, float surfaceY, float best) {
         if (Float.isFinite(best)) {
             groundY = surfaceY;
             groundGap = best;
             grounded = supported = true;
             missedSteps = 0;
-            groundProbeState.decision = groundProbeState.path.equals("walk_sole_plus_tread_ray")
+            groundProbeState.decision = groundProbeState.path.equals("sole_plus_tread_ray")
                     ? "tread_ray_hit" : "hit";
             if (deckSupport != null && deckSupport.isDynamic()) {
                 deckArm.set(center.x, groundY, center.z).subtractLocal(deckSupport.getPhysicsLocation(tmp4));
@@ -922,15 +901,13 @@ public class MechaCharacter extends PhysicsRigidBody {
     }
 
     /**
-     * 轮履只沿实际前轴驱动，侧滑由轮胎接触求解。各段同速增量不引入转动，
+     * 轮履只沿实际前轴驱动，接地由共用足底探针确认。各段同速增量不引入转动，
      * 故另将偏心出力产生的偏航冲量交给控制根，俯仰与横滚留给姿态约束。
      */
-    private void updateWheels(float dt, AssemblyMotion motion, PhysicsRigidBody root) {
+    private void updateWheels(float dt, AssemblyMotion motion, PhysicsRigidBody root, List<WheelDrive.Leg> legs) {
         var input = wheelInput;
-        if (input == null) return;
         var front = input.forward;
-        var legs = input.assembly.groundedWheels(comStart, front);
-        if (legs.isEmpty()) return;
+        tractionLegCount = legs.size();
         double relativeX = velocity.x - deckVelocity.x;
         double relativeZ = velocity.z - deckVelocity.z;
         double speed = relativeX * front.x + relativeZ * front.z;
@@ -941,12 +918,15 @@ public class MechaCharacter extends PhysicsRigidBody {
         var steering = controlAttr.locomotion().drive();
         double limit = steering.steeringSpeedAt((float) horizontalSpeed);
         double turn = WheelDrive.steering(error, rate, limit);
-        lastEffectiveLoad = mass * gravity * (supported ? groundNormal.y : 1f);
+        lastEffectiveLoad = mass * gravity * groundNormal.y;
         // 轮履档位决定力速曲线。原地差速也需要主动转矩，不能乘上待机的零步速倍率。
         float scale = input.enabled ? Math.clamp(inputScale, 0f, 1f) : 0f;
+        float friction = supportFriction();
+        double sideSpeed = -relativeX * front.z + relativeZ * front.x;
         var plan = WheelDrive.evaluate(legs, input.weights, input.throttle, turn, speed, rate,
-                scale, mass, dt, supportFriction(), lastEffectiveLoad);
-        lastAppliedForce.set(front).multLocal((float) plan.force());
+                scale, mass, dt, friction, lastEffectiveLoad, sideSpeed);
+        lastAppliedForce.set(front).multLocal((float) plan.force())
+                .addLocal(-front.z * (float) plan.sideForce(), 0f, front.x * (float) plan.sideForce());
         double assistedRate = WheelDrive.targetRate(error, limit);
         double lateralForce = WheelDrive.lateralAssistForce(mass, horizontalSpeed, assistedRate,
                 steering.lateralAssist() * (input.enabled ? Math.clamp(inputScale, 0f, 1f) : 0f));
@@ -956,8 +936,6 @@ public class MechaCharacter extends PhysicsRigidBody {
             float forceX = sideX * (float) lateralForce;
             float forceZ = sideZ * (float) lateralForce;
             lastAppliedForce.addLocal(forceX, 0f, forceZ);
-            react(forceX * dt, 0f, forceZ * dt);
-            motion.accelerate(forceX * dt / mass, 0f, forceZ * dt / mass);
         }
         float impulse = (float) (plan.yawTorque() * dt);
         if (impulse != 0f) {
@@ -968,9 +946,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                 deckSupport.applyTorqueImpulse(tmp1.set(0f, impulse, 0f));
             }
         }
-        react((float) plan.force() * front.x * dt, 0f, (float) plan.force() * front.z * dt);
-        motion.accelerate((float) plan.force() * front.x * dt / mass, 0f,
-                (float) plan.force() * front.z * dt / mass);
+        applyGroundForce(dt, motion, friction);
         motion.velocity(velocity);
     }
 
@@ -991,6 +967,7 @@ public class MechaCharacter extends PhysicsRigidBody {
             float limit = Math.max(speed, MechaWalkingAttr.V_REF);
             float scale = limit / Math.max(limit, (float) Math.hypot(nextX, nextZ));
             lastAppliedForce.set((nextX * scale - x) * mass / dt, 0f, (nextZ * scale - z) * mass / dt);
+            motion.accelerate(lastAppliedForce.x * dt / mass, 0f, lastAppliedForce.z * dt / mass);
         } else {
             float friction = supportFriction();
             lastEffectiveLoad = mass * gravity * groundNormal.y;
@@ -1005,15 +982,20 @@ public class MechaCharacter extends PhysicsRigidBody {
                 float brake = (float) plan.brakeMagnitude() / speed;
                 lastAppliedForce.set(-x * brake, 0f, -z * brake);
             }
-            float downhill = (float) Math.hypot(groundNormal.x, groundNormal.z);
-            if (downhill > EPSILON) {
-                float slide = Math.max(0f, downhill - friction * groundNormal.y) * mass * gravity * groundNormal.y;
-                lastAppliedForce.addLocal(groundNormal.x * slide / downhill, 0, groundNormal.z * slide / downhill);
-            }
-            react(lastAppliedForce.x * dt, 0, lastAppliedForce.z * dt);
+            applyGroundForce(dt, motion, friction);
         }
-        motion.accelerate(lastAppliedForce.x * dt / mass, 0f, lastAppliedForce.z * dt / mass);
         motion.velocity(velocity);
+    }
+
+    /** 两种模式共用坡向下滑和动态甲板反冲，水平方向施力不改变各段相对速度。 */
+    private void applyGroundForce(float dt, AssemblyMotion motion, float friction) {
+        float downhill = (float) Math.hypot(groundNormal.x, groundNormal.z);
+        if (downhill > EPSILON) {
+            float slide = Math.max(0f, downhill - friction * groundNormal.y) * mass * gravity * groundNormal.y;
+            lastAppliedForce.addLocal(groundNormal.x * slide / downhill, 0, groundNormal.z * slide / downhill);
+        }
+        react(lastAppliedForce.x * dt, 0, lastAppliedForce.z * dt);
+        motion.accelerate(lastAppliedForce.x * dt / mass, 0f, lastAppliedForce.z * dt / mass);
     }
 
     /** 输入倍率只限制主动加速，外部击退仍按有限制动力消散。 */
@@ -1021,44 +1003,39 @@ public class MechaCharacter extends PhysicsRigidBody {
         return inputScale * moveSpeedModifier;
     }
 
+    private record StepUp(float top, float normalGap) {}
+
     /**
      * 静态立面按真实运动方向预判。前探深度只用于找踏板，不能追加水平里程。
-     * 轮足只读台面高度，连通部件整体抬升仅适用于主动步行。
+     * 主动移动才可换层，低墙阻挡同样作用于滑行或击退。
      */
-    private boolean tryStepUp(float dt, AssemblyMotion motion, boolean driving) {
-        if (deckSupport != null) return false;
+    private @Nullable StepUp tryStepUp(float dt, AssemblyMotion motion, float stepHeight, boolean powered) {
+        if (deckSupport != null) return null;
         float speed = (float) Math.hypot(velocity.x, velocity.z);
-        if (speed < EPSILON) return false;
+        if (speed < EPSILON) return null;
         float dx = velocity.x / speed, dz = velocity.z / speed;
         float advance = speed * dt;
-        float feet = driving ? driveSoleY : bottomY;
+        float feet = controllerBottomY;
         float gap = probeForward(motion, feet, dx, dz, Math.max(STEP_PROBE_FORWARD, advance + STEP_CONTACT_MARGIN));
-        if (!Float.isFinite(gap) || gap > advance + STEP_CONTACT_MARGIN) return false;
-        boolean active = inputHasMove && inputDirX * dx + inputDirZ * dz > 0f
-                && driveInput != null && !driveInput.attrs().isEmpty();
-        // 台面探针要沿立面法线越过圆角。斜向走时沿速度前探同样的距离可能仍停在棱边。
-        float probe = Math.max(advance, driving ? gap + STEP_STAND_ON : gap);
+        float near = advance + STEP_CONTACT_MARGIN;
+        if (!Float.isFinite(gap) || gap > near + stepProfile.lookAhead()) return null;
+        boolean active = powered && propellingAlong(dx, dz);
+        // 台面探针沿立面法线越过圆角。额外的前探只参与剖面计算，不改变承重面和水平行程。
+        float probe = Math.max(advance, gap);
         float depth = -(dx * faceNormal.x + dz * faceNormal.z) * (probe - gap);
-        float inset = driving ? 0f : Math.max(0f, STEP_STAND_ON - depth);
-        float stepHeight = controlAttr.stepHeight(driving);
+        float inset = Math.max(0f, STEP_STAND_ON - depth);
         float top = probeLandingBySweep(motion, feet, center.x + dx * probe - faceNormal.x * inset,
                 center.z + dz * probe - faceNormal.z * inset, stepHeight);
-        lastStepProbeTop = top;
-        if (Float.isFinite(top) && (driving || active)) {
-            if (driving) return true;
-            if (gap > advance) return false;
-            float rise = top - feet;
-            if (clearToRise(rise, dx, dz, advance, motion)) {
-                motion.lift(rise);
-                bottomY = top;
-                stepRim = faceNormal.mult(-controlAttr.radius());
-                groundY = top;
-                return true;
-            }
+        lastStepTopY = top;
+        if (active && Float.isFinite(top) && clearToRise(top, dx, dz, Math.max(gap, advance), motion)) {
+            stepProfile.observeRise(center, faceNormal, dx, dz, gap, feet, top);
+            if (gap > advance) return null;
+            return new StepUp(top, -gap * (dx * faceNormal.x + dz * faceNormal.z));
         }
+        if (gap > near) return null;
         // 低墙可能完全落在关闭地形碰撞的小腿区间。只截掉进入立面的速度，保留沿墙滑动。
-        if (!driving) blockLowWall(motion, dt);
-        return false;
+        blockLowWall(motion, dt);
+        return null;
     }
 
     /**
@@ -1070,8 +1047,9 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (speed < EPSILON) return;
         float dx = velocity.x / speed, dz = velocity.z / speed;
         float advance = speed * dt;
-        float distance = probeForward(motion, bottomY, dx, dz, Math.max(STEP_PROBE_FORWARD, advance + STEP_CONTACT_MARGIN));
-        if (!Float.isFinite(distance) || distance > advance + STEP_CONTACT_MARGIN) return;
+        float distance = probeForward(motion, controllerBottomY, dx, dz, Math.max(STEP_PROBE_FORWARD, advance + STEP_CONTACT_MARGIN));
+        // 前探余量只用于识别候选，不能把它计入实际停车距离。
+        if (!Float.isFinite(distance) || distance > advance + STEP_CLEARANCE_PENETRATION) return;
         if (bodyBlocked(motion, 0f, dx * advance, dz * advance)) return;
         float into = velocity.x * faceNormal.x + velocity.z * faceNormal.z;
         if (into >= 0f) return;
@@ -1082,10 +1060,11 @@ public class MechaCharacter extends PhysicsRigidBody {
     }
 
     /** 依次检查上抬和前移通道，避免迈步时把身体推入低顶或其他装配体。 */
-    private boolean clearToRise(float rise, float dirX, float dirZ, float advance, AssemblyMotion motion) {
-        Vector3f raised = center.add(0, rise, 0);
+    private boolean clearToRise(float topY, float dirX, float dirZ, float advance, AssemblyMotion motion) {
+        Vector3f raised = new Vector3f(center.x, topY + controllerHalfHeight, center.z);
         sweep(center, raised);
-        if (blocked(motion, 0, 1, 0) || bodyBlocked(motion, rise, dirX * advance, dirZ * advance)) return false;
+        float remaining = topY - smoothGroundY;
+        if (blocked(motion, 0, 1, 0) || bodyBlocked(motion, remaining, dirX * advance, dirZ * advance)) return false;
 
         // 只延长查询，实际前进距离之外的命中不参与净空判定。侵入量由扫掠处理，法线只判朝向。
         float length = Math.max(advance, GroundProbe.MIN_SWEEP);
@@ -1106,7 +1085,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     private boolean bodyBlocked(AssemblyMotion motion, float rise, float dx, float dz) {
         for (var body : motion.members()) {
             if (!body.isContactResponse() || (body.getCollideWithGroups() & CollisionGroups.TERRAIN) == 0
-                    || body.getUserObject() instanceof SubPart part && ArmsCore.driveTerrainOnly(part)) continue;
+                    || body.getUserObject() instanceof SubPart part && ArmsCore.usesControllerTerrain(part)) continue;
             var start = body.getTransform(null);
             if (body.getCollisionShape() instanceof CompoundCollisionShape compound) {
                 for (var child : compound.listChildren()) {
@@ -1123,10 +1102,10 @@ public class MechaCharacter extends PhysicsRigidBody {
                                  float rise, float dx, float dz) {
         if (!(shape instanceof ConvexShape convex)) return false;
         var raised = start.clone();
-        if (rise > 0f) {
+        if (rise != 0f) {
             raised.getTranslation().y += rise;
             space.sweepTest(convex, start, raised, sweepResults, 0f);
-            if (blocked(motion, 0, 1, 0)) return true;
+            if (blocked(motion, 0, Math.signum(rise), 0)) return true;
         }
         var end = raised.clone();
         end.getTranslation().addLocal(dx, 0f, dz);
@@ -1153,7 +1132,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 最近的近竖直面到圆柱边缘的距离，沿扫掠方向度量。 */
     private float probeForward(AssemblyMotion motion, float feet, float dirX, float dirZ, float distance) {
         Vector3f start = new Vector3f(
-                center.x, feet + STEP_PROBE_LIFT + bodyHalfTotal, center.z);
+                center.x, feet + STEP_PROBE_LIFT + controllerHalfHeight, center.z);
         Vector3f end = new Vector3f(
                 start.x + dirX * distance, start.y, start.z + dirZ * distance);
 
@@ -1188,7 +1167,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     private float probeLandingBySweep(AssemblyMotion motion, float feet, float probeX, float probeZ, float stepHeight) {
         float landingProbe = stepHeight + STEP_LANDING_MARGIN;
         Vector3f from = new Vector3f(probeX,
-                feet + landingProbe + bodyHalfTotal, probeZ);
+                feet + landingProbe + controllerHalfHeight, probeZ);
         Vector3f to = new Vector3f(probeX, from.y - landingProbe, probeZ);
 
         sweep(from, to);

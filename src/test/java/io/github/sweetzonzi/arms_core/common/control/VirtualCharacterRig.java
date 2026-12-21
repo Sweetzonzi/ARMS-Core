@@ -65,7 +65,7 @@ class VirtualCharacterRig extends MechaCharacter {
     }
 
     void prePhysicsTick(float dt) {
-        prePhysicsTick(dt, motion, root, joint, Transform.IDENTITY, offset, true, driving, true, null,
-                driving ? LocomotionMode.DRIVE : LocomotionMode.WALK, List.of(), state);
+        prePhysicsTick(dt, motion, root, joint, Transform.IDENTITY, offset, true, true, null,
+                driving ? LocomotionMode.DRIVE : LocomotionMode.WALK, state);
     }
 }

@@ -88,10 +88,10 @@ final class AssemblyMotion {
         }
     }
 
-    /** 已通过净空检查的整级迈步。只平移，不能把台阶高度换算成起跳速度。 */
-    void lift(float height) {
+    /** 沿已验证的静态地形同步平移（m），保留整机动量和各关节的相对位姿。 */
+    void translateY(float deltaY) {
         for (var body : bodies) {
-            body.setPhysicsLocation(body.getPhysicsLocation(tmp).addLocal(0f, height, 0f));
+            body.setPhysicsLocation(body.getPhysicsLocation(tmp).addLocal(0f, deltaY, 0f));
             body.activate();
         }
     }

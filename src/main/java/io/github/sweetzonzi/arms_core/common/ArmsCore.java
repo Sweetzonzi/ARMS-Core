@@ -327,6 +327,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     /** 身体组成引用的素体 ID；直接构造的身体可以没有素体。 */
     private final Optional<ResourceLocation> frameId;
     @Getter
+    private final ArmsFrame.Camera cameraSettings;
+    @Getter
     private final @Nullable MechaBodyAnimation bodyAnimation;
     @Getter
     private final MechaControlAttr controlAttr;
@@ -428,6 +430,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         // 客户端从已发布的客户端素体配置取行动参数；服务端用本次构造/恢复的素体定义。
         ArmsFrame definition = authoritative ? frame
                 : frameId.map(id -> ArmsFrameModule.INSTANCE.get(true, id)).orElse(null);
+        this.cameraSettings = definition == null ? ArmsFrame.Camera.DEFAULT : definition.camera();
         this.controlAttr = MechaControlAttr.forCharacter(
                 definition == null ? ArmsFrame.Locomotion.DEFAULT : definition.locomotion());
         this.bodyLinks = bodyData.links();
@@ -909,7 +912,6 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         var controller = getBody();
         // 两端都以脚底加固定半高为中心，姿态请求和髋部跟随误差不能参与整体平移。
         var delta = target.subtract(controller.getPhysicsLocation(null));
-        mechaControl.getLocomotion().clearDriveContacts();
         controller.warp(target);
         if (bodyPhysics != null) bodyPhysics.warp(delta);
     }
@@ -1278,8 +1280,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         return mechaControl.getLocomotion().walkingLegs();
     }
 
-    /** 收起的轮足不参与步行扫掠和地形接触，躯干仍由自身的碰撞配置决定。 */
-    public static boolean driveTerrainOnly(SubPart child) {
+    /** 标记为 drive_terrain 的轮腿由控制器统一承重，避免与实体地形接触重复施力。 */
+    public static boolean usesControllerTerrain(SubPart child) {
         return child.part instanceof BodyPart && child.part.variant.tags.contains(DRIVE_TERRAIN);
     }
 
@@ -1371,15 +1373,15 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      */
     private boolean allowContact(PhysicsBodyEvent.Collide event) {
         if (event.getO2().getCollisionGroup() == CollisionGroups.TERRAIN
-                && event.getO1().getUserObject() instanceof SubPart child && driveTerrainOnly(child)) {
-            return mechaControl.getCurrentLocomotionMode() == LocomotionMode.DRIVE;
+                && event.getO1().getUserObject() instanceof SubPart child && usesControllerTerrain(child)) {
+            return false;
         }
         IPartAssembly vehicle = riddenAssembly;
         return vehicle == null || !(event.getO2().getUserObject() instanceof SubPart other && other.part.assembly == vehicle);
     }
 
     /**
-     * 为刚体挂上乘坐与行驶切换共用的两段窄相处理：拒绝新的接触点（{@link #allowContact}），
+     * 为刚体挂上乘坐与轮腿地形过滤共用的两段窄相处理：拒绝新的接触点（{@link #allowContact}），
      * 并取消已有接触点的求解（{@link #neutralizeDisabledContact}）。
      *
      * <p>两段必须成对：只挂前者，上车前已存在的接触点会一直留在 manifold 里被求解；
@@ -1423,12 +1425,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * @param event 窄相接触点事件；{@code o1} 是挂着本监听器的刚体，{@code o2} 是对方
      */
     private void neutralizeDisabledContact(PhysicsBodyEvent.Collide.Processed event) {
-        if (allowContact(event)) {
-            if (authoritative && mechaControl.getCurrentLocomotionMode() == LocomotionMode.DRIVE) {
-                mechaControl.getLocomotion().collectDriveContact(event);
-            }
-            return;
-        }
+        if (allowContact(event)) return;
         var point = event.getO1Point();
         point.setDistance(CollisionPostSettlement.DISABLED_DISTANCE);
         point.setAppliedImpulse(0f);

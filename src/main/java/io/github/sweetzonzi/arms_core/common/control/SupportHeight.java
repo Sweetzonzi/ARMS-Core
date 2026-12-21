@@ -1,8 +1,8 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
-/** 步行根约束的高度轨迹，所有高度均相对当前支撑面（m）。 */
+/** 步行与行驶共用的根约束高度轨迹，所有高度均相对当前支撑面（m）。 */
 final class SupportHeight {
-    private static final float MAX_SPEED = 3f;
+    static final float MAX_SPEED = 3f;
 
     private SupportHeight() {}
 

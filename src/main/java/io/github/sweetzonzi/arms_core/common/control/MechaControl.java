@@ -524,9 +524,8 @@ public class MechaControl {
             rawOffset = Float.isFinite(lastValidOffsetY) ? lastValidOffsetY : 0f;
         }
         body.prePhysicsTick(dt, locomotion.motion, root.body, constraint, pose, rawOffset,
-                canSupport, mode == LocomotionMode.DRIVE, mode.availableIn(variables.get(LOCOMOTION_MODES)),
-                riddenAssembly, mode, locomotion.driveSupports(), state);
-        locomotion.clearDriveContacts();
+                canSupport, mode.availableIn(variables.get(LOCOMOTION_MODES)),
+                riddenAssembly, mode, state);
     }
 
     /**
@@ -867,7 +866,7 @@ public class MechaControl {
     /**
      * 把本步的驱动输入交给控制器：有效驱动源 + 按当前档位递推的权重。
      *
-     * <p>步行按连通腿汇总，轮履在施力时再筛选实际接地的轮组。两种模式共享档位响应，
+     * <p>步行按连通腿汇总，轮履在足底承重时按有动力的轮组分配牵引。两种模式共享档位响应，
      * 全部失效后清空权重，下次从零开始建立出力。重力、碰撞与推进器不经过这层低通。
      *
      * @param dt 物理步长（s）

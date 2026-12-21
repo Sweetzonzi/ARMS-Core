@@ -292,26 +292,34 @@ public final class MechaTelemetry {
     }
 
     /**
-     * 支撑诊断行（PRE、求解前）：x/y/z 分别是逻辑底部高度 bottomY、支撑面 groundY、承重指令高度 loadHeight；
-     * vx 是本步将写入根约束的绝对下限 lastFloorY，vy 是底部间隙 groundGap，vz 是姿态请求偏移 offsetY。
-     * extra1 依次为 supported/grounded/loadHeightValid，extra2 为运动模式，extra3 为物理步长，extra4 依次为 warped/steppedUp。
+     * 支撑诊断行（PRE、求解前）：x/y/z 分别是逻辑底部 controllerBottomY、支撑面 groundY、承重指令 minRootHeight；
+     * vx 是本步将写入根约束的绝对下限 lastMinRootY，vy 是底部间隙 groundGap，vz 是姿态请求偏移 poseRootOffsetY。
+     * extra1 依次为 supported/grounded/minRootHeightValid，extra2 为运动模式，extra3 为物理步长，extra4 依次为 warped/steppedUp。
      * support_diag 记录探针路径、扫掠区间、原始/有效命中数、筛选计数、接地保留判据和最近有效命中。
      */
     private static void appendSupport(QueuedCsvWriter out, long wall, long nanos, long tick, long seq,
                                       String side, UUID assembly, MechaCharacter controller, String dtText, boolean warped, MechaControl control) {
+        var root = control.getLocomotion().reference();
+        float rootY = root == null ? Float.NaN : root.body.getPhysicsLocation(null).y;
         append(out, wall, nanos, tick, seq, side, "physics", assembly, "support", "state",
-                new Vector3f(controller.getBottomY(), controller.getGroundY(), controller.getLoadHeight()),
+                new Vector3f(controller.getControllerBottomY(), controller.getGroundY(), controller.getMinRootHeight()),
                 null,
-                new Vector3f(controller.getLastFloorY(), controller.getGroundGap(), controller.getOffsetY()),
+                new Vector3f(controller.getLastMinRootY(), controller.getGroundGap(), controller.getPoseRootOffsetY()),
                 null,
-                controller.isSupported() + "/" + controller.isOnGround() + "/" + controller.isLoadHeightValid(),
+                controller.isSupported() + "/" + controller.isOnGround() + "/" + controller.isMinRootHeightValid(),
                 controller.isLastDriving() ? "DRIVE" : "WALK",
                 dtText, warped + "/" + controller.isSteppedUpThisStep(),
-                controller.getGroundProbeTrace().toCsv() + "|hip_force=" + controller.getLastHipForce()
+                controller.getGroundProbeTrace().toCsv() + "|traction_legs=" + controller.getTractionLegCount()
+                        + "|step_force_x=" + controller.getLastStepForce().x
+                        + "|step_force_z=" + controller.getLastStepForce().z
+                        + "|ground_y=" + controller.getGroundY() + "|smooth_ground_y=" + controller.getSmoothGroundY()
+                        + "|controller_bottom_y=" + controller.getControllerBottomY() + "|root_y=" + rootY
+                        + "|pose_root_height=" + controller.getPoseRootHeight()
+                        + "|min_root_height=" + (controller.isMinRootHeightValid() ? controller.getMinRootHeight() : Float.NaN)
+                        + "|min_root_y=" + controller.getLastMinRootY()
                         + "|landing_speed=" + controller.getLandingSpeed()
                         + "|air_confirmed=" + controller.isAirConfirmed()
-                        + "|motion_events=" + controller.motionEvents()
-                        + (controller.isLastDriving() ? control.getLocomotion().driveDiagnostics() : ""));
+                        + "|motion_events=" + controller.motionEvents());
     }
 
     private static void appendSyncedController(Session session, ArmsCore core, long wall, long nanos,

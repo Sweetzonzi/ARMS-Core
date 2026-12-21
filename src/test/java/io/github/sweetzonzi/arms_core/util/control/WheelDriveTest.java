@@ -33,6 +33,18 @@ class WheelDriveTest {
     }
 
     @Test
+    void lateralGripOpposesSlipWithoutReversingOrReusingDifferentialGrip() {
+        var sliding = WheelDrive.evaluate(BOTH, JOG, 1, 0, 0, 0, 1, 100, .01, 1, 1000, 3);
+        assertEquals(700, sliding.force());
+        assertEquals(-Math.sqrt(1000 * 1000 - 700 * 700), sliding.sideForce(), 1e-6);
+        var slow = WheelDrive.evaluate(BOTH, JOG, 0, 0, 0, 0, 1, 100, .01, 1, 1000, -.01);
+        assertEquals(100, slow.sideForce(), 1e-6);
+        var pivot = WheelDrive.evaluate(BOTH, JOG, 0, 1, 0, 0, 1, 100, .01, .1, 1000, 3);
+        assertEquals(0, pivot.sideForce(), 1e-6);
+        assertEquals(WheelDrive.Plan.ZERO, WheelDrive.evaluate(List.of(), JOG, 1, 0, 0, 0, 1, 100, .01, 1, 1000, 3));
+    }
+
+    @Test
     void lateralAssistUsesConfiguredShareOfCentripetalForce() {
         assertEquals(0.5 * 100 * 10 * 2, WheelDrive.lateralAssistForce(100, 10, 2, 0.5), 1e-9);
         assertEquals(0, WheelDrive.lateralAssistForce(100, 0, 2, 0.5));

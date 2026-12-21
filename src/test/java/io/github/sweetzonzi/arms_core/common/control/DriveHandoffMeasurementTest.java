@@ -17,11 +17,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
-
 import static org.junit.jupiter.api.Assertions.*;
 
-/** 隔离轮胎摩擦和动画，测量水平冲量在根和其余质量之间的分配，以及根关节的竖直弹性。 */
+/** 隔离轮胎摩擦和动画，测量水平冲量在根和其余质量之间的分配，以及根关节的竖直支撑。 */
 @Tag("measurement")
 class DriveHandoffMeasurementTest {
     private static final float DT = 0.01f;
@@ -42,7 +40,7 @@ class DriveHandoffMeasurementTest {
     }
 
     @Test
-    void driveSupportUsesWorldPositionRotationAndPhysicalDropLimit() {
+    void convexSweepUsesWorldPositionRotationAndPhysicalDropLimit() {
         var floor = new PhysicsRigidBody(new BoxCollisionShape(.5f), 0f);
         floor.setCollisionGroup(CollisionGroups.TERRAIN);
         floor.setPhysicsLocation(new Vector3f(2f, -.5f, 0f));
@@ -90,8 +88,8 @@ class DriveHandoffMeasurementTest {
         motion.add(root);
         motion.add(rest);
         controller.prePhysicsTick(DT, motion, root, constraint, com.jme3.math.Transform.IDENTITY,
-                0f, true, true, true, null, io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.DRIVE,
-                List.of(), ControllerState.ACTIVE);
+                0f, true, true, null, io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.DRIVE,
+                ControllerState.ACTIVE);
         float before = root.getLinearVelocity(null).x;
         space.update(DT, 0, 0);
         controller.sampleBody(motion, root);
@@ -110,11 +108,21 @@ class DriveHandoffMeasurementTest {
     }
 
     @Test
-    void springPreloadAndLift() {
-        float g = 9.81f;
-        assertEquals(0f, MechaCharacter.hipForce(MASS, 0f, 0f, g));
-        assertEquals(MASS * g, MechaCharacter.hipForce(MASS, 1f, 0f, g), 1e-4f);
-        assertEquals(-MASS * 0.25f * g, MechaCharacter.hipForce(MASS, -1f, -5f, g), 1e-4f);
-        assertEquals(0f, MechaCharacter.hipForce(MASS, 0.25f, -1f, g));
+    void driveHoldsHeightWithoutWheelContacts() {
+        var floor = new PhysicsRigidBody(new BoxCollisionShape(5f, .5f, 5f), 0f);
+        floor.setCollisionGroup(CollisionGroups.TERRAIN);
+        floor.setPhysicsLocation(new Vector3f(0f, -.5f, 0f));
+        space.addCollisionObject(floor);
+        var rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        float height = MechaControlAttr.DEFAULT.height() * .5f;
+        rig.setPhysicsLocation(new Vector3f(0f, height, 0f));
+        rig.driving = true;
+        rig.enter();
+        for (int i = 0; i < 200; ++i) {
+            rig.prePhysicsTick(DT);
+            space.update(DT, 0, 0);
+            assertTrue(rig.joint.isSupporting());
+            assertEquals(height, rig.root.getPhysicsLocation(null).y, .002f);
+        }
     }
 }

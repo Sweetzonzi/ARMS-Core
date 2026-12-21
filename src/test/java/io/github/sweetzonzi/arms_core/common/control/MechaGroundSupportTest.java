@@ -96,8 +96,9 @@ class MechaGroundSupportTest {
         }
     }
 
-    @Test
-    void activeWalkLiftsHalfSlabWithoutTurningTheRiseIntoVerticalSpeed() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void activeMotionLiftsHalfSlabWithoutTurningTheRiseIntoVerticalSpeed(boolean driving) {
         var shape = new CompoundCollisionShape();
         shape.addChildShape(new BoxCollisionShape(new Vector3f(20f, 0.5f, 20f)), new Vector3f(0f, -0.5f, 0f));
         shape.addChildShape(new BoxCollisionShape(new Vector3f(20f, 0.25f, 10f)),
@@ -105,78 +106,64 @@ class MechaGroundSupportTest {
         terrain(space, shape);
         rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
         rig.setPhysicsLocation(new Vector3f(0f, H, 0f));
+        rig.driving = driving;
         rig.enter();
         step();
         assertTrue(rig.isOnGround());
-        rig.root.setLinearVelocity(new Vector3f(0f, 0f, 3f));
+        // 台架的 DRIVE 没有动力轮。给足越过半砖的初动能，并按势能差核对末速。
+        float initialSpeed = 4f;
+        rig.root.setLinearVelocity(new Vector3f(0f, 0f, initialSpeed));
         rig.setMoveIntent(1f, 0f);
         boolean lifted = false;
         float maxVertical = 0f;
-        for (int i = 0; i < 12; i++) {
+        float lastY = H;
+        boolean intermediate = false;
+        boolean preview = false;
+        for (int i = 0; i < 38; i++) {
             rig.prePhysicsTick(DT);
+            float rootY = rig.root.getPhysicsLocation(null).y;
+            assertTrue(rootY - lastY < 0.055f, "半砖应分多步抬升，单步高度差 " + (rootY - lastY));
+            assertEquals(H + rig.getSmoothGroundY(), rootY, 0.002f);
+            assertEquals(rig.getSmoothGroundY() + rig.getMinRootHeight(), rig.getLastMinRootY(), 1e-5f);
+            preview |= rig.getGroundY() < 0.001f && rig.getSmoothGroundY() > 0.001f;
+            intermediate |= rig.getGroundY() > 0.49f && rootY < H + 0.25f;
+            lastY = rootY;
             lifted |= rig.isSteppedUpThisStep();
             var velocity = rig.root.getLinearVelocity(null);
             maxVertical = Math.max(maxVertical, velocity.y);
             space.update(DT, 0, 0);
         }
-        assertTrue(lifted, "主动步行应越过半砖");
-        assertTrue(rig.root.getPhysicsLocation(null).y > H + 0.4f, "脚底应落到半砖顶面");
-        assertTrue(rig.getLinearVelocity(null).z > 2.5f, "越障只改位置，不应抹掉水平前进速度");
+        assertTrue(lifted, "主动移动应越过半砖");
+        assertTrue(preview, "预抬不能提前改写当前支撑");
+        assertTrue(intermediate, "逻辑换层时身体仍在过渡");
+        assertEquals(H + 0.5f, rig.root.getPhysicsLocation(null).y, 0.002f);
+        float exitSpeed = rig.getLinearVelocity(null).z;
+        assertTrue(exitSpeed > 2f, "迈步不能直接抹掉前进速度");
+        if (driving) {
+            float expected = (float) Math.sqrt(initialSpeed * initialSpeed + rig.root.getGravity(null).y);
+            assertEquals(expected, exitSpeed, 0.03f);
+        }
         assertTrue(maxVertical < 0.5f, "迈步不得产生向上速度，实际 " + maxVertical);
     }
 
     @Test
-    void driveStepHintDoesNotMoveLogicalControllerAheadOfCurrentSupport() {
+    void driveDoesNotClimbWithoutInput() {
         terrain(space, floorAndStep(0f, 0.2f));
         rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
-        rig.offset = -0.15f;
         rig.driving = true;
+        rig.setPhysicsLocation(new Vector3f(-0.6f, H, 0f));
         rig.enter();
-        rig.warp(new Vector3f(-0.4f, H, 0f));
-        rig.root.setPhysicsLocation(new Vector3f(-0.4f, H + rig.offset, 0f));
-        rig.root.setLinearVelocity(new Vector3f(3f, 0.2f, 0f));
-
-        step();
-        assertTrue(rig.isSupported(), "台阶边缘仍由当前地面提供驱动支撑");
-        assertTrue(rig.isLastStepProbeAccepted(), "前探应识别台阶并生成髋弹簧目标");
-        assertEquals(0.2f, rig.getLastStepProbeTop(), 0.005f);
-        assertTrue(rig.getLastHipForce() > 0f, "髋弹簧应向台面提供辅助力");
-        assertEquals(0f, rig.getGroundY(), 0.001f, "前探不得覆盖当前支撑面");
-        var root = rig.root.getPhysicsLocation(null);
-        float rise = root.y - (H + rig.offset);
-        assertTrue(rise > 0f && rise < 0.01f, "本步车体只抬升了少许");
-        assertEquals(0f, rig.getBottomY(), 1e-5f, "圆柱仍代表当前承重位置");
-        rig.captureSyncState();
-        assertEquals(H, rig.syncState().centerAt(root).y, 1e-5f);
-    }
-
-    @Test
-    void driveLogicalControllerTracksHigherTreadWhileRootIsStillRising() {
-        terrain(space, floorAndStep(0f, 0.2f));
-        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
-        rig.setPhysicsLocation(new Vector3f(0.2f, H, 0f));
-        rig.driving = true;
-        rig.enter();
-        step();
-        assertFalse(rig.isLastStepProbeAccepted());
-        assertEquals(0.2f, rig.getGroundY(), 0.001f, "圆柱下扫已经命中台面");
-        var root = rig.root.getPhysicsLocation(null);
-        assertTrue(root.y < H + 0.01f, "髋部根零件仍在逐步上升");
-        assertEquals(0.2f, rig.getBottomY(), 1e-5f, "圆柱反映当前逻辑支撑目标");
-        rig.captureSyncState();
-        assertEquals(H + 0.2f, rig.syncState().centerAt(root).y, 1e-5f);
-
-        rig.driving = false;
-        step();
-        assertEquals(0.2f, rig.getBottomY(), 0.001f, "已确认的逻辑支撑位置在切换时保持连续");
-    }
-
-    @Test
-    void driveHipSpringUpwardForceIsLimitedToOneBodyWeight() {
-        float mass = 73f;
-        float gravity = 9.81f;
-        assertEquals(mass * gravity, MechaCharacter.hipForce(mass, 1f, 0f, gravity), 1e-4f);
-        assertEquals(-mass * 0.25f * gravity, MechaCharacter.hipForce(mass, -1f, -5f, gravity), 1e-4f);
+        rig.root.setLinearVelocity(new Vector3f(3f, 0f, 0f));
+        for (int i = 0; i < 20; i++) {
+            step();
+            assertTrue(rig.isSupported());
+            assertFalse(rig.isSteppedUpThisStep());
+            assertEquals(0f, rig.getGroundY(), 0.001f);
+            assertEquals(H, rig.getLastMinRootY(), 0.002f);
+        }
+        // floorAndStep 的立面在 X=0.05，圆柱前缘不得越界。
+        assertTrue(rig.root.getPhysicsLocation(null).x + MechaControlAttr.DEFAULT.radius() <= 0.051f);
+        assertEquals(0f, rig.root.getLinearVelocity(null).x, .001f);
     }
 
     private static CompoundCollisionShape halfSlabStairs() {
@@ -220,15 +207,17 @@ class MechaGroundSupportTest {
             "13.450234, -10.401510, -10.388021,  0.774751, 1.000000, 0.612391",
             "15.419232, -11.285821,  -7.155240,  6.930999, 0.000000, 1.228734"
     })
-    void crossingTreadRimPreservesHorizontalMomentum(float x, float z, float vx, float vz, float floor, float hip) {
+    void crossingTreadRimOnlyChangesMomentumByStepImpulse(float x, float z, float vx, float vz, float floor, float hip) {
         advanceOnStairs(halfSlabStairs(), x, z, vx, vz, floor, hip);
         assertTrue(rig.isSteppedUpThisStep());
         assertEquals(floor + 0.5f, rig.getBottomY(), 0.001f);
         var v = rig.root.getLinearVelocity(null);
-        assertEquals(vx, v.x, 0.001f);
+        var force = rig.getLastStepForce();
+        assertTrue(force.x >= 0f && force.x <= rig.getControllerMass() * 0.75f * -rig.root.getGravity(null).y);
+        assertEquals(vx + force.x * DT / rig.getControllerMass(), v.x, 0.001f);
         assertEquals(vz, v.z, 0.001f);
         var position = rig.root.getPhysicsLocation(null);
-        assertEquals(x + vx * DT, position.x, 0.0001f);
+        assertEquals(x + v.x * DT, position.x, 0.0001f);
         assertEquals(z + vz * DT, position.z, 0.0001f);
     }
 
@@ -248,7 +237,23 @@ class MechaGroundSupportTest {
         advanceOnStairs(stairs, x, -11.351241f, vx, 0f, 0f, H);
         assertEquals(clears, rig.isSteppedUpThisStep());
         assertEquals(clears ? 0.5f : 0f, rig.getBottomY(), 0.001f);
-        assertEquals(clears ? vx : 0f, rig.root.getLinearVelocity(null).x, 0.001f);
+        float dv = rig.getLastStepForce().x * DT / rig.getControllerMass();
+        assertEquals(clears ? vx + dv : 0f, rig.root.getLinearVelocity(null).x, 0.001f);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0.00012, true", "0.0015, true", "0.004, false"})
+    void rimRecheckAllowsOnlySolverTolerance(float shortfall, boolean supported) {
+        advanceOnStairs(halfSlabStairs(), 15.416f, -10.5f, -2f, 0f, 0f, H);
+        assertTrue(rig.isSteppedUpThisStep());
+        // 求解后腹部离上沿稍远。超过容差必须丢掉支撑，不能借用前探距离。
+        var center = rig.root.getPhysicsLocation(null);
+        center.x = 15f + MechaControlAttr.DEFAULT.radius() + shortfall;
+        rig.root.setPhysicsLocation(center);
+        step();
+        assertEquals(supported, rig.isSupported());
+        assertFalse(rig.isSteppedUpThisStep());
+        if (supported) assertTrue(rig.getSmoothGroundY() < 0.05f);
     }
 
     private PhysicsRigidBody approachSlab(float gap, float vx, float vy, float vz, float hip) {
@@ -292,7 +297,13 @@ class MechaGroundSupportTest {
             assertFalse(rig.isSteppedUpThisStep(), "同一台阶只能抬升一次");
             assertTrue(rig.root.getLinearVelocity(null).y < 0.5f);
         }
-        assertTrue(rig.root.getPhysicsLocation(null).x < 14f);
+        if (Math.abs(vx) > Math.abs(vz)) {
+            assertTrue(rig.root.getPhysicsLocation(null).x < 14f);
+        } else {
+            // 几乎沿棱横移，跨棱动能不足时允许停在边沿，不能消耗沿棱的速度来爬升。
+            assertTrue(rig.root.getPhysicsLocation(null).x < 14.4f);
+            assertTrue(rig.root.getPhysicsLocation(null).z > -9f);
+        }
     }
 
     @Test
@@ -428,7 +439,7 @@ class MechaGroundSupportTest {
         rig.driving = true;
         rig.root.setPhysicsLocation(new Vector3f(0f, H - 0.1f, 0f));
         rig.prePhysicsTick(DT);
-        assertTrue(rig.getLastHipForce() > 0f, "active DRIVE must produce hip assistance");
+        assertTrue(rig.joint.isSupporting(), "行驶应由根约束承重");
         assertFalse(rig.joint.isSuspended());
 
         rig.setMoveIntent(1f, 0f);
@@ -437,7 +448,7 @@ class MechaGroundSupportTest {
         rig.clearActiveControl();
         rig.prePhysicsTick(DT);
         assertTrue(rig.joint.isSuspended(), "disabled controller must free all root axes");
-        assertEquals(0f, rig.getLastHipForce());
+        assertFalse(rig.isMinRootHeightValid());
         assertEquals(0f, rig.getLastAppliedForce().lengthSquared());
         assertEquals(0, rig.getLastEffectiveLoad());
         assertFalse(rig.isSteppedUpThisStep());

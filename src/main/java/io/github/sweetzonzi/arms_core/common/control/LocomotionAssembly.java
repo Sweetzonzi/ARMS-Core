@@ -1,7 +1,5 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
-import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent;
-import com.jme3.bullet.collision.shapes.ConvexShape;
 import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape;
 import com.jme3.bullet.collision.shapes.MultiSphere;
@@ -86,14 +84,13 @@ public final class LocomotionAssembly {
         }
     }
 
-    private record Support(Node node, int modes, SupportShape shape) {}
+    private record Support(Node node, int modes, SupportShape shape, long hitBoxId) {}
 
     /** 按部件归组，多个支持轮分摊同一条腿的出力，力臂取有效轮心的平均值。 */
     private record WheelLeg(Node root, LegDriveAttr attr, List<Support> wheels) {}
 
-    private final List<DriveSupport> driveSupports = new ArrayList<>();
     private final List<WheelLeg> wheelLegs = new ArrayList<>();
-    private final List<WheelDrive.Leg> groundedLegs = new ArrayList<>();
+    private final List<WheelDrive.Leg> poweredLegs = new ArrayList<>();
     private final Transform wheelPose = new Transform();
     private final Vector3f wheelCenter = new Vector3f();
 
@@ -122,7 +119,6 @@ public final class LocomotionAssembly {
         members.clear();
         supports.clear();
         wheelLegs.clear();
-        driveSupports.clear();
         order = new Node[tree.order().size()];
         for (var source : tree.order()) {
             var node = new Node(source, order);
@@ -160,85 +156,16 @@ public final class LocomotionAssembly {
         boolean wheel = "wheel".equals(part.attr.hitBoxes.get(name).shapeType);
         var shape = (CompoundCollisionShape) part.body.getCollisionShape();
         int before = supports.size();
-        int index = -1;
         for (var child : shape.listChildren()) {
-            index++;
             long id = child.getShape().nativeId();
             if (!name.equals(part.attr.getHitBoxName(id))) continue;
             if (wheel && !part.isWheelSurface(id)) continue;
             var geometry = SupportShape.from(child, wheel ? part.getWheelRadius(id) : 0f);
-            var bound = new Support(node, mask, geometry);
+            var bound = new Support(node, mask, geometry, id);
             supports.add(bound);
-            if (LocomotionMode.DRIVE.availableIn(mask)) {
-                if (wheel) wheels.add(bound);
-                driveSupports.add(new DriveSupport(part, index, name, geometry, child));
-            }
+            if (wheel && LocomotionMode.DRIVE.availableIn(mask)) wheels.add(bound);
         }
         if (before == supports.size()) throw new IllegalArgumentException("找不到支撑形状 " + name);
-    }
-
-    /** 支撑子形状保留在刚体局部系，世界变换只在物理线程按当前实际姿态更新。 */
-    static final class DriveSupport {
-        final SubPart part;
-        final int index;
-        final String name;
-        final SupportShape shape;
-        final ConvexShape convex;
-        final Transform local;
-        final Transform world = new Transform();
-        final Matrix4f pose = new Matrix4f();
-        final Vector3f center = new Vector3f();
-        final Quaternion rotation = new Quaternion();
-        float soleY;
-        boolean sampled;
-        boolean hadContact;
-        GroundProbe.Contact contact;
-
-        DriveSupport(SubPart part, int index, String name, SupportShape shape, ChildCollisionShape child) {
-            this.part = part;
-            this.index = index;
-            this.name = name.replaceAll("[^a-zA-Z0-9_.-]", "_");
-            this.shape = shape;
-            convex = (ConvexShape) child.getShape();
-            local = new Transform(child.copyOffset(null), child.copyRotation(null));
-        }
-
-        void sample() {
-            part.body.getTransform(world);
-            var p = world.getTranslation();
-            var q = world.getRotation();
-            MyQuaternion.rotate(q, local.getTranslation(), center).addLocal(p);
-            q.mult(local.getRotation(), rotation);
-            pose.translationRotate(p.x, p.y, p.z, q.getX(), q.getY(), q.getZ(), q.getW());
-            soleY = shape.lowestY(pose);
-        }
-    }
-
-    List<DriveSupport> driveSupports() { return driveSupports; }
-
-    /** 只复制接触几何。原生接触点在窄相回调返回后可能失效。 */
-    public void collectDriveContact(PhysicsBodyEvent.Collide.Processed event) {
-        for (var support : driveSupports) {
-            if (support.part.body != event.getO1() || support.index != event.getO1Point().getTriangleIndex()) continue;
-            support.contact = GroundProbe.contact(event, support.contact);
-        }
-    }
-
-    /** 仅供录制使用。每个子形状的高度和窄相接触分别记录，停用的支撑件不沿用上一步数据。 */
-    public String driveDiagnostics() {
-        var out = new StringBuilder();
-        int index = 0;
-        for (var support : driveSupports) {
-            String key = "|support_" + index++;
-            out.append(key).append("_name=").append(support.name)
-                    .append(key).append("_y=").append(support.sampled ? support.soleY : Float.NaN)
-                    .append(key).append("_contact=").append(support.hadContact);
-        }
-        return out.toString();
-    }
-
-    public void clearDriveContacts() {
-        for (var support : driveSupports) support.contact = null;
     }
 
     /** 关节连通决定质量与几何，完好的路径决定主动能力。环路中一条路径损坏仍可经另一条供能。 */
@@ -272,29 +199,29 @@ public final class LocomotionAssembly {
     }
 
     /**
-     * 读取物理步已确认的轮履支撑。动画几何只预测站高，牵引力臂取实际刚体位置。
+     * 按有效动力路径和轮胎几何筛选轮组，牵引力臂取实际刚体位置。整机的接地许可由控制器判定。
      * @param com 连通装配质心（m）
      * @param forward 机体水平单位前轴
      * @return 本步有效的轮足列表，下次采样时复用
      */
-    List<WheelDrive.Leg> groundedWheels(Vector3f com, Vector3f forward) {
-        groundedLegs.clear();
+    List<WheelDrive.Leg> poweredWheels(Vector3f com, Vector3f forward) {
+        poweredLegs.clear();
         for (var leg : wheelLegs) {
             if (!leg.root.powered || leg.root.subPart.isDestroyed()) continue;
             double arm = 0;
             int count = 0;
             for (var wheel : leg.wheels) {
                 var part = wheel.node.subPart;
-                if (!wheel.node.powered || part.isDestroyed() || !part.isWheelSupported()) continue;
+                if (!wheel.node.powered || part.isDestroyed() || !part.getHitBox(wheel.hitBoxId).isActive()) continue;
                 part.body.getTransform(wheelPose);
                 MyQuaternion.rotate(wheelPose.getRotation(), wheel.shape.points[0], wheelCenter)
                         .addLocal(wheelPose.getTranslation());
                 arm += (wheelCenter.x - com.x) * forward.z - (wheelCenter.z - com.z) * forward.x;
                 count++;
             }
-            if (count > 0) groundedLegs.add(new WheelDrive.Leg(leg.attr, arm / count));
+            if (count > 0) poweredLegs.add(new WheelDrive.Leg(leg.attr, arm / count));
         }
-        return groundedLegs;
+        return poweredLegs;
     }
 
     /** 有闭环时分别求物理连通与完好路径。几何沿一条有效路径传递，供能可绕开受损节点。 */

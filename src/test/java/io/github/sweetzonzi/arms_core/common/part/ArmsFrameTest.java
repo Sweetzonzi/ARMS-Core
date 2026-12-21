@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.part;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
@@ -9,6 +10,36 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 素体解码约束：允许闭环，拒绝占点冲突和不可达成员。 */
 class ArmsFrameTest {
+    @Test
+    void firstPersonOffsetIsOptionalAndSigned() {
+        var json = JsonParser.parseString("""
+                {"core":"torso","parts":{"torso":{"part":"arms_core:regular_torso"}},"connections":[]}
+                """).getAsJsonObject();
+        assertEquals(0.58f, ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().camera().firstPersonOffsetY());
+        var camera = new JsonObject();
+        json.add("camera", camera);
+        assertEquals(ArmsFrame.Camera.DEFAULT, ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow().camera());
+        for (float offset : new float[] {-0.25f, 0f, 1.75f}) {
+            camera.addProperty("first_person_offset_y", offset);
+            var frame = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
+            assertEquals(offset, frame.camera().firstPersonOffsetY());
+            var encoded = ArmsFrame.CODEC.encodeStart(JsonOps.INSTANCE, frame).getOrThrow();
+            assertEquals(frame, ArmsFrame.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow());
+        }
+    }
+
+    @Test
+    void rejectsInvalidCameraOffsets() {
+        var json = JsonParser.parseString("""
+                {"first_person_offset_y":"high"}
+                """).getAsJsonObject();
+        assertTrue(ArmsFrame.Camera.CODEC.parse(JsonOps.INSTANCE, json).isError());
+        for (float offset : new float[] {Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY, Float.MAX_VALUE}) {
+            json.addProperty("first_person_offset_y", offset);
+            assertTrue(ArmsFrame.Camera.CODEC.parse(JsonOps.INSTANCE, json).isError());
+        }
+    }
+
     @Test
     void preservesCyclesAndParallelEdges() {
         var json = JsonParser.parseString("""

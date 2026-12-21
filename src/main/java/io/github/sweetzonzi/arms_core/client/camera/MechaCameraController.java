@@ -27,7 +27,7 @@ import org.joml.Vector3f;
 
 import static io.github.sweetzonzi.arms_core.client.camera.CameraProfile.*;
 
-/** 本地后置镜头在客户端主线程维护观察角和跟随位置。 */
+/** 第一人称跟随呈现根位置，后置镜头独立维护观察角和跟随位置。 */
 @EventBusSubscriber(modid = ARMS.MOD_ID, value = Dist.CLIENT)
 public final class MechaCameraController {
     private static final boolean LATERAL_LOOK_AHEAD = false;
@@ -110,8 +110,11 @@ public final class MechaCameraController {
      * @return 有权接管后置镜头的机体，座位、设备视点和旁观时返回空
      */
     public static @Nullable ArmsCore activeCore(Minecraft mc) {
+        return mc.options.getCameraType() == CameraType.THIRD_PERSON_BACK ? controlledCore(mc) : null;
+    }
+
+    private static @Nullable ArmsCore controlledCore(Minecraft mc) {
         if (mc.player == null || mc.level == null || mc.getCameraEntity() != mc.player
-                || mc.options.getCameraType() != CameraType.THIRD_PERSON_BACK
                 || mc.player.isSpectator() || mc.player.isSleeping() || CameraController.shouldSuppressVanillaTurn() || CameraController.isOnBoard() || CameraController.isCameraMode()) return null;
         ArmsCore core = ((IArmsHost) mc.player).getControlledArmsCore();
         return core != null && MechaCoreRegistry.get(mc.level, core.getAssemblyId()) == core ? core : null;
@@ -191,6 +194,12 @@ public final class MechaCameraController {
         Camera camera = event.getCamera();
         if (camera != mc.gameRenderer.getMainCamera()) return;
         positioned = null;
+        if (mc.options.getCameraType() == CameraType.FIRST_PERSON && !camera.isDetached()
+                && camera.getEntity() == mc.player) {
+            current = null;
+            positionFirstPerson(mc, event);
+            return;
+        }
         ArmsCore core = activeCore(mc);
         if (core == null || !camera.isDetached() || camera.getEntity() != mc.player
                 || !core.lerpPresentationRootPosition((float) event.getPartialTick(), SAMPLE) || !SAMPLE.isFinite()) {
@@ -207,6 +216,16 @@ public final class MechaCameraController {
         current.lastTime = now;
         event.setCameraPos(current.update(mc, camera, center, dt));
         positioned = camera;
+    }
+
+    /** 与模型取同一帧的根位置。镜头高度沿世界竖直方向量取，角度沿用玩家视向。 */
+    private static void positionFirstPerson(Minecraft mc, ComputeCameraPosEvent event) {
+        ArmsCore core = controlledCore(mc);
+        if (core == null || !core.lerpPresentationRootPosition((float) event.getPartialTick(), SAMPLE)
+                || !SAMPLE.isFinite()) return;
+        var root = new Vec3(SAMPLE.x, SAMPLE.y, SAMPLE.z);
+        var offset = new Vec3(0, core.getCameraSettings().firstPersonOffsetY(), 0);
+        event.setCameraPos(root.add(offset.scale(clip(mc, root, offset))));
     }
 
     /** @return 本帧是否已成功应用机体机位 */
@@ -315,7 +334,7 @@ public final class MechaCameraController {
     /**
      * @param mc 提供世界和碰撞上下文的客户端
      * @param center 机体世界中心（格）
-     * @param offset 含肩偏、滞后和后退的世界位移（格）
+     * @param offset 从跟随点到目标机位的世界位移（格）
      * @return 最早碰撞前可用的路径比例，取值零到一
      */
     private static double clip(Minecraft mc, Vec3 center, Vec3 offset) {
