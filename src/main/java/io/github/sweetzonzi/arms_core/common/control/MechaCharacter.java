@@ -43,6 +43,8 @@ public class MechaCharacter extends PhysicsRigidBody {
     private static final float GROUND_WINDOW_ABOVE = 0.3f;
     private static final float GROUND_WINDOW_BELOW = 0.1f;
     private static final float GROUNDED_VERTICAL_SNAP = 0.5f;
+    /** 行驶时预留的向下伸展行程占当前装配目标站高的比例。 */
+    private static final float DRIVE_SUSPENSION_TRAVEL_RATIO = 0.2f;
     private static final float STEP_PROBE_FORWARD = 1.2f;
     private static final float STEP_STAND_ON = 0.1f;
     private static final float STEP_FACE_MAX_UP = 0.3f;
@@ -561,7 +563,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         List<WheelDrive.Leg> wheels = active && driving && canDrive && wheelInput != null
                 ? wheelInput.assembly.poweredWheels(comStart, wheelInput.forward) : List.of();
         boolean powered = canDrive && (wheelInput == null || !wheels.isEmpty());
-        prepareSteps(adapt && powered, stepHeight, rootY);
+        prepareSteps(adapt && powered, driving, stepHeight, rootY);
         updateGround(dt, motion, canSupport, supported);
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
@@ -643,7 +645,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     }
 
     /** 下行必须从上一已确认的静态支撑出发。被动移动不能发起下阶。 */
-    private void prepareSteps(boolean adapt, float stepHeight, float rootY) {
+    private void prepareSteps(boolean adapt, boolean driving, float stepHeight, float rootY) {
         lowerTreadY = Float.NaN;
         if (!adapt || !supported || deckSupport != null || stepHeight <= STEP_RISE_MIN) {
             resetStepProfile();
@@ -655,22 +657,35 @@ public class MechaCharacter extends PhysicsRigidBody {
                 && velocity.y <= SupportHeight.MAX_SPEED + GROUNDED_VERTICAL_SNAP;
         boolean descending = speed > EPSILON && (velocity.y <= GROUNDED_VERTICAL_SNAP || extending)
                 && !jumpHeld && !isBoosting();
-        stepProfile.validate(center, stepHeight);
+        stepProfile.validate(center, stepHeight, driving && descending ? velocity : null);
         // 制动距离可能跨越多级。只要仍沿上一次主动进入的楼梯向下走，就逐级复核相邻踏面。
         boolean continuing = descentEdge != null && velocity.x * descentEdge.nx() + velocity.z * descentEdge.nz() > 0f;
         if (!descending || !(continuing || propellingAlong(velocity.x, velocity.z))) {
             descentEdge = null;
             return;
         }
-        stepProfile.observeDrop(center, velocity.x / speed, velocity.z / speed, groundY, stepHeight);
+        float suspensionTravel = driving ? Math.max(0f, getPoseRootHeight()) * DRIVE_SUSPENSION_TRAVEL_RATIO
+                : Float.NaN;
+        stepProfile.observeDrop(center, velocity, speed, groundY, stepHeight, gravity, suspensionTravel);
         var edge = stepProfile.descent(velocity, groundY);
         // 足底后缘离开上一级后，当前过渡区还有一小段。仅保留探测方向，不沿用旧落点。
         if (edge != null || !continuing || !stepProfile.active()) descentEdge = edge;
         if (edge != null && edge.distance(center) < 0f) {
-            lowerTreadY = edge.lowY();
+            // 够不到时只复核上沿，后缘一离开便由常规离地和落地逻辑接手。
+            if (!edge.outOfReach()) lowerTreadY = edge.lowY();
             // 下行时同样复核仍覆盖上一级的后缘，避免把圆柱倒角当成一段陡坡。
             stepRim = new Vector3f(-edge.nx() * controlAttr.radius(), 0f, -edge.nz() * controlAttr.radius());
         }
+    }
+
+    /** 当前下阶的预测伸展需求（m）。无行驶下阶记录时返回 NaN。 */
+    public float getRequiredDropExtension() {
+        return descentEdge == null ? Float.NaN : descentEdge.requiredExtension();
+    }
+
+    /** 本级入口处的可用伸展行程（m）。无行驶下阶记录时返回 NaN。 */
+    public float getDropSuspensionTravel() {
+        return descentEdge == null ? Float.NaN : descentEdge.suspensionTravel();
     }
 
     /** 两种模式都只对静态阶差平移装配体。普通地面、斜面和动态甲板继续使用原有支撑解算。 */

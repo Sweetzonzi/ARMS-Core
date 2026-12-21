@@ -24,7 +24,7 @@ import java.util.HashMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
-/** 验证双足与轮足装配在真实半砖上的换层和连续承重。 */
+/** 验证半砖上行、步行贴阶下行和轮足高速驶出后的离地与落地。 */
 @GameTestHolder(ARMS.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class StepProfileGameTest {
@@ -69,7 +69,7 @@ public final class StepProfileGameTest {
         class Trace {
             int step, rises;
             float lastRootY = Float.NaN, lastSmoothY;
-            boolean up, down;
+            boolean up, down, predicted, airborne, confirmed, landed;
 
             void schedule() {
                 physics.submitDelayedTask(PPhase.POST, 1, () -> {
@@ -92,30 +92,49 @@ public final class StepProfileGameTest {
                 var root = core.getRootSubPart().body.getPhysicsLocation(null);
                 float ground = body.getGroundY() - start.getY();
                 float smooth = body.getSmoothGroundY() - start.getY();
-                if (body.isLastDriving() != driving || !Float.isFinite(body.getLastMinRootY())
-                        || driving && body.getTractionLegCount() != 2) {
-                    finished.complete("模式、根支撑或动力轮腿异常 " + step + " " + body.getGroundProbeTrace());
-                    return;
-                }
-                if (!body.isSupported() || !Float.isFinite(smooth) || !Float.isFinite(root.y)
-                        || Math.abs(root.y - lastRootY) > 0.15f || Math.abs(smooth - lastSmoothY) > 0.12f) {
-                    finished.complete("支撑中断或身体突跳 " + step + " " + root + " previousRootY=" + lastRootY
-                            + " ground=" + ground + " smooth=" + smooth + " " + body.getGroundProbeTrace());
+                if (body.isLastDriving() != driving || !Float.isFinite(root.y) || Math.abs(root.y - lastRootY) > .15f) {
+                    finished.complete("模式异常或身体突跳 " + step + " " + root + " previousRootY=" + lastRootY);
                     return;
                 }
                 lastRootY = root.y;
+                if (!body.isSupported()) {
+                    if (!driving || !predicted || landed || root.z < spawn.z + 4.5f || step >= 550
+                            || Float.isFinite(smooth) || Float.isFinite(body.getLastMinRootY())
+                            || body.getTractionLegCount() != 0 || body.getLastStepForce().lengthSquared() != 0f) {
+                        finished.complete("意外离地或腾空时仍有地面作用 " + step + " " + root + " " + body.getGroundProbeTrace());
+                        return;
+                    }
+                    airborne = true;
+                    confirmed |= body.isAirConfirmed();
+                    return;
+                }
+                boolean touchingDown = airborne && !landed;
+                if (touchingDown) landed = confirmed && body.getLandingSpeed() > 1f && Math.abs(ground) < .01f;
+                if (!Float.isFinite(body.getLastMinRootY()) || !Float.isFinite(smooth)
+                        || driving && body.getTractionLegCount() != 2
+                        || (touchingDown ? !landed : Math.abs(smooth - lastSmoothY) > .12f)) {
+                    finished.complete("承重、动力轮腿或落地异常 " + step + " " + root + " " + body.getGroundProbeTrace());
+                    return;
+                }
+                if (body.getRequiredDropExtension() > body.getDropSuspensionTravel()) {
+                    predicted = true;
+                    if (smooth < .49f || body.getLastStepForce().lengthSquared() != 0f) {
+                        finished.complete("驶出上沿前不应预降或获得下坡助力 " + step + " " + root);
+                        return;
+                    }
+                }
                 lastSmoothY = smooth;
                 if (body.isSteppedUpThisStep()) rises++;
                 if (ground > 0.49f && smooth > 0.1f && smooth < 0.4f) {
                     if (root.z < spawn.z + 3f) up = true;
                     else down = true;
                 }
-                if (root.z > spawn.z + 6f || step == 550) {
+                if ((root.z > spawn.z + 6f && (!driving || landed)) || step >= 550) {
                     core.writeConditionSnapshot(idle);
                     boolean crossed = root.z > spawn.z + 6f && Math.abs(ground) < 0.01f
-                            && Math.abs(smooth) < 0.01f && up && down && rises == 1;
+                            && Math.abs(smooth) < 0.01f && up && (driving ? landed : down) && rises == 1;
                     finished.complete(crossed ? "" : "未连续走完半砖 " + root
-                            + " rises=" + rises + " up=" + up + " down=" + down);
+                            + " rises=" + rises + " up=" + up + " down=" + down + " landed=" + landed);
                 }
             }
         }

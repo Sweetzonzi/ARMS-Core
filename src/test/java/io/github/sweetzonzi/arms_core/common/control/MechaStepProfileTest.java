@@ -112,7 +112,7 @@ class MechaStepProfileTest {
 
     /** 只给一次初速度，持续给定通行方向，台架禁用主动加速。检查真实动能变化。 */
     @ParameterizedTest
-    @CsvSource({"false, 5", "false, -5", "true, 5", "true, -5"})
+    @CsvSource({"false, 5", "false, -5", "true, 5", "true, -4"})
     void stepExchangesHorizontalKineticAndPotentialEnergy(boolean driving, float vx) {
         stairs(1, 1f, .5f);
         boolean up = vx > 0f;
@@ -209,8 +209,9 @@ class MechaStepProfileTest {
     @ParameterizedTest
     @CsvSource({"false, 0", "false, 1", "true, 0", "true, 1"})
     void brakingCanSpanSuccessiveDrops(boolean driving, float intent) {
-        stairs(4, 1f, .5f);
-        start(3.8f, 2f);
+        float rise = driving ? .25f : .5f;
+        stairs(4, 1f, rise);
+        start(3.8f, 4f * rise);
         rig.driving = driving;
         for (int i = 0; i < 10; ++i) tick(-8f, 0f);
         rig.setMoveIntent(new WorldDirection(intent, 0f));
@@ -306,7 +307,7 @@ class MechaStepProfileTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"0.5, 7", "0.5, -7", "0.125, 7", "0.125, -7", "1.0, 4", "1.0, -4"})
+    @CsvSource({"0.5, 7", "0.5, -4", "0.125, 7", "0.125, -7", "1.0, 4", "1.0, -2.4"})
     void driveKeepsSupportAcrossStairs(float height, float speed) {
         stairs(4, 1f, height);
         boolean up = speed > 0;
@@ -329,7 +330,7 @@ class MechaStepProfileTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false, 0.5", "true, 0.5", "true, 0.125"})
+    @CsvSource({"false, 0.5", "true, 0.35", "true, 0.125"})
     void extendingLegsCanStillTransferToTheNextTread(boolean driving, float rise) {
         stairs(2, 1f, rise);
         start(1.8f, 2 * rise);
@@ -345,6 +346,115 @@ class MechaStepProfileTest {
         }
         assertTrue(extendingAtDrop, this::sample);
         assertEquals(0f, rig.getSmoothGroundY(), 0.002f);
+    }
+
+    /** 高速下阶要先驶出上沿，再由 Bullet 处理自由落体。落地前不得获得坡向助力。 */
+    @ParameterizedTest
+    @CsvSource({"0.5, 7", "1.0, 5", "0.5, 5"})
+    void fastDriveLeavesUpperTreadAndLandsOnce(float rise, float speed) {
+        stairs(1, 1f, rise);
+        start(1f, rise);
+        rig.driving = true;
+        rig.setMoveIntent(new WorldDirection(-1f, 0f));
+        rig.root.setLinearVelocity(new Vector3f(-speed, 0f, 0f));
+        float gravity = -rig.root.getGravity(null).y;
+        boolean predicted = false, confirmed = false, landed = false;
+        int airborneSteps = 0;
+        for (int i = 0; i < 85; ++i) {
+            float x = rig.root.getPhysicsLocation(null).x;
+            advance();
+            assertEquals(0f, rig.getLastStepForce().length(), .001f, this::sample);
+            assertEquals(-speed, rig.root.getLinearVelocity(null).x, .002f, this::sample);
+            if (!rig.isSupported()) {
+                assertFalse(landed, this::sample);
+                assertTrue(x < -.37f, this::sample);
+                assertFalse(rig.joint.isSupporting());
+                assertFalse(rig.isMinRootHeightValid());
+                assertTrue(Float.isNaN(rig.getSmoothGroundY()), this::sample);
+                assertEquals(-gravity * DT * ++airborneSteps, rig.root.getLinearVelocity(null).y, .01f, this::sample);
+                confirmed |= rig.isAirConfirmed();
+            } else if (airborneSteps == 0) {
+                predicted |= rig.getRequiredDropExtension() > rig.getDropSuspensionTravel();
+                assertEquals(rise, rig.getSmoothGroundY(), .003f, this::sample);
+                assertEquals(H + rise, rig.root.getPhysicsLocation(null).y, .004f, this::sample);
+            } else {
+                if (!landed) assertTrue(rig.getLandingSpeed() > 2f, this::sample);
+                landed = true;
+                assertTrue(rig.joint.isSupporting());
+                assertEquals(0f, rig.getSmoothGroundY(), .003f, this::sample);
+            }
+        }
+        assertTrue(predicted && confirmed && landed, this::sample);
+        assertEquals(Math.sqrt(2f * rise / gravity), airborneSteps * DT, .025, this::sample);
+    }
+
+    @Test void suspensionBridgesTheDeficitAndIgnoresTangentialSpeed() {
+        stairs(1, 1f, .5f);
+        start(.8f, .5f);
+        rig.driving = true;
+        boolean extended = false;
+        for (int i = 0; i < 40; ++i) {
+            tick(-4f, 7f);
+            assertTrue(rig.isSupported(), this::sample);
+            if (Float.isFinite(rig.getRequiredDropExtension())) {
+                assertEquals(.5f - 9.81f / 32f, rig.getRequiredDropExtension(), .003f);
+                assertEquals(.24f, rig.getDropSuspensionTravel(), .001f);
+                extended = true;
+            }
+        }
+        assertTrue(extended);
+        assertEquals(0f, rig.getSmoothGroundY(), .002f);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, false", "-0.4, true"})
+    void availableTravelScalesWithEntryStance(float offset, boolean expectAir) {
+        stairs(1, 1f, .5f);
+        start(.8f, .5f);
+        rig.driving = true;
+        rig.offset = offset;
+        for (int i = 0; i < 60; i++) tick(0f, 0f);
+        boolean airborne = false;
+        for (int i = 0; i < 36; i++) {
+            tick(-4f, 0f);
+            airborne |= !rig.isSupported();
+            // 入阶后改变站高，已选择的这一阶不能切换轨迹。
+            if (i == 12) rig.offset = -.4f - offset;
+            if (Float.isFinite(rig.getDropSuspensionTravel())) {
+                assertEquals((H + offset) * .2f, rig.getDropSuspensionTravel(), .001f);
+            }
+        }
+        assertEquals(expectAir, airborne, this::sample);
+    }
+
+    @Test void switchingToWalkBeforeTheDropRestoresTracking() {
+        stairs(1, 1f, .5f);
+        start(.8f, .5f);
+        rig.driving = true;
+        for (int i = 0; i < 6; ++i) tick(-7f, 0f);
+        assertTrue(rig.getRequiredDropExtension() > rig.getDropSuspensionTravel());
+        rig.driving = false;
+        for (int i = 0; i < 24; ++i) {
+            tick(-7f, 0f);
+            assertTrue(rig.isSupported(), this::sample);
+            assertTrue(Float.isNaN(rig.getDropSuspensionTravel()));
+        }
+        assertEquals(0f, rig.getSmoothGroundY(), .002f);
+    }
+
+    @Test void stoppingBeforeRimCancelsFastDeparture() {
+        stairs(1, 1f, .5f);
+        start(.8f, .5f);
+        rig.driving = true;
+        for (int i = 0; i < 7; ++i) tick(-8f, 0f);
+        assertTrue(rig.getRequiredDropExtension() > rig.getDropSuspensionTravel());
+        for (int i = 0; i < 20; ++i) tick(0f, 0f);
+        assertEquals(.5f, rig.getSmoothGroundY(), .002f);
+        for (int i = 0; i < 60; ++i) {
+            tick(-2f, 0f);
+            assertTrue(rig.isSupported(), this::sample);
+        }
+        assertEquals(0f, rig.getSmoothGroundY(), .002f);
     }
 
     @Test void jumpInterruptsTheTransitionBeforeAnyExtraDisplacement() {

@@ -310,6 +310,8 @@ public final class MechaTelemetry {
                 controller.isLastDriving() ? "DRIVE" : "WALK",
                 dtText, warped + "/" + controller.isSteppedUpThisStep(),
                 controller.getGroundProbeTrace().toCsv() + "|traction_legs=" + controller.getTractionLegCount()
+                        + "|drop_extension=" + controller.getRequiredDropExtension()
+                        + "|suspension_travel=" + controller.getDropSuspensionTravel()
                         + "|step_force_x=" + controller.getLastStepForce().x
                         + "|step_force_z=" + controller.getLastStepForce().z
                         + "|ground_y=" + controller.getGroundY() + "|smooth_ground_y=" + controller.getSmoothGroundY()

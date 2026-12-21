@@ -26,12 +26,16 @@ final class StepProfile {
     private final Vector3f to = new Vector3f();
     private final Vector3f normal = new Vector3f();
 
-    record Edge(float x, float z, float nx, float nz, float lowY, float highY) {
+    /** 下阶所需和可用的悬挂伸展量（m）在进入这一级时确定，避免在过渡中反复切换。 */
+    record Edge(float x, float z, float nx, float nz, float lowY, float highY,
+                float requiredExtension, float suspensionTravel) {
         float distance(Vector3f center) {
             return (x - center.x) * nx + (z - center.z) * nz;
         }
 
         float rise() { return highY - lowY; }
+
+        boolean outOfReach() { return requiredExtension > suspensionTravel; }
     }
 
     StepProfile(PhysicsSpace space, float radius) {
@@ -55,29 +59,37 @@ final class StepProfile {
                         float lowY, float highY) {
         float x = center.x + gap * dx - radius * face.x;
         float z = center.z + gap * dz - radius * face.z;
-        return remember(center, x, z, face.x, face.z, lowY, highY);
+        return remember(center, x, z, face.x, face.z, lowY, highY, Float.NaN, Float.NaN);
     }
 
     private boolean remember(Vector3f center, float x, float z, float nx, float nz,
-                             float lowY, float highY) {
+                             float lowY, float highY, float requiredExtension, float suspensionTravel) {
         for (var edge : edges) {
             // 相邻采样在同一立面上时沿用棱线，避免位置漂移。
             if (Math.abs(edge.highY - highY) <= TOLERANCE && edge.nx * nx + edge.nz * nz > 0.98f
                     && Math.abs((x - edge.x) * nx + (z - edge.z) * nz) < 0.05f) return true;
         }
-        var edge = new Edge(x, z, nx, nz, lowY, highY);
+        var edge = new Edge(x, z, nx, nz, lowY, highY, requiredExtension, suspensionTravel);
         if (!covered(edge, center, edge.distance(center))) return false;
         edges.add(edge);
         return true;
     }
 
-    /** 从低侧回看实心立面，核实紧邻棱线的两个踏面。远处的坑底或对岸不能连接两层。 */
-    void observeDrop(Vector3f center, float dx, float dz, float highY, float stepHeight) {
+    /**
+     * 从低侧回看实心立面，核实紧邻棱线的两个踏面。远处的坑底或对岸不能连接两层。
+     * @param suspensionTravel 行驶可用的向下伸展量（m），步行时传 NaN
+     */
+    void observeDrop(Vector3f center, Vector3f velocity, float speed, float highY, float stepHeight,
+                     float gravity, float suspensionTravel) {
+        float dx = velocity.x / speed, dz = velocity.z / speed;
         // 圆柱后缘仍压着上一级时，前方可能已经出现另一条棱。沿已知相邻面继续预览。
         for (var edge : edges) {
             float along = dx * edge.nx + dz * edge.nz;
             if (Math.abs(highY - edge.highY) <= TOLERANCE && along > 0f
-                    && edge.distance(center) < reach * along) highY = edge.lowY;
+                    && edge.distance(center) < reach * along) {
+                if (edge.outOfReach()) return;
+                highY = edge.lowY;
+            }
         }
         float wallY = highY - Math.min(stepHeight * 0.5f, 0.04f);
         from.set(center.x + dx * reach, wallY, center.z + dz * reach);
@@ -96,16 +108,27 @@ final class StepProfile {
         float lowY = surfaceY(x + inset * nx, z + inset * nz, highY, highY - stepHeight);
         float drop = highY - lowY;
         if (drop > TOLERANCE && drop <= stepHeight + 0.001f) {
-            remember(center, x, z, nx, nz, lowY, highY);
+            // 按穿过整个平滑区的时间估算自由落差。沿棱速度、躯干起伏都不参与。
+            // WALK 不限制向下跟随。DRIVE 允许轮腿再向下伸展一段，但不扩大步高或探针窗口。
+            float required = Float.NaN;
+            if (Float.isFinite(suspensionTravel)) {
+                float across = velocity.x * nx + velocity.z * nz;
+                float time = 2f * reach / across;
+                required = Math.max(0f, drop - 0.5f * gravity * time * time);
+            }
+            remember(center, x, z, nx, nz, lowY, highY, required, suspensionTravel);
         }
     }
 
     /** 沿棱横移时重查当前横截面。两端均须仍然存在，不能凭记忆对已经拆掉的踏面施力。 */
-    void validate(Vector3f center, float stepHeight) {
+    void validate(Vector3f center, float stepHeight, @Nullable Vector3f driveVelocity) {
         for (int i = edges.size() - 1; i >= 0; i--) {
             var edge = edges.get(i);
             float d = edge.distance(center);
-            if (edge.rise() > stepHeight + 0.001f || d < -reach
+            // 在上沿停住、折返或退出行驶后，下一次接近时重新评估。
+            boolean cancelled = edge.outOfReach() && (driveVelocity == null
+                    || driveVelocity.x * edge.nx + driveVelocity.z * edge.nz <= 0f);
+            if (cancelled || edge.rise() > stepHeight + 0.001f || d < -reach
                     || d > reach || !covered(edge, center, d)) edges.remove(i);
         }
     }
@@ -145,6 +168,8 @@ final class StepProfile {
         downhill.zero();
         float y = groundY;
         for (var edge : edges) {
+            // 悬挂够不到低踏面时不预降身体，也不把这段势能兑换为水平动能。
+            if (edge.outOfReach()) continue;
             float d = edge.distance(center);
             float t = Math.clamp(0.5f + d / (2f * reach), 0f, 1f);
             float weight = t * t * (3f - 2f * t);
