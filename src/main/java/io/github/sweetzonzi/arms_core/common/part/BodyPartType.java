@@ -8,7 +8,7 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.attr.VariantAttr;
+import io.github.sweetzonzi.machine_max.common.mech.part.attr.VariantAttr;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.LinkedHashMap;

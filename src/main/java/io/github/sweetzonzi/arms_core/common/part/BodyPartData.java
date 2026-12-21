@@ -3,7 +3,7 @@ package io.github.sweetzonzi.arms_core.common.part;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartData;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.data.SubPartData;
+import io.github.sweetzonzi.machine_max.common.mech.part.data.SubPartData;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.Map;

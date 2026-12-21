@@ -3,7 +3,7 @@ package io.github.sweetzonzi.arms_core.common.part;
 import com.google.gson.JsonParser;
 import com.jme3.math.Transform;
 import com.mojang.serialization.JsonOps;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.data.ConnectionData;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.ConnectionData;
 import io.github.sweetzonzi.machine_max.util.data.PosRot;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;

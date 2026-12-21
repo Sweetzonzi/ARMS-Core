@@ -4,7 +4,7 @@ import com.jme3.bullet.joints.JointEnd;
 import com.jme3.bullet.joints.New6Dof;
 import com.jme3.bullet.joints.motors.MotorParam;
 import com.jme3.math.Transform;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.connector.AdvancedConnector;
+import io.github.sweetzonzi.machine_max.common.mech.part.connector.AdvancedConnector;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 

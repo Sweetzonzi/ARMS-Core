@@ -45,7 +45,7 @@ import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.presentation.PoseMotionBuffer;
 import io.github.sweetzonzi.machine_max.common.entity.MMVehicleEntity;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
 import io.github.sweetzonzi.machine_max.common.mech.ray.RayHit;
@@ -53,13 +53,13 @@ import io.github.sweetzonzi.machine_max.common.mech.ray.RayQueryContext;
 import io.github.sweetzonzi.machine_max.common.mech.ray.SubPartRayHit;
 import io.github.sweetzonzi.machine_max.common.mech.signal.ISignalSender;
 import io.github.sweetzonzi.machine_max.common.mech.signal.SignalTopology;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.RegularPartType;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPartHitDamage;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.collision.CollisionPostSettlement;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.connector.AbstractConnector;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.data.MMDamageExtensions;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.interact.HitBox;
+import io.github.sweetzonzi.machine_max.common.mech.part.regular.RegularPartType;
+import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.part.SubPartHitDamage;
+import io.github.sweetzonzi.machine_max.common.mech.part.collision.CollisionPostSettlement;
+import io.github.sweetzonzi.machine_max.common.mech.part.connector.AbstractConnector;
+import io.github.sweetzonzi.machine_max.common.mech.part.data.MMDamageExtensions;
+import io.github.sweetzonzi.machine_max.common.mech.part.interact.HitBox;
 import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import lombok.Getter;
 import lombok.Setter;
@@ -1360,7 +1360,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * （{@code ../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/level/PhysicsWorld.kt} 的
      * {@code PhysicsWorld.onContactConceived}），返回 {@code false} 即丢弃该接触点：接触点不进 manifold，
      * 求解器没有约束，也不触发 {@code Collide.Processed}——MM 的碰撞音效与 {@code part_collision} 伤害
-     * 都挂在那条路径上（{@code ../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/collision/CollisionHandler.java}
+     * 都挂在那条路径上（{@code ../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/part/collision/CollisionHandler.java}
      * 的 {@code CollisionHandler.onContactProcessed}）。判据每个接触点现算，与配对何时建立无关，
      * 因此上/下车立即生效。</p>
      *

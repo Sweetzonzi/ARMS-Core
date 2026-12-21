@@ -13,8 +13,8 @@ import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
+import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;

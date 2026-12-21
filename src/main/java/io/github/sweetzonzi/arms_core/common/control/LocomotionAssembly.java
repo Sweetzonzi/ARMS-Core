@@ -16,8 +16,8 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
 import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.connector.AdvancedConnector;
+import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.part.connector.AdvancedConnector;
 import jme3utilities.math.MyQuaternion;
 import org.joml.Matrix4f;
 

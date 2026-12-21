@@ -25,8 +25,8 @@ import lombok.Getter;
 import lombok.Setter;
 import org.jetbrains.annotations.Nullable;
 
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
+import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 
 import java.util.ArrayList;
 import java.util.List;

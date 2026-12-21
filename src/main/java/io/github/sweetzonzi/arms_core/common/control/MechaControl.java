@@ -18,7 +18,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
 import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
 import io.github.sweetzonzi.arms_core.util.control.GearResponse;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.IPartAssembly;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
 import jme3utilities.math.MyQuaternion;
 import lombok.Getter;
 import org.jetbrains.annotations.Nullable;

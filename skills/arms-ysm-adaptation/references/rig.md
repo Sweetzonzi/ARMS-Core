@@ -19,7 +19,7 @@ LeftLeg                            髋动画骨，属于躯干驱动端
 ```
 
 - 大腿侧驱动器读取 `left_knee_socket`。若把 `LeftLowerLeg` 本身列为大腿的结束骨骼，大腿就失去该定位点。肘部同理，`LeftForeArm` 留在上臂侧，手随小臂。采样逻辑见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/JointDriverSubsystem.java#onPostAnimationPhysicsTick`。
-- `start_bone` 包含自身，`end_bones` 排除指定骨及其后代。同一变体内其它下游 SubPart 的起点自动参与排除。跨 Part 共用整棵骨架时显式排除下级起点，例如躯干排除 `ARMS_LeftThigh`，保留 `LeftLeg`。见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/attr/SubPartAttr.java#filterBones` 和 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/attr/VariantAttr.java#computeAutoEndBones`。每个部件按过滤结果核对碰撞骨骼和连接定位点归属。
+- `start_bone` 包含自身，`end_bones` 排除指定骨及其后代。同一变体内其它下游 SubPart 的起点自动参与排除。跨 Part 共用整棵骨架时显式排除下级起点，例如躯干排除 `ARMS_LeftThigh`，保留 `LeftLeg`。见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/part/attr/SubPartAttr.java#filterBones` 和 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/part/attr/VariantAttr.java#computeAutoEndBones`。每个部件按过滤结果核对碰撞骨骼和连接定位点归属。
 - 母工程里 `<joint>_socket` 和 `<joint>_plug` 按关节基准对齐位置与轴向。父骨有预旋转时按两侧坐标系换算，局部角度可以非零。导出时用一个已知侧的 locator 核对坐标与旋转，避免手工重复镜像。独立工程需先转到装配空间再比较。
 
 ## 常规型轮足的选型

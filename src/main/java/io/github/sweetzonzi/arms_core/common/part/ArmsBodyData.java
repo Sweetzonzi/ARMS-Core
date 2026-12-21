@@ -7,7 +7,7 @@ import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartData;
 import io.github.sweetzonzi.machine_max.common.mech.part.PartFactory;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.data.ConnectionData;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.ConnectionData;
 import io.github.sweetzonzi.machine_max.util.data.PosRot;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.resources.ResourceLocation;

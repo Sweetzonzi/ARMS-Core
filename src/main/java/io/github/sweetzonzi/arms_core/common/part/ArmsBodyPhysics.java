@@ -8,7 +8,7 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame.Locomotion;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
-import io.github.sweetzonzi.machine_max.common.mech.vehicle.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import jme3utilities.math.MyMath;
 
 import java.util.Collection;
