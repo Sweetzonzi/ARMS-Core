@@ -6,8 +6,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
  * 每个驱动部件分别声明最大驱动力、超速反拖上限、松键制动力和三档空载速度。
  *
  * <p>三档共用同一个 {@code F_i} 与 {@code B_i}，只有零出力速度随档位变化。
- * 档位倍率不进入这里——{@code Gait#baseSpeedModifier} 只服务动画与既有的速度倍率消费者，
- * 不得乘进腿力或零载速度。
+ * 三档的零出力速度直接取自部件配置，逻辑步态只负责选档。
  *
  * <p>低速制动辅助 {@code brakeAssist} 在 0–1 之间：0 使用有限力制动，1 在低速区采用标准指数制动，
  * 中间值按比例混合。辅助范围由本 Part 的固定 {@code jogSpeed} 决定，不随当前档位变化。

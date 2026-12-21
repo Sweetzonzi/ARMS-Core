@@ -216,24 +216,30 @@ class GaitSubGraphsTest extends LogicStateMachineTestSupport {
     }
 
     // ═══════════════════════════════════════════════
-    // dodge 不写倍率：闪避不剥夺自主移动能力
+    // 各档共用姿态修正，闪避保留进入前的值
     // ═══════════════════════════════════════════════
 
-    /**
-     * 进入 dodge 不改变 {@code MOVE_SPEED_MODIFIER}。
-     * <p>
-     * 倍率缩放的是标准 WASD 控制力，而闪避是一次速度矢量赋值（{@code MechaCharacter.requestDodgeImpulse}），
-     * 两者量纲不同、互不干涉。因此冲刺中闪避必须保留 1.6 而不是掉到 0：掉到 0 会让闪避期间无法用
-     * 方向键移动，也会让闪避窗口内的稳态速率塌回常速。
-     * <p>
-     * 对照组是同一个图里的 stun：它写 0 且 {@code disableGaitInput()}，才是真正夺取控制权的状态。
-     */
+    @ParameterizedTest
+    @CsvSource({
+            "STAND, CREEP", "STAND, JOG", "STAND, SPRINT",
+            "CROUCH, CREEP", "CROUCH, JOG", "PRONE, CREEP", "PRONE, JOG"
+    })
+    void activeGaitsUseOnlyPostureScale(Posture posture, Gait gait) {
+        enterPosture(posture);
+        variables.set(ENERGY, 100f);
+        setMovement(true, gait == Gait.CREEP, gait == Gait.SPRINT, 1f);
+        progress(2);
+
+        assertEquals(gait, variables.get(GAIT));
+        assertEquals(posture.speedModifier(), variables.get(MOVE_SPEED_MODIFIER), 1.0e-6f);
+    }
+
     @Test
     void dodgePreservesTheSpeedModifierAndKeepsMoving() {
         enterSprint();
         float sprintModifier = variables.get(MOVE_SPEED_MODIFIER);
         assertEquals(Gait.SPRINT, variables.get(GAIT));
-        assertTrue(sprintModifier > 1f, "先决条件：冲刺倍率应大于常速，实际 " + sprintModifier);
+        assertEquals(1f, sprintModifier, 1.0e-6f);
 
         machine.broadcastEvent("dodge");
 

@@ -640,9 +640,9 @@ public class MechaControl {
         logStateChanges();
     }
 
-    /** 速度倍率缩放连续控制力，闪避冲量只在状态进入时投递一次，二者独立。 */
+    /** 姿态修正缩放连续控制力，闪避冲量只在状态进入时投递一次，二者独立。 */
     private void applyLogicOutput() {
-        // —— ① 速度倍率 ——
+        // —— ① 姿态控制力修正 ——
         Float speedMod = variables.get(MOVE_SPEED_MODIFIER);
         body.setMoveSpeedModifier(speedMod == null ? 1.0f : speedMod);
 
@@ -1030,10 +1030,7 @@ public class MechaControl {
     }
 
     /**
-     * 逻辑层本帧产出的移动速度修正系数。
-     * <p>
-     * 等于 {@code posture.speedModifier() × gait.baseSpeedModifier()}，由 gait 子机在进入
-     * 各状态时写入变量容器，并在同一步被推到控制器上（{@link #applyLogicOutput}）。
+     * 自主移动时的姿态控制力修正，闪避保留进入前的值，其余非驱动状态为零。
      * <p>
      * 读取注意：变量容器由物理线程写、本方法可能被主线程调用（调试与自检），因此读到的是
      * 最近一次物理步的结果。这是只读诊断用途，不要在物理决策中依赖它。

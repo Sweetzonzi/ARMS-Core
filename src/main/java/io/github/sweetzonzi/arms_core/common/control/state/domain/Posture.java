@@ -10,10 +10,8 @@ import org.jetbrains.annotations.Nullable;
  * 碰撞体尺寸、跳跃开关、基础移动速度上限、步高等。
  *
  * <p>
- * 最终移动速度修正系数 = {@code posture.speedModifier() × gait.baseSpeedModifier()}，
- * 它是**控制力的缩放系数**：稳态速率随之等比缩放，不是另设一道速度上限。
- * 例如：crouch(=0.3) + creep(=0.4) → 0.12，stand(=1.0) + sprint(=1.6) → 1.6。
- * KCC 直接读取 {@code ctrl.move_speed_modifier}，不需要查询 posture 或 gait。
+ * 自主移动时，{@link #speedModifier()} 经 {@code ctrl.move_speed_modifier} 调整控制力。
+ * 三档零出力速度由驱动部件定义。
  *
  * <p>
  * MoLang 侧通过 {@code ctrl.posture == 'stand'} 等条件读取，
@@ -78,6 +76,6 @@ public enum Posture {
         return null;
     }
 
-    /** 姿态基准速度倍率。最终 MOVE_SPEED_MODIFIER = speedModifier × gait.baseSpeedModifier */
+    /** 姿态对自主移动控制力的修正系数。 */
     public float speedModifier() { return speedModifier; }
 }

@@ -76,9 +76,7 @@ public final class MechaStateVariableKeys {
     // ═══════════════════════════════════════════════
 
     /**
-     * 移动速度修正系数（0.0 ~ 1.8）。
-     * 各姿态的 gait 状态进入时写入姿态特化倍率，
-     * KCC 每帧读取此值乘以 posture 基准速度。
+     * 自主移动使用姿态控制力修正，闪避保留原值，其余状态为零。
      */
     public static final StateVariableKey<Float> MOVE_SPEED_MODIFIER =
             key("arms_core:move_speed_modifier", 0f);

@@ -135,7 +135,7 @@ public final class MechaStateActions {
      * </ul>
      *
      * @param g         当前 gait 枚举值
-     * @param speedMod  姿态特化移动速度倍率（KCC 直接读取）
+     * @param speedMod  姿态控制力修正（KCC 直接读取）
      */
     public static StateAction gaitWithModifier(Gait g, float speedMod) {
         return new BatchWriteAction(gaitEntriesWithModifier(g, speedMod));
@@ -149,7 +149,7 @@ public final class MechaStateActions {
      *
      * @param variables 目标变量容器
      * @param g         当前 gait 枚举值
-     * @param speedMod  姿态特化移动速度倍率
+     * @param speedMod  姿态控制力修正
      */
     public static void writeGaitFlags(StateVariableContainer variables, Gait g, float speedMod) {
         writeAll(variables, gaitEntriesWithModifier(g, speedMod));
@@ -158,14 +158,7 @@ public final class MechaStateActions {
     /**
      * 只写入 gait 枚举与 one-hot 布尔，<b>不动</b> {@code MOVE_SPEED_MODIFIER}。
      * <p>
-     * 供 dodge 使用：倍率缩放的是标准 WASD 控制力（{@code MechaCharacter#controlForceScale()}），
-     * 而闪避是一次速度矢量赋值（{@code MechaCharacter#requestDodgeImpulse}），两者量纲不同、互不干涉。
-     * 因此进入 dodge 时保留进入前的倍率——冲刺中闪避不会掉回常速、站立闪避照常是全速，而闪避
-     * 期间仍然可以正常使用方向键（dodge 不是「夺取控制权」的状态；{@code stun} / {@code hard_land}
-     * 才是，它们另有 {@link #disableGaitInput()}）。
-     * <p>
-     * <b>这是 {@link #gaitWithModifier} 的不变量的唯一例外</b>，需要新增 gait 状态时不要「顺手补齐」
-     * 一个倍率写入：{@code Gait.DODGE} 的 {@code baseSpeedModifier()} 因此没有消费者。
+     * 闪避只施加一次冲量，方向输入沿用进入前的控制力修正。
      *
      * @param g 当前 gait 枚举值
      */

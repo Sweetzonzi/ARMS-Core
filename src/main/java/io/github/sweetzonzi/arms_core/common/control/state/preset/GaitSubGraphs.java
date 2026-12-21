@@ -18,13 +18,8 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  *
  * <p>
  * 所有姿态共用同一 {@link Gait} 词表，各姿态的 gait 图参数不同。
- * 进入每个 gait 状态时写入的 {@code move_speed_modifier} =
- * {@code posture.speedModifier() × gait.baseSpeedModifier()}，
- * 最终由 KCC 直接读取，无需关心各层枚举值。
- * <p>
- * <b>dodge 是唯一不写该键的状态</b>：它保留进入前的倍率，因为倍率缩放的是 WASD 控制力，而闪避是
- * 一次速度矢量赋值，两者互不干涉——闪避因此不剥夺自主移动能力。见
- * {@link MechaStateActions#gaitPreservingModifier}。
+ * 自主移动时只写入姿态的控制力修正，三档的动力差异由部件力速曲线决定。
+ * 闪避保留先前的修正，其余非驱动状态写零。
  *
  * <pre>
  * 各 posture 的 gait 支持范围：
@@ -162,10 +157,6 @@ public final class GaitSubGraphs {
     /**
      * 根据姿态参数构造 gait 状态机图。
      *
-     * <p>
-     * 写入 MOVE_SPEED_MODIFIER = posture.speedModifier × gait.baseSpeedModifier。
-     * KCC 每帧读此值，不查 posture 也不查 gait 名。
-     *
      * @param posture   姿态枚举（携带 speedModifier）
      * @param hasSprint 此姿态是否支持 sprint
      * @param hasHardLand 此姿态是否支持重落地恢复（仅 stand）
@@ -173,23 +164,12 @@ public final class GaitSubGraphs {
     private static StateMachineGraph buildGaitGraph(
             Posture posture, boolean hasSprint, boolean hasHardLand) {
 
-        float pSpeed = posture.speedModifier();
-
-        //  最终倍率 = 姿态基准 × gait 基准
-        //  dodge 不在此列：它保留进入前的倍率，见下方 setDodge
-        float idleMod   = 0f;
-        float creepMod  = Gait.CREEP.baseSpeedModifier()  * pSpeed;
-        float jogMod    = Gait.JOG.baseSpeedModifier()    * pSpeed;
-        float sprintMod = Gait.SPRINT.baseSpeedModifier() * pSpeed;
-
-        var setIdle     = MechaStateActions.gaitWithModifier(Gait.IDLE, idleMod);
-        var setCreep    = MechaStateActions.gaitWithModifier(Gait.CREEP, creepMod);
-        var setJog      = MechaStateActions.gaitWithModifier(Gait.JOG, jogMod);
-        var setSprint   = MechaStateActions.gaitWithModifier(Gait.SPRINT, sprintMod);
+        float postureScale = posture.speedModifier();
+        var setIdle     = MechaStateActions.gaitWithModifier(Gait.IDLE, 0f);
+        var setCreep    = MechaStateActions.gaitWithModifier(Gait.CREEP, postureScale);
+        var setJog      = MechaStateActions.gaitWithModifier(Gait.JOG, postureScale);
+        var setSprint   = MechaStateActions.gaitWithModifier(Gait.SPRINT, postureScale);
         var setDrift    = MechaStateActions.gaitWithModifier(Gait.DRIFT, 0f);
-        // dodge 刻意不写 MOVE_SPEED_MODIFIER：倍率缩放的是 WASD 控制力，闪避是一次速度矢量赋值，
-        // 两者互不干涉。闪避因此保留进入前的倍率，并且期间仍可正常使用方向键
-        // （见 MechaStateActions.gaitPreservingModifier）
         var setDodge    = MechaStateActions.gaitPreservingModifier(Gait.DODGE);
         var setStun     = MechaStateActions.gaitWithModifier(Gait.STUN, 0f);
         var setHardLand = MechaStateActions.gaitWithModifier(Gait.HARD_LAND, 0f);

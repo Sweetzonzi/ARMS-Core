@@ -555,11 +555,13 @@ D20 允许 `rootSubPart == null`，代价必须登记清楚，避免验收表出
 
 | 产出 | 落地位置 | 语义 | 验证方式 |
 |------|----------|------|----------|
-| 速度倍率 `MOVE_SPEED_MODIFIER`（= posture.speedModifier × gait.baseSpeedModifier） | `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaControl.java:534 @ cfe38ee` 读变量 → `MechaCharacter.java#setMoveSpeedModifier` 写入 → 在 `MechaCharacter.java#updateWalk` 里经 `MechaCharacter.java#controlForceScale` **缩放控制力**（地面与空中同一套系数） | 蹲伏 0.3、卧倒 0.1、硬直 0；稳态速率随倍率等比缩放（§3.12.1 下段）。**dodge 不写这一项**：闪避是一次速度矢量赋值而不是控制力，闪避期间保留进入前的倍率并仍可正常移动（`MechaStateActions.java#gaitPreservingModifier`） | 蹲伏倍率 0.3 下稳态速率 = 0.3 × 站立稳态速率 = 1.8 m/s，见 `MechaCharacterWalkPhysicsTest.java#moveSpeedModifierScalesTheEquilibriumSpeed`；dodge 不写倍率见 `GaitSubGraphsTest.java#dodgePreservesTheSpeedModifierAndKeepsMoving` |
+| 控制力修正 `MOVE_SPEED_MODIFIER` | `MechaControl#applyLogicOutput` → `MechaCharacter#setMoveSpeedModifier` → `controlForceScale` | 自主移动采用姿态值，闪避保留原值，其余非驱动状态写零 | `GaitSubGraphsTest#activeGaitsUseOnlyPostureScale` 和 `#dodgePreservesTheSpeedModifierAndKeepsMoving` |
 | 闪避 | `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaControl.java:534 @ cfe38ee` 在进入 dodge 的那一物理步调用 → `MechaCharacter.java#requestDodgeImpulse` 累加闪避冲量矢量 `I_dodge·u`（轴 `u` 由 `MechaControl.java#resolveDodgeDirection` 给出）→ `MechaCharacter.java#updateWalk` 在下一步按 `Δv = I_dodge / m` 换算后把水平速度赋值到该轴上：`v' = (max(v·u, 0) + Δv)·u`，并清空待发标记 | 一次 **速度矢量赋值**：冲量 `I_dodge = 840 N·s`（`MechaControl.java#DODGE_IMPULSE`）经控制器质量换算（`MechaCharacter.java#getControllerMass`，素体 70 kg → Δv = 12 m/s），因此同一个冲量在越重的机体上效果越小——与跳跃的冲量相（`MechaJumpAttr.java#I_BASE`）同构。垂直于轴的动量整段抹掉、反向分量截断为 0，同向分量全部保留并叠加 Δv。同时开启 0.4 s 无敌窗口（`MechaCharacter.java#invulnerable`）。**位移是派生量**：地面无输入时按 μ·g 制动、地面按住输入时只扣内阻 c₀·g、空中没有摩擦因此更远 | `MechaCharacterWalkPhysicsTest.java#dodgeImpulseStepChangesTheVelocityVector`（从静止赋值得到 Δv 与后续的 μ·g 衰减）、`#dodgeImpulseIsDividedByTheControllerMass`（两倍质量 ⇔ 一半 Δv，`m × Δv` 两边相等）、`#dodgeKeepsTheSameDirectionComponentAndAddsTheImpulse`（同向保留并叠加）、`#dodgeAssignsTheVelocityVectorOntoTheDodgeAxis`（垂直分量归零）、`#dodgeReversesTheVelocityWhenItOpposesTheMotion`（反向得到干净的 Δv）、`#dodgeImpulseSurvivesTheAirCeiling` 与 `#airDodgeAssignsTheVelocityAndTakesOverTheCeiling`（赋值点在 `hSpeed` 之前，赋值结果成为空中天花板）、`#dodgeGoesFartherInTheAirThanOnTheGround`（无摩擦） |
 | 姿态轮廓（蹲伏 / 卧倒的胶囊尺寸） | **未落地**；原因与两条走不通的路径见 §3.12.2 | — | 无 |
 
-**倍率必须乘在驱动力上，不能乘在净力上。** 均衡条件是「控制力 = 阻力之和」：乘在**净力**上不改变
+以下两段记录旧版单一功率模型的推导。现行地面驱动由各部件提供三档力速曲线，见《角色控制器-地面驱动重构方案》。
+
+旧模型的均衡条件为「控制力 = 阻力之和」。乘在**净力**上不改变
 `F_net = 0` 的位置，均衡点仍在同一个顶速，只是加速变慢（倍率 0.3 的蹲伏会得到与站立几乎相同的稳态
 速率）。乘在**驱动力**上则让 `k × P/v = c₀ × m × g`，解出 `v = k × v_ref`——倍率直接缩放顶速，
 `MechaCharacter.java#controlForceScale` 就是这个系数的唯一入口。
