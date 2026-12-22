@@ -1,7 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control.attr;
 
 import com.jme3.bullet.collision.shapes.CylinderCollisionShape;
-import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 
 /**
  * 控制器碰撞体几何参数（临时权威取值）。
@@ -37,29 +36,9 @@ public final class MechaBodyPreset {
     public static final float HALF_TOTAL = BODY_HEIGHT / 2f;
 
     /**
-     * 蹲伏姿态的圆柱全高 (m)。
-     * <p>
-     * 由目标全高 1.2 m 反推：{@code 1.2 − 2 × RADIUS = 0.4}。
-     */
-    public static final float CROUCH_HEIGHT = 0.4f;
-
-    /**
-     * 卧倒姿态的圆柱全高 (m)。
-     * <p>
-     * 取 {@link #CROUCH_HEIGHT}：两者同为目标最低轮廓（1.2 m）在半径 0.4 m 下能达到的值。
-     * 要真正压到 0.6 m 需要同时缩小半径，那属于素体定义的范围。
-     * <p>
-     * <b>不得取 0</b>：零高度圆柱是退化形状，Bullet 在 {@code PhysicsCharacter.setCollisionShape}
-     * 内部的原生断言会直接中止进程（Windows 上表现为 JVM 退出码 {@code 0xC0000409}），
-     * 那是原生 abort，Java 侧无法捕获。
-     */
-    public static final float PRONE_HEIGHT = 0.4f;
-
-    /**
      * 圆柱全高的下限 (m)。
      * <p>
      * 取一个正数而不是 0：零高度圆柱是退化形状，Bullet 会在原生断言里中止进程。
-     * 这个下限同时是 {@link #bodyHeightFor} 的钳制值，保证任何姿态都不会构造出非法形状。
      */
     public static final float MIN_BODY_HEIGHT = 0.1f;
 
@@ -99,56 +78,5 @@ public final class MechaBodyPreset {
     /** 由宿主实体位置字段的 Y（包围盒底面）求控制器碰撞体中心的 Y。 */
     public static float controllerCenterYFromFeet(double feetY) {
         return (float) (feetY + HALF_TOTAL);
-    }
-
-    // ==========================================
-    // 姿态特化几何
-    // ==========================================
-
-    /**
-     * 某一姿态下的圆柱全高 (m)。
-     * <p>
-     * 站立与空中用 {@link #BODY_HEIGHT}；蹲伏与卧倒压低轮廓以穿过低矮通道。
-     * 其余姿态（水中、骑乘、布娃娃）沿用站立尺寸：它们的差别体现在运动学而不是轮廓上。
-     * <p>
-     * 返回值被钳制到 {@link #MIN_BODY_HEIGHT}：Bullet 对退化形状会在原生断言里直接中止
-     * 进程，而这种中止无法在 Java 侧捕获，因此把非法值挡在构造之前。
-     *
-     * @param posture 姿态
-     * @return 圆柱全高 (m)，不小于 {@link #MIN_BODY_HEIGHT}
-     */
-    public static float bodyHeightFor(Posture posture) {
-        float height = switch (posture) {
-            case CROUCH -> CROUCH_HEIGHT;
-            case PRONE -> PRONE_HEIGHT;
-            default -> BODY_HEIGHT;
-        };
-        return Math.max(MIN_BODY_HEIGHT, height);
-    }
-
-    /**
-     * 某一姿态下的碰撞体中心到底面的距离 (m)。
-     * <p>
-     * 等于 {@code bodyHeightFor(posture) / 2}。圆柱换形之后底面仍是平面，因此这个换算只是
-     * 把中心随高度挪一半；本值用于把出生点、可视锚点盒子等按当前姿态对齐到同一基准。
-     *
-     * @param posture 姿态
-     * @return 中心到底面的距离 (m)
-     */
-    public static float halfTotalFor(Posture posture) {
-        return bodyHeightFor(posture) / 2f;
-    }
-
-    /**
-     * 按姿态创建碰撞形状。
-     * <p>
-     * Bullet 的形状不可跨物理空间共享，且 {@code PhysicsRigidBody.setCollisionShape} 会在
-     * 物理线程内重新挂接形状，因此每次调用都返回新实例。
-     *
-     * @param posture 姿态
-     * @return 新的圆柱形状实例
-     */
-    public static CylinderCollisionShape newBodyShape(Posture posture) {
-        return new CylinderCollisionShape(RADIUS, bodyHeightFor(posture), 1);
     }
 }

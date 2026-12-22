@@ -12,7 +12,6 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -65,11 +64,13 @@ class MechaControlClientTest {
         MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
 
         control.applySyncedLogicState(new MechaControl.LogicStateSnapshot(
-                Posture.CROUCH, Gait.SPRINT, Vertical.FALL, 42f, LocomotionMode.DRIVE, 3));
+                Posture.CROUCH, Gait.SPRINT, Vertical.FALL, 42f, LocomotionMode.DRIVE, 3,
+                false, DodgeDirection.NONE, OperatorMode.COMBAT));
 
         assertEquals(Posture.STAND, control.getCurrentPosture(),
                 "发布当刻不得生效：写入点是物理步帧首");
         assertEquals(Gait.IDLE, control.getCurrentGait());
+        assertEquals(OperatorMode.EXPLORE, control.snapshotLogicState().operatorMode());
 
         control.onPhysicsStep(DT, ControllerState.ACTIVE);
 
@@ -79,6 +80,7 @@ class MechaControlClientTest {
         assertEquals(Gait.SPRINT, control.getCurrentGait());
         assertEquals(Vertical.FALL, control.snapshotLogicState().vertical());
         assertEquals(42f, control.snapshotLogicState().energy(), 1.0e-6f);
+        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode());
     }
 
     /**
@@ -102,47 +104,5 @@ class MechaControlClientTest {
         control.applySyncedLogicState(new MechaControl.LogicStateSnapshot(
                 Posture.STAND, Gait.SPRINT, Vertical.GROUND, 10f, LocomotionMode.WALK, 1));
         assertSame(sprint, control.getSyncedLogicState(), "等值重复发布沿用旧引用，不产生新对象");
-    }
-
-    /** 客户端物理步不碰角色控制器，因此在没有身体时也必须安全。 */
-    @Test
-    void clientPhysicsStepSurvivesInputAndEventsWithoutABody() {
-        MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
-        control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .moveWorld(WorldDirection.relative(37f, 1f, -1f))
-                .facingWorld(WorldDirection.relative(37f, 1, 0))
-                .jumpPressed(true)
-                .isDead(false)
-                .build());
-        control.postEvent(MechaEvent.DODGE);
-        control.postEvent(MechaEvent.JUMP_RELEASE);
-
-        assertDoesNotThrow(() -> control.onPhysicsStep(DT, ControllerState.ACTIVE));
-        assertDoesNotThrow(() -> control.onPhysicsStep(DT, ControllerState.ACTIVE));
-    }
-
-    @Test
-    void downlinkCarriesOperatorModeToSharedVariables() {
-        MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
-        control.applySyncedLogicState(new MechaControl.LogicStateSnapshot(
-                Posture.STAND, Gait.IDLE, Vertical.GROUND, 0f, LocomotionMode.WALK, 1,
-                false, io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection.NONE,
-                OperatorMode.COMBAT));
-
-        assertEquals(OperatorMode.EXPLORE, control.snapshotLogicState().operatorMode(),
-                "发布当刻不得生效：写入点是物理步帧首");
-        control.onPhysicsStep(DT, ControllerState.ACTIVE);
-        assertEquals(OperatorMode.COMBAT, control.snapshotLogicState().operatorMode());
-    }
-
-    /** 同一个装配体的表现层编排器在客户端形态下也必须存在（动画推进住在它里面）。 */
-    @Test
-    void clientInstanceStillHasAPresentationOrchestrator() {
-        MechaControl control = new MechaControl(MechaControlAttr.DEFAULT, null);
-
-        assertFalse(control.getPresentation().isStarted(),
-                "尚未注入动画目标，表现层不应建立");
-        assertEquals(0, control.getPresentation().getTargets().size());
-        assertDoesNotThrow(() -> control.getPresentation().progress(DT));
     }
 }

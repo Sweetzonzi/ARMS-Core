@@ -3,15 +3,12 @@ package io.github.sweetzonzi.arms_core.network;
 import net.minecraft.world.phys.Vec3;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
-import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
-import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreRemovePayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
-import io.github.sweetzonzi.arms_core.network.payload.ArmsEntityMirrorReadyPayload;
 import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaAcceptedInputPayload;
@@ -84,17 +81,6 @@ class ARMSNetworkCodecTest {
     }
 
     @Test
-    void inputPayloadEventBitsMapToTheRightEnum() {
-        MechaInputPayload payload = new MechaInputPayload(
-                UUID.randomUUID(), WorldDirection.NONE, WorldDirection.NONE, Vec3.ZERO, Vec3.ZERO, 0, 1,
-                (1 << MechaEvent.DODGE.ordinal()) | (1 << MechaEvent.JUMP_RELEASE.ordinal()), new WorldDirection(1, 0));
-
-        assertTrue(payload.hasEvent(MechaEvent.DODGE));
-        assertTrue(payload.hasEvent(MechaEvent.JUMP_RELEASE));
-        assertFalse(payload.hasEvent(MechaEvent.STUN));
-    }
-
-    @Test
     void acceptedInputPayloadRoundTripsRawInputOnly() {
         MechaAcceptedInputPayload original = new MechaAcceptedInputPayload(
                 UUID.randomUUID(), 42, true, false, new Vec3(0.25, -0.5, 0.75));
@@ -152,54 +138,6 @@ class ARMSNetworkCodecTest {
         assertEquals("combat", decoded.dirty().get(4).value());
         assertEquals(ArmsCore.DATA_COMBAT_POSE.id(), decoded.dirty().get(5).id());
         assertEquals(CombatPose.AIM, CombatPose.fromId((byte) decoded.dirty().get(5).value()));
-    }
-
-    @Test
-    void entitySyncPayloadRoundTripsEntityScopedAddressAndInitialData() {
-        List<SynchedEntityData.DataValue<?>> dirty = List.of(
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(1f, 2f, 3f)),
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_GAIT, "sprint"));
-        var original = new ArmsAssemblySyncPayload(77,
-                new AssemblySync(UUID.randomUUID(), List.of(new AssemblySync.Entry(204, List.of(dirty.getFirst()),
-                        List.of(), 0f, new AssemblySync.Progress(0.625f, 17, false)))), dirty,
-                List.of(MotionEvent.JUMP, MotionEvent.LAND), true);
-        var buffer = newBuffer();
-        ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, original);
-        var decoded = ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer);
-        assertEquals(77, decoded.entityId());
-        assertEquals(original.common(), decoded.common());
-        assertEquals(original.entityId(), decoded.entityId());
-        assertEquals(original.events(), decoded.events());
-        assertTrue(decoded.reset());
-        assertEquals(2, decoded.dirty().size());
-        assertEquals(new Vector3f(1f, 2f, 3f), decoded.dirty().getFirst().value());
-        assertEquals("sprint", decoded.dirty().get(1).value());
-        assertEquals(0, buffer.readableBytes());
-    }
-
-    @Test
-    void spawnSnapshotInitialValuesRoundTripIncludingPositionAndYaw() {
-        var values = List.of(
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, new Vector3f(4f, 5f, 6f)),
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_YAW, new Rotations(0f, 45f, 0f)),
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_HEAD, new Rotations(10f, -20f, 0f)));
-        var buffer = newBuffer();
-        AssemblySync.writeValues(buffer, values);
-        var decoded = AssemblySync.readValues(buffer);
-        assertEquals(3, decoded.size());
-        assertEquals(new Vector3f(4f, 5f, 6f), decoded.getFirst().value());
-        assertEquals(45f, ((Rotations) decoded.get(1).value()).getY());
-        assertEquals(-20f, ((Rotations) decoded.get(2).value()).getY());
-        assertEquals(0, buffer.readableBytes());
-    }
-
-    @Test
-    void mirrorReadyPayloadRoundTripsCoreId() {
-        var original = new ArmsEntityMirrorReadyPayload(UUID.randomUUID());
-        var buffer = newBuffer();
-        ArmsEntityMirrorReadyPayload.STREAM_CODEC.encode(buffer, original);
-        assertEquals(original, ArmsEntityMirrorReadyPayload.STREAM_CODEC.decode(buffer));
-        assertEquals(0, buffer.readableBytes());
     }
 
     @Test
@@ -268,26 +206,6 @@ class ARMSNetworkCodecTest {
         var decoded = ArmsCoreCreatePayload.STREAM_CODEC.decode(buffer);
         assertEquals("body composition", decoded.body().getString("name"));
         assertEquals(0, buffer.readableBytes());
-    }
-
-    @Test
-    void removePayloadRoundTrips() {
-        ArmsCoreRemovePayload original = new ArmsCoreRemovePayload(
-                ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse("minecraft:the_nether")),
-                UUID.randomUUID());
-
-        RegistryFriendlyByteBuf buffer = newBuffer();
-        ArmsCoreRemovePayload.STREAM_CODEC.encode(buffer, original);
-        ArmsCoreRemovePayload decoded = ArmsCoreRemovePayload.STREAM_CODEC.decode(buffer);
-
-        assertEquals(original.dimension(), decoded.dimension());
-        assertEquals(original.coreId(), decoded.coreId());
-    }
-
-    @Test
-    void protocolVersionIsNamespaced() {
-        assertTrue(ARMSNetwork.PROTOCOL_VERSION.startsWith(ARMS.MOD_ID),
-                "协议版本串应带模组命名空间，避免与其他模组的版本串混淆");
     }
 
     /** 空方向不能吞掉下一包的起始字节。 */

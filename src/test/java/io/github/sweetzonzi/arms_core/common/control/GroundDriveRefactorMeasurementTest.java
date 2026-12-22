@@ -8,18 +8,14 @@ import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import kotlin.jvm.JvmClassMappingKt;
 import kotlin.reflect.KClass;
 import com.jme3.bullet.PhysicsSpace;
-import com.jme3.bullet.PhysicsTickListener;
 import com.jme3.bullet.StepFlag;
 import com.jme3.bullet.collision.ManifoldPoints;
-import com.jme3.bullet.collision.PersistentManifolds;
 import com.jme3.bullet.collision.PhysicsCollisionObject;
 import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.objects.PhysicsRigidBody;
-import com.jme3.math.Matrix3f;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
-import io.github.sweetzonzi.arms_core.util.control.ContactBudget;
 import io.github.sweetzonzi.arms_core.util.control.GearResponse;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -30,24 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 地面驱动的可行性与标定测量。
+ * 正式控制器的地面驱动标定测量：驱动／停车／保持、侧向制动、内置三档平地顶速与低速制动辅助。
  *
  * <p>本类跑真实 {@link PhysicsSpace}，由 {@code measurementTest} 运行，不进常规 {@code test}。
- *
- * <p>本类覆盖摩擦写入、正式控制器的驱动／停车／保持、支撑冲量相位、载荷缓存、侧向制动与低速辅助。
- * 多接触与动态甲板反作用等场景仍未覆盖。
- *
- * <p>写法与生产路径同构：写入发生在 {@code PhysicsSpace#onContactProcessed}（持久点，每步）与
- * {@code PhysicsSpace#onContactConceived}（新点，加入 manifold 之前），两者都在求解器之前，
- * 因此写进去的就是本步求解所用的值。求解后的读数在 {@code PhysicsTickListener#physicsTick}
- * 里枚举 manifold 取，{@code Collide.Processed} 不是求解完成事件。
- *
- * <p><b>本类把三轴转动全锁。</b>圆柱与盒是单点接触，切向冲量作用在偏心点上；留 yaw 自由时
- * 摩擦约束解的是接触点的相对速度，它会先让机体绕 Y 转起来（实测 100 步后 yaw −175.6°），
- * 切向冲量只到 5.7581 N·s，没吃到 6.867 N·s 的额度，机体因此以 0.39 m/s 蠕行——那是单点接触
- * 加自由 yaw 的偏转，不是摩擦系数的问题。生产控制器每步绝对写入 yaw
- * （{@code common/control/MechaCharacter.java#writeFacing}），本用例用全锁复现「步内没有转动
- * 自由度」这一条件，让读数只反映系数写入本身。
  *
  * @author Sweetzonzi
  */
@@ -56,9 +37,6 @@ class GroundDriveRefactorMeasurementTest {
 
     /** 与生产一致的物理步长：100 Hz。 */
     private static final float DT = 1f / 100f;
-
-    /** 腿力基线：600 N 低于平地 μ_pair_base·mg = 686.7 N。 */
-    private static final float DRIVE_FORCE = 600f;
 
     /** 地形侧取 Bullet 默认 0.5，与 {@code MechaWalkingAttr#TERRAIN_FRICTION} 一致。 */
     private static final float GROUND_FRICTION = 0.5f;
@@ -71,56 +49,6 @@ class GroundDriveRefactorMeasurementTest {
 
     /** 施力 1 s。 */
     private static final int DRIVE_STEPS = 100;
-
-    /**
-     * 600 N 腿力起步时，按接触点写入的组合摩擦决定能不能动、能拿到多少加速度。
-     *
-     * <p>四个档位各跑一次 {@link #DRIVE_STEPS} 步：不写（保持组合值 1.0）、写 0、写 0.2、写回 1.0。
-     * 解析预期：写 0 时净力 600 N，1 s 后 8.57 m/s；写 0.2 时切向上限 137.3 N，净力 462.7 N，
-     * 1 s 后 6.61 m/s；组合值 1.0 时切向预算 686.7 N 高于 600 N，机体应基本不动。
-     */
-    @Test
-    void measureForceDriveAndFrictionHold() {
-        Trial none = run(Float.NaN);
-        Trial zero = run(0f);
-        Trial low = run(0.2f);
-        Trial base = run(1.0f);
-
-        report("不写", none);
-        report("写 0", zero);
-        report("写 0.2", low);
-        report("写 1.0", base);
-
-        // 不写时沿用材质组合值 0.5 × 2.0 = 1.0
-        assertEquals(1.0f, none.readBack(), 1e-6f, "未覆盖时点内的组合摩擦应是双方之积");
-        // 组合值 1.0 时切向预算 686.7 N 高于 600 N：求解器给出的切向冲量正好等于腿力冲量 6 N·s
-        assertEquals(6.0f, none.meanLateralImpulse(), 1e-3f,
-                "保持时切向冲量应正好抵掉 600 N × 0.01 s，实际 " + none.meanLateralImpulse());
-        assertTrue(Math.abs(none.finalSpeed()) < 0.01f,
-                "组合摩擦 1.0 时 600 N 腿力不应把机体推起来，实际 vx = " + none.finalSpeed());
-
-        // 写 0 之后没有切向阻力，净力 600 N，1 s 的解析值为 8.571 m/s
-        assertTrue(zero.processed() > 0, "持久点路径必须被调用，否则写不进每步的求解");
-        assertEquals(8.5714f, zero.finalSpeed(), 0.01f,
-                "写 0 之后净力 600 N，实际 vx = " + zero.finalSpeed());
-        assertEquals(0.0f, zero.meanLateralImpulse(), 1e-3f,
-                "组合摩擦为 0 时不应产生切向冲量，实际平均 " + zero.meanLateralImpulse());
-
-        // 写 0.2 时上限 137.3 N，净力 462.7 N，1 s 的解析值为 6.61 m/s
-        assertEquals(6.6094f, low.finalSpeed(), 0.02f,
-                "写 0.2 时 1 s 后的速度应落在解析值 6.61 m/s 附近，实际 vx = " + low.finalSpeed());
-        // 每步切向冲量被 0.2 × J_n = 1.3734 N·s 卡住，这就是「写入值决定本步上限」的直接读数
-        assertEquals(1.3734f, low.meanLateralImpulse(), 1e-3f,
-                "写 0.2 时切向冲量应等于 μ·J_n，实际 " + low.meanLateralImpulse());
-        assertTrue(low.finalSpeed() < zero.finalSpeed(),
-                "写 0.2 的切向上限高于 0，末速必须低于写 0 的那一档");
-
-        // 写回基准组合值应与不写等价
-        assertTrue(Math.abs(base.finalSpeed()) < 0.01f,
-                "写回 1.0 应恢复静摩擦，实际 vx = " + base.finalSpeed());
-        assertEquals(none.meanLateralImpulse(), base.meanLateralImpulse(), 1e-3f,
-                "写回 1.0 与不写的切向冲量应相同");
-    }
 
     /** 扫掠确定支撑，附着预算来自整机重量；控制器自身不能产生接触流形。 */
     @Test
@@ -352,78 +280,16 @@ class GroundDriveRefactorMeasurementTest {
         }
     }
 
-    /**
-     * 支撑法向冲量在一步之内何时可见。
-     *
-     * <p>{@code Collide.Pre} 与 {@code Collide.Processed} 都在窄相里、求解器之前：那一刻点上读到的
-     * {@code appliedImpulse} 是<b>上一步</b>求解写下的值（warm start 的起点），本步的值要等求解完成
-     * 才存在。本用例让圆柱从高出地面 2 cm 处落下并静置，逐步打印两侧的和：窄相里读到的（{@code pre}）
-     * 与求解后枚举 manifold 得到的（{@code post}），并与静置值 {@code m·g·dt = 6.8670 N·s} 对照。
-     *
-     * <p>读数回答三件事：{@code pre} 是否等于上一步的 {@code post}（滞后一步）、新接触点的第一步
-     * 是否有值（没有）、以及落地那一步的 {@code post} 是否是静置值的数倍（是，落地冲击）。
-     */
-    @Test
-    void measureSupportImpulsePhases() {
-        ImpulsePhaseSpace space = new ImpulsePhaseSpace();
-        PhysicsRigidBody ground = new PhysicsRigidBody(
-                new BoxCollisionShape(new Vector3f(50f, 0.5f, 50f)), 0f);
-        ground.setPhysicsLocation(new Vector3f(0f, -0.5f, 0f));
-        ground.setFriction(GROUND_FRICTION);
-        ground.setRestitution(0f);
-        ground.setCollisionGroup(CollisionGroups.TERRAIN);
-        ground.setCollideWithGroups(CollisionGroups.TERRAIN | CollisionGroups.PAWN);
-        space.addCollisionObject(ground);
-
-        PhysicsRigidBody body = new PhysicsRigidBody(MechaBodyPreset.newBodyShape(), MechaWalkingAttr.MASS);
-        // 落 2 cm：以 100 Hz 计约 6 步，落地那一步是「新点」而不是持久点
-        body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL + 0.02f, 0f));
-        body.setAngularFactor(new Vector3f(0f, 0f, 0f));
-        body.setAngularDamping(0f);
-        body.setLinearDamping(0f);
-        body.setFriction(BODY_FRICTION);
-        body.setRestitution(0f);
-        body.setCollisionGroup(CollisionGroups.PAWN);
-        body.setCollideWithGroups(CollisionGroups.TERRAIN);
-        space.addCollisionObject(body);
-        space.subject = body;
-
-        System.out.println("[冲量相位] 静置值 m·g·dt = "
-                + fmt(MechaWalkingAttr.MASS * MechaWalkingAttr.GRAVITY * DT) + " N·s");
-
-        int stepFlags = StepFlag.contactConceived | StepFlag.contactProcessed;
-        float previousPost = Float.NaN;
-        for (int step = 0; step < 14; step++) {
-            space.beginStep();
-            space.update(DT, 0, stepFlags);
-            space.endStep();
-            System.out.println("[冲量相位] 步 " + step
-                    + " : pre = " + fmt(space.preSum) + "（" + space.prePoints + " 点，"
-                    + space.conceivedThisStep + " 个新点）"
-                    + "，post = " + fmt(space.postSum) + "（" + space.postPoints + " 点）"
-                    + "，上一 post = " + fmt(previousPost));
-            if (step > 0) {
-                // 窄相里读到的和就是上一步求解留下的那份：滞后一步
-                assertEquals(previousPost, space.preSum, 2e-3f,
-                        "第 " + step + " 步窄相读到的和应等于上一步求解的和");
-            }
-            previousPost = space.postSum;
-        }
-
-        System.out.println("[冲量相位] 首个新点在第 " + space.firstConceivedStep + " 步，该点窄相读数 "
-                + fmt(space.newPointImpulse) + " N·s");
-        assertEquals(0f, space.newPointImpulse, 1e-6f,
-                "新接触点在窄相里读到的是 0，实际 " + space.newPointImpulse);
-        // 静置段：求解后的和就是静置反力，且窄相读到的与它重合
-        assertEquals(MechaWalkingAttr.MASS * MechaWalkingAttr.GRAVITY * DT, space.postSum, 0.05f,
-                "静置后求解出的法向冲量应等于 m·g·dt，实际 " + space.postSum);
-        assertEquals(space.postSum, space.preSum, 2e-3f,
-                "静置时窄相与求解后应重合，实际 pre = " + space.preSum + "，post = " + space.postSum);
-    }
-
     private static float horizontalSpeed(PhysicsRigidBody body) {
         Vector3f velocity = body.getLinearVelocity(null);
         return (float) Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
+    }
+
+    private static String fmt(float value) {
+        if (Float.isNaN(value)) {
+            return "NaN";
+        }
+        return String.format(java.util.Locale.ROOT, "%.4f", value);
     }
 
     /**
@@ -489,298 +355,6 @@ class GroundDriveRefactorMeasurementTest {
             for (InlineEventConsumer<? extends PhysicsBodyEvent> consumer : consumers) {
                 ((InlineEventConsumer<PhysicsBodyEvent.Collide>) consumer).invoke(event);
             }
-        }
-    }
-
-    /**
-     * 记录法向冲量在两个相位上的空间：窄相回调（求解前）与 {@link PhysicsTickListener#physicsTick}（求解后）。
-     *
-     * <p>只数本体参与、法线朝上的点（{@code |n.y| ≥ 0.5}），与生产判据同一条门。
-     */
-    private static final class ImpulsePhaseSpace extends PhysicsSpace {
-
-        /** 只统计本体参与的接触对；窄相回调是全空间的。 */
-        private PhysicsCollisionObject subject;
-
-        private final Vector3f tmpNormal = new Vector3f();
-
-        /** 本步在窄相里读到的法向冲量之和（N·s），即上一步求解的结果。 */
-        private float preSum;
-        private int prePoints;
-        /** 本步求解之后枚举 manifold 得到的法向冲量之和（N·s）。 */
-        private float postSum;
-        private int postPoints;
-        /** 本步新接触点数。 */
-        private int conceivedThisStep;
-        /** 第一次出现新接触点的步序号；{@code -1} 表示还没有。 */
-        private int firstConceivedStep = -1;
-        /** 第一个新接触点在窄相里读到的冲量（N·s）。 */
-        private float newPointImpulse = Float.NaN;
-        private int stepIndex;
-
-        private ImpulsePhaseSpace() {
-            super(new Vector3f(-50f, -50f, -50f), new Vector3f(50f, 50f, 50f));
-            addTickListener(new PhysicsTickListener() {
-                @Override
-                public void prePhysicsTick(PhysicsSpace space, float timeStep) {
-                }
-
-                @Override
-                public void physicsTick(PhysicsSpace space, float timeStep) {
-                    collectSolved();
-                }
-            });
-        }
-
-        private void beginStep() {
-            preSum = 0f;
-            prePoints = 0;
-            conceivedThisStep = 0;
-            postSum = 0f;
-            postPoints = 0;
-        }
-
-        private void endStep() {
-            stepIndex++;
-        }
-
-        @Override
-        public void onContactProcessed(PhysicsCollisionObject pcoA, PhysicsCollisionObject pcoB,
-                                       long manifoldPointId) {
-            if (subject == null || (pcoA != subject && pcoB != subject)) {
-                return;
-            }
-            ManifoldPoints.getNormalWorldOnB(manifoldPointId, tmpNormal);
-            if (Math.abs(tmpNormal.y) < 0.5f) {
-                return;
-            }
-            preSum += Math.abs(ManifoldPoints.getAppliedImpulse(manifoldPointId));
-            prePoints++;
-        }
-
-        @Override
-        public boolean onContactConceived(long pointId, long manifoldId,
-                                          PhysicsCollisionObject pcoA, PhysicsCollisionObject pcoB) {
-            if (subject != null && (pcoA == subject || pcoB == subject)) {
-                conceivedThisStep++;
-                if (firstConceivedStep < 0) {
-                    firstConceivedStep = stepIndex;
-                    newPointImpulse = Math.abs(ManifoldPoints.getAppliedImpulse(pointId));
-                }
-            }
-            return true;
-        }
-
-        /** 求解之后的读数：枚举本体的 manifold，按同一条法线门求和。 */
-        private void collectSolved() {
-            if (subject == null) {
-                return;
-            }
-            long subjectId = subject.nativeId();
-            for (long manifoldId : listManifoldIds()) {
-                if (PersistentManifolds.getBodyAId(manifoldId) != subjectId
-                        && PersistentManifolds.getBodyBId(manifoldId) != subjectId) {
-                    continue;
-                }
-                for (long pointId : PersistentManifolds.listPointIds(manifoldId)) {
-                    ManifoldPoints.getNormalWorldOnB(pointId, tmpNormal);
-                    if (Math.abs(tmpNormal.y) < 0.5f) {
-                        continue;
-                    }
-                    postSum += Math.abs(ManifoldPoints.getAppliedImpulse(pointId));
-                    postPoints++;
-                }
-            }
-        }
-    }
-
-    private static void report(String label, Trial trial) {
-        System.out.println("[摩擦写入] " + label
-                + " : vx = " + fmt(trial.finalSpeed()) + " m/s"
-                + "，yaw = " + fmt(trial.yawDegrees()) + "°"
-                + "，conceived = " + trial.conceived()
-                + "，processed = " + trial.processed()
-                + "，平均 J_n = " + fmt(trial.meanNormalImpulse()) + " N·s"
-                + "，平均 |J_t| = " + fmt(trial.meanLateralImpulse()) + " N·s"
-                + "，点内读到的组合值 = " + fmt(trial.readBack()));
-    }
-
-    // ═══════════════════════════════════════════════
-    // 场景搭建
-    // ═══════════════════════════════════════════════
-
-    /**
-     * 跑一次：平地 + 控制器圆柱，施力 {@code DRIVE_FORCE} 向 +X 共 {@link #DRIVE_STEPS} 步。
-     *
-     * @param write 写进每个接触点的组合摩擦；{@link Float#NaN} 表示不写，保持材质组合值
-     */
-    private static Trial run(float write) {
-        FrictionOverrideSpace space = new FrictionOverrideSpace(write);
-        PhysicsRigidBody ground = new PhysicsRigidBody(
-                new BoxCollisionShape(new Vector3f(50f, 0.5f, 50f)), 0f);
-        ground.setPhysicsLocation(new Vector3f(0f, -0.5f, 0f));
-        ground.setFriction(GROUND_FRICTION);
-        ground.setRestitution(0f);
-        ground.setCollisionGroup(CollisionGroups.TERRAIN);
-        ground.setCollideWithGroups(CollisionGroups.TERRAIN | CollisionGroups.PAWN);
-        space.addCollisionObject(ground);
-
-        PhysicsRigidBody body = new PhysicsRigidBody(MechaBodyPreset.newBodyShape(), MechaWalkingAttr.MASS);
-        body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-        body.setAngularFactor(new Vector3f(0f, 0f, 0f));
-        body.setAngularDamping(0f);
-        body.setLinearDamping(0f);
-        body.setFriction(BODY_FRICTION);
-        body.setRestitution(0f);
-        body.setCollisionGroup(CollisionGroups.PAWN);
-        body.setCollideWithGroups(CollisionGroups.TERRAIN);
-        space.addCollisionObject(body);
-        space.subject = body;
-
-        int stepFlags = StepFlag.contactConceived | StepFlag.contactProcessed;
-        for (int i = 0; i < SETTLE_STEPS; i++) {
-            space.update(DT, 0, stepFlags);
-        }
-        space.resetImpelSeSums();
-
-        Vector3f force = new Vector3f(DRIVE_FORCE, 0f, 0f);
-        for (int i = 0; i < DRIVE_STEPS; i++) {
-            body.applyCentralForce(force);
-            space.update(DT, 0, stepFlags);
-        }
-
-        Matrix3f rotation = body.getPhysicsRotationMatrix(new Matrix3f());
-        float yaw = (float) Math.toDegrees(Math.atan2(rotation.get(0, 2), rotation.get(2, 2)));
-        return new Trial(body.getLinearVelocity(null).x, yaw, space.conceived, space.processed,
-                space.readBack, space.meanNormalImpulse(), space.meanLateralImpulse());
-    }
-
-    private static String fmt(float value) {
-        if (Float.isNaN(value)) {
-            return "NaN";
-        }
-        return String.format(java.util.Locale.ROOT, "%.4f", value);
-    }
-
-    /**
-     * 一次测量的读数。
-     *
-     * @param finalSpeed        100 步之后的 +X 速度（m/s）
-     * @param yawDegrees        100 步之后的 yaw 角（度）
-     * @param conceived         新点回调次数
-     * @param processed         持久点回调次数
-     * @param readBack          未覆盖时在回调里读到的组合摩擦
-     * @param meanNormalImpulse 施力期间每步的求解后法向冲量均值（N·s）
-     * @param meanLateralImpulse 施力期间每步的求解后切向冲量模长均值（N·s）
-     */
-    private record Trial(float finalSpeed, float yawDegrees, int conceived, int processed,
-                         float readBack, float meanNormalImpulse, float meanLateralImpulse) {
-    }
-
-    /**
-     * 在求解器之前按点写组合摩擦、在求解之后读冲量的空间。
-     *
-     * <p>{@code onContactConceived} 是新点（{@code Collide.Pre}），{@code onContactProcessed} 是每步的
-     * 持久点（{@code Collide.Processed}），两者都早于求解；回调只在步进带上
-     * {@link StepFlag#contactConceived}／{@link StepFlag#contactProcessed} 时才会被原生侧调用。
-     * 求解后的读数在 {@link PhysicsTickListener#physicsTick} 里按 manifold 枚举，步长沿用本步。
-     */
-    private static final class FrictionOverrideSpace extends PhysicsSpace {
-
-        private final float write;
-        /** 只统计本体参与的接触对；回调是全空间的。 */
-        private PhysicsCollisionObject subject;
-        private int conceived;
-        private int processed;
-        private float readBack = Float.NaN;
-        private double normalImpulseSum;
-        private double lateralImpulseSum;
-        private int impulseSteps;
-
-        private FrictionOverrideSpace(float write) {
-            super(new Vector3f(-50f, -50f, -50f), new Vector3f(50f, 50f, 50f));
-            this.write = write;
-            addTickListener(new PhysicsTickListener() {
-                @Override
-                public void prePhysicsTick(PhysicsSpace space, float timeStep) {
-                }
-
-                @Override
-                public void physicsTick(PhysicsSpace space, float timeStep) {
-                    collectSolvedImpulses();
-                }
-            });
-        }
-
-        @Override
-        public boolean onContactConceived(long pointId, long manifoldId,
-                                          PhysicsCollisionObject pcoA, PhysicsCollisionObject pcoB) {
-            if (involvesSubject(pcoA, pcoB)) {
-                conceived++;
-                apply(pointId);
-            }
-            return true;
-        }
-
-        @Override
-        public void onContactProcessed(PhysicsCollisionObject pcoA, PhysicsCollisionObject pcoB,
-                                       long manifoldPointId) {
-            if (involvesSubject(pcoA, pcoB)) {
-                processed++;
-                apply(manifoldPointId);
-            }
-        }
-
-        /** 求解后的法向与切向冲量：只数本体参与、法线朝上的点。 */
-        private void collectSolvedImpulses() {
-            if (subject == null) {
-                return;
-            }
-            long subjectId = subject.nativeId();
-            double normal = 0.0;
-            double lateral = 0.0;
-            for (long manifoldId : listManifoldIds()) {
-                if (PersistentManifolds.getBodyAId(manifoldId) != subjectId
-                        && PersistentManifolds.getBodyBId(manifoldId) != subjectId) {
-                    continue;
-                }
-                for (long pointId : PersistentManifolds.listPointIds(manifoldId)) {
-                    normal += Math.abs(ManifoldPoints.getAppliedImpulse(pointId));
-                    lateral += Math.hypot(ManifoldPoints.getAppliedImpulseLateral1(pointId),
-                            ManifoldPoints.getAppliedImpulseLateral2(pointId));
-                }
-            }
-            normalImpulseSum += normal;
-            lateralImpulseSum += lateral;
-            impulseSteps++;
-        }
-
-        private float meanNormalImpulse() {
-            return impulseSteps == 0 ? Float.NaN : (float) (normalImpulseSum / impulseSteps);
-        }
-
-        private float meanLateralImpulse() {
-            return impulseSteps == 0 ? Float.NaN : (float) (lateralImpulseSum / impulseSteps);
-        }
-
-        private void resetImpelSeSums() {
-            normalImpulseSum = 0.0;
-            lateralImpulseSum = 0.0;
-            impulseSteps = 0;
-        }
-
-        private boolean involvesSubject(PhysicsCollisionObject pcoA, PhysicsCollisionObject pcoB) {
-            return subject != null && (pcoA == subject || pcoB == subject);
-        }
-
-        private void apply(long pointId) {
-            if (Float.isNaN(write)) {
-                if (Float.isNaN(readBack)) {
-                    readBack = ManifoldPoints.getCombinedFriction(pointId);
-                }
-                return;
-            }
-            ManifoldPoints.setCombinedFriction(pointId, write);
         }
     }
 }

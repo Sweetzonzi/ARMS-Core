@@ -1,7 +1,5 @@
 package io.github.sweetzonzi.arms_core.common.control.state;
 
-import cn.solarmoon.spark_core.gas.GameplayTagContainer;
-import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
@@ -203,20 +201,5 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
         variables.set(StateVariableKeys.IS_DEAD, true);
         machine.progress(TEST_DT);
         assertOneHotConsistency();
-    }
-
-    @Test
-    void separateMachineInstancesDoNotShareVariables() {
-        StateVariableContainer otherVariables = new StateVariableContainer();
-        otherVariables.set(StateVariableKeys.ON_GROUND, true);
-        MechaLogicStateMachine other = new MechaLogicStateMachine(
-                otherVariables, new GameplayTagContainer());
-        other.reset();
-
-        variables.set(TRY_CROUCH, true);
-        machine.progress(TEST_DT);
-
-        assertEquals(Posture.CROUCH, variables.get(POSTURE));
-        assertEquals(Posture.STAND, otherVariables.get(POSTURE));
     }
 }

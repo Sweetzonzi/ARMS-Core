@@ -56,7 +56,7 @@ public final class GroundDrive {
      * @param dt           物理步长（s）
      * @param mass         参与制动的质量（kg）
      * @param muPairBase   接触对基准组合摩擦，用于基础附着预算与指数制动速率
-     * @param effectiveLoad 等效载荷 {@code N_eff}（N），已由 {@link ContactBudget#softCompress} 压缩
+     * @param effectiveLoad 等效载荷 {@code N_eff}（N）
      * @param gravity      重力加速度（m/s²），用于 {@code v_hold} 上界
      * @return 本步计划
      */

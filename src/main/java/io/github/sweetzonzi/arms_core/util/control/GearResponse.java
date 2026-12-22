@@ -49,14 +49,6 @@ public final class GearResponse {
         return new double[GEARS.size()];
     }
 
-    /** 只有目标档位为 1 的权重：中途切档时不做过渡、直接取目标曲线。 */
-    public static double[] singleGear(int gearIndex) {
-        requireGearIndex(gearIndex);
-        double[] weights = new double[GEARS.size()];
-        weights[gearIndex] = 1.0;
-        return weights;
-    }
-
     /**
      * 权重的本步递推 {@code w_g ← (1−α)·w_g + α·[g=h]}，返回新数组、不改入参。
      *
@@ -96,35 +88,6 @@ public final class GearResponse {
             total += weights[gear] * ForceSpeedCurve.gearForce(specs, GEARS.get(gear), alongSpeed);
         }
         return total;
-    }
-
-    /**
-     * 混合权重下的零合力速度：令 {@code A = Σ_i,g w_g·F_i}、{@code D = Σ_i,g w_g·F_i/V_i,g²}，取
-     * {@code sqrt(A/D)}。
-     *
-     * <p>混合期的零点一般不等于任何一档的 {@code V_i,g}：它是曲线相加的预期结果，不是标定值。
-     * {@code D = 0} 时没有可用驱动，返回 0。
-     *
-     * @param specs   有效驱动源
-     * @param weights 档位权重
-     * @return 零合力速度（m/s），非负
-     */
-    public static double zeroSpeed(List<LegDriveAttr> specs, double[] weights) {
-        requireWeights(weights);
-        double a = 0.0;
-        double d = 0.0;
-        for (int gear = 0; gear < weights.length; gear++) {
-            double weight = weights[gear];
-            if (weight == 0.0) {
-                continue;
-            }
-            for (LegDriveAttr spec : specs) {
-                double speed = spec.noLoadSpeed(GEARS.get(gear));
-                a += weight * spec.maxForce();
-                d += weight * spec.maxForce() / (speed * speed);
-            }
-        }
-        return d > 0.0 ? Math.sqrt(a / d) : 0.0;
     }
 
     private static void requireWeights(double[] weights) {

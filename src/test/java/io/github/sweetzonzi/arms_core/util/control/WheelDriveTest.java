@@ -12,7 +12,7 @@ class WheelDriveTest {
     private static final WheelDrive.Leg LEFT = new WheelDrive.Leg(LEG, 0.2);
     private static final WheelDrive.Leg RIGHT = new WheelDrive.Leg(LEG, -0.2);
     private static final List<WheelDrive.Leg> BOTH = List.of(LEFT, RIGHT);
-    private static final double[] JOG = GearResponse.singleGear(1);
+    private static final double[] JOG = {0.0, 1.0, 0.0};
 
     private static WheelDrive.Plan plan(List<WheelDrive.Leg> legs, double throttle, double turn, double speed) {
         return WheelDrive.evaluate(legs, JOG, throttle, turn, speed, 0, 1, 100, 0.01, 1, 1000);

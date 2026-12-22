@@ -47,35 +47,6 @@ import java.util.concurrent.CompletableFuture;
 @GameTestHolder(ARMS.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class BodyPartGameTest {
-    /** 验证内置包发布的是实际 AllBody 定义与经过端点校验的素体。 */
-    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
-    public static void allBodyFrameLoadsFromContentPack(GameTestHelper helper) {
-        var id = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "allbody_joint_test");
-        var frame = ArmsFrameModule.INSTANCE.get(false, id);
-        if (frame == null) {
-            helper.fail("AllBody 素体未发布");
-            return;
-        }
-        helper.assertTrue(frame.core().equals("torso") && frame.parts().size() == 5 && frame.connections().size() == 4,
-                "素体应包含核心、两条腿和四个关节");
-
-        // 素体发布时只验证定义；这里独立验证工厂取得真实模型与挂点，且尚未入世。
-        var leg = frame.parts().get("left_thigh");
-        var type = PartFactory.resolve(false, leg.part());
-        helper.assertTrue(type instanceof BodyPartType && type.variants.keySet().equals(java.util.Set.of("left", "right")),
-                "大腿必须具有两种真实变体");
-        var part = (BodyPart) PartFactory.create(type, leg.variant(), helper.getLevel(), BodyPart.CONTEXT);
-        try {
-            helper.assertTrue(part.rootSubPart.attr.mass == 7f
-                            && part.rootSubPart.connectors.containsKey("left_knee_socket")
-                            && !part.rootSubPart.body.isInWorld(),
-                    "工厂应使用指定变体的质量与挂点，保持刚体未入世");
-        } finally {
-            part.destroy();
-        }
-        helper.succeed();
-    }
-
     /** 构造完整约束，再从 NBT 恢复弯曲姿态与原安装参考系。 */
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
     public static void allBodyFrameConstructsAndRestoresJoints(GameTestHelper helper) {

@@ -9,7 +9,6 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 真实躯干在无足部地形碰撞时，中央探针仍应识别高度、前进方向与不可跨越的立面。 */
@@ -72,17 +71,6 @@ class MechaCharacterStepTest {
 
     /** 一次行走的观测结果 */
     private record WalkResult(float maxFeetY, Vector3f finalPosition) {
-    }
-
-    /**
-     * 步高确实交到了控制器手上，而不是只写在常量里。
-     * <p>
-     * 刚体路线的越障由 {@code MechaCharacter} 自己实现，
-     * 因此判据落在 {@code MechaCharacter#tryStepUp} 读到的那个常量上。
-     */
-    @Test
-    void stepHeightReachesTheController() {
-        assertEquals(MechaWalkingAttr.STEP_HEIGHT_BASE, MechaCharacter.STEP_HEIGHT_BASE, 1.0e-6f);
     }
 
     /** 半砖（0.5 m）落在素体裸足步高的余量内，应能直接走上去。 */

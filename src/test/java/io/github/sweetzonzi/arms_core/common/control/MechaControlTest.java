@@ -21,6 +21,8 @@ import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -312,106 +314,33 @@ class MechaControlTest {
     }
 
     // ═══════════════════════════════════════════════
-    // ENERGY 初始化（item 3）
+    // 旁路观测 / 朝向与移动方向接线
     // ═══════════════════════════════════════════════
 
-    @Test
-    void energyIsInitializedToFullSoSprintWorksOutOfTheBox() {
-        StateVariableContainer vars = control.getLogicStateMachine().getVariables();
-        assertEquals(MechaControl.INITIAL_ENERGY, vars.get(ENERGY));
-        assertTrue(vars.get(ENERGY) > 0f);
-    }
-
-    // ═══════════════════════════════════════════════
-    // 旁路观测 / 反向控制门控
-    // ═══════════════════════════════════════════════
-
-    @Test
-    void reverseControlIsDefaultAndPassesGroundedInputThrough() {
+    /** 默认走反向控制，视野偏航绝对覆写到控制器，并在同一物理步按朝向一次解算移动方向。 */
+    @ParameterizedTest
+    @CsvSource({
+            "0,   1, 0,  0,  1",
+            "0,   0, 1,  1,  0",
+            "90,  1, 0, -1,  0",
+            "90,  0, 1,  0,  1",
+            "-45, 0, 0,  0,  0"
+    })
+    void viewYawAndMoveIntentWireThroughControlInOneStep(
+            float viewYaw, float forward, float strafe, float expectedX, float expectedZ) {
         assertFalse(control.isBypassObservation());
 
-        applyInput(1f, 0f);
-        control.frameLogic(DT);
-
-        assertTrue(kcc.isInputHasMove());
-        // yaw=0：前进 = (-sin0, cos0) = (0, 1)
-        assertEquals(0f, kcc.getInputDirX(), 1e-6f);
-        assertEquals(1f, kcc.getInputDirZ(), 1e-6f);
-    }
-
-    @Test
-    void strafeLeftMapsToEastWhenFacingSouth() {
-        // yaw=0（面向南 +Z），str 正=左移：按左（str=+1）→ 东（+X）
-        control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .moveWorld(WorldDirection.relative(0f, 0f, 1f))
-                .facingWorld(WorldDirection.relative(0f, 1, 0))
-                .build());
-        control.frameLogic(DT);
-
-        assertEquals(1f, kcc.getInputDirX(), 1e-6f);
-        assertEquals(0f, kcc.getInputDirZ(), 1e-6f);
-    }
-
-    @Test
-    void forwardMapsToWestWhenFacingWest() {
-        // yaw=90（面向西 -X）：前进 → 西（-X）
-        control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .moveWorld(WorldDirection.relative(90f, 1f, 0f))
-                .facingWorld(WorldDirection.relative(90f, 1, 0))
-                .build());
-        control.frameLogic(DT);
-
-        assertEquals(-1f, kcc.getInputDirX(), 1e-6f);
-        assertEquals(0f, kcc.getInputDirZ(), 1e-6f);
-    }
-
-    @Test
-    void strafeLeftMapsToSouthWhenFacingWest() {
-        // yaw=90（面向西 -X）：按左（str=+1）→ 南（+Z）
-        control.applyConditionSnapshot(MechaConditionSnapshot.builder()
-                .moveWorld(WorldDirection.relative(90f, 0f, 1f))
-                .facingWorld(WorldDirection.relative(90f, 1, 0))
-                .build());
-        control.frameLogic(DT);
-
-        assertEquals(0f, kcc.getInputDirX(), 1e-6f);
-        assertEquals(1f, kcc.getInputDirZ(), 1e-6f);
-    }
-
-    // ═══════════════════════════════════════════════
-    // 朝向：视野偏航 → KCC
-    // ═══════════════════════════════════════════════
-
-    /** 快照里的视野偏航每帧绝对写到 KCC 的朝向上（覆盖，不累积）。 */
-    @Test
-    void viewYawIsWrittenToKccEveryFrame() {
-        applyInputWithView(0f, 0f, 90f);
-        control.frameLogic(DT);
-        assertEquals((float) Math.toRadians(90f), kcc.getCurrentYaw(), 1.0e-5f);
-
-        applyInputWithView(0f, 0f, -45f);
-        control.frameLogic(DT);
-        assertEquals((float) Math.toRadians(-45f), kcc.getCurrentYaw(), 1.0e-5f);
-    }
-
-    /**
-     * 转视角后同一个物理步内移动方向就跟着转。
-     * <p>
-     * 这是「WASD 是当前朝向下的前后左右」的接线判据，同时钉住朝向只被计入一次：
-     * 若变换在两层各做一次（等于按 yaw 的两倍旋转），yaw=90 的前进会落到 −Z 而不是 −X。
-     */
-    @Test
-    void turningTheViewTurnsTheWalkDirectionInTheSameStep() {
+        // 先写入另一朝向验证覆写不累积，再切到本组输入在同一步生效
         applyInputWithView(1f, 0f, 0f);
         control.frameLogic(DT);
-        assertEquals(0f, kcc.getInputDirX(), 1.0e-6f);
-        assertEquals(1f, kcc.getInputDirZ(), 1.0e-6f);
 
-        applyInputWithView(1f, 0f, 90f);
+        applyInputWithView(forward, strafe, viewYaw);
         control.frameLogic(DT);
-        assertEquals((float) Math.toRadians(90f), kcc.getCurrentYaw(), 1.0e-5f);
-        assertEquals(-1f, kcc.getInputDirX(), 1.0e-5f, "前进应沿新朝向落在 −X");
-        assertEquals(0f, kcc.getInputDirZ(), 1.0e-5f);
+
+        assertEquals((float) Math.toRadians(viewYaw), kcc.getCurrentYaw(), 1.0e-5f);
+        assertEquals(forward != 0f || strafe != 0f, kcc.isInputHasMove());
+        assertEquals(expectedX, kcc.getInputDirX(), 1.0e-5f);
+        assertEquals(expectedZ, kcc.getInputDirZ(), 1.0e-5f);
     }
 
     /** 死亡（含 ragdoll）时朝向冻结在最后一帧：此后到达的新视角不会被写入。 */

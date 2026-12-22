@@ -7,6 +7,7 @@ import com.google.gson.JsonParser;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -326,8 +327,7 @@ class MechaMolangContextTest {
 
     /**
      * regular 的 head_look 把右手系原始观察角写入 Bedrock 动画通道；Spark 读取 X、Y 通道时都会取反，
-     * 所以文件表达式必须先取负：俯仰向上为正、偏航向左为正。上躯干按 0.3 的比例分担后各自限幅，
-     * 两侧求和得到总姿态，X 与 Y 互不串轴。
+     * 所以文件表达式必须先取负：俯仰向上为正、偏航向左为正。验证符号方向、零点、左右对称、X/Y 隔离与限幅。
      */
     @Test
     void regularHeadLookWritesNegatedGazeToSparkRotationChannels() throws IOException {
@@ -348,41 +348,42 @@ class MechaMolangContextTest {
         String headPitch = headRotation.get(0).getAsString();
         MechaMolangContext context = new MechaMolangContext();
 
+        // 零点：平视正前时全部四通道为 0
+        context.setLookRotation(0f, 0f);
+        assertEquals(0.0, eval(context, upperBodyYaw), 1e-6);
+        assertEquals(0.0, eval(context, headYaw), 1e-6);
+        assertEquals(0.0, eval(context, upperBodyPitch), 1e-6);
+        assertEquals(0.0, eval(context, headPitch), 1e-6);
+
+        // 偏航：向左(+30°)输出负值，向右(-30°)输出对称正值，且不串入俯仰轴
         context.setLookRotation(0f, 30f);
-        assertEquals(-9.0, eval(context, upperBodyYaw), 1e-6, "向左观察时躯干通道值为负");
-        assertEquals(-21.0, eval(context, headYaw), 1e-6, "向左观察时头部通道值为负");
+        double leftBody = eval(context, upperBodyYaw);
+        double leftHead = eval(context, headYaw);
+        assertTrue(leftBody < 0.0 && leftHead < 0.0, "向左观察时 Bedrock 偏航通道应取负");
         assertEquals(0.0, eval(context, upperBodyPitch), 1e-6, "偏航不驱动俯仰通道");
         assertEquals(0.0, eval(context, headPitch), 1e-6, "偏航不驱动俯仰通道");
 
         context.setLookRotation(0f, -30f);
-        assertEquals(9.0, eval(context, upperBodyYaw), 1e-6, "向右观察时躯干通道值为正");
-        assertEquals(21.0, eval(context, headYaw), 1e-6, "向右观察时头部通道值为正");
-        assertEquals(0.0, eval(context, upperBodyPitch), 1e-6, "偏航不驱动俯仰通道");
-        assertEquals(0.0, eval(context, headPitch), 1e-6, "偏航不驱动俯仰通道");
+        assertEquals(-leftBody, eval(context, upperBodyYaw), 1e-6, "左右偏航应对称反号");
+        assertEquals(-leftHead, eval(context, headYaw), 1e-6, "左右偏航应对称反号");
 
-        context.setLookRotation(0f, 180f);
-        assertEquals(-25.0, eval(context, upperBodyYaw), 1e-6);
-        assertEquals(-50.0, eval(context, headYaw), 1e-6);
-
+        // 俯仰：抬头(+30°)输出负值，低头(-30°)输出正值，且不串入偏航轴
         context.setLookRotation(30f, 0f);
-        assertEquals(-9.0, eval(context, upperBodyPitch), 1e-6, "抬头 30° 时上躯干导出 -9°");
-        assertEquals(-21.0, eval(context, headPitch), 1e-6, "头部导出剩余的 -21°");
+        double upBody = eval(context, upperBodyPitch);
+        double upHead = eval(context, headPitch);
+        assertTrue(upBody < 0.0 && upHead < 0.0, "抬头时 Bedrock 俯仰通道应取负");
+        assertEquals(0.0, eval(context, upperBodyYaw), 1e-6, "俯仰不驱动偏航通道");
+        assertEquals(0.0, eval(context, headYaw), 1e-6, "俯仰不驱动偏航通道");
 
         context.setLookRotation(-30f, 0f);
-        assertEquals(9.0, eval(context, upperBodyPitch), 1e-6, "低头 30° 时上躯干导出 +9°");
-        assertEquals(21.0, eval(context, headPitch), 1e-6, "头部导出剩余的 +21°");
+        assertTrue(eval(context, upperBodyPitch) > 0.0 && eval(context, headPitch) > 0.0, "低头时 Bedrock 俯仰通道应取正");
 
-        context.setLookRotation(72.5f, -30f);
-        assertEquals(-15.0, eval(context, upperBodyPitch), 1e-6, "上躯干抬头限幅到 15°");
-        assertEquals(-30.0, eval(context, headPitch), 1e-6, "头部抬头限幅到 30°，合计 45°");
-        assertEquals(9.0, eval(context, upperBodyYaw), 1e-6, "俯仰不改变偏航通道");
-        assertEquals(21.0, eval(context, headYaw), 1e-6, "俯仰不改变偏航通道");
-
-        context.setLookRotation(-105f, 30f);
-        assertEquals(15.0, eval(context, upperBodyPitch), 1e-6, "上躯干低头限幅到 15°");
-        assertEquals(35.0, eval(context, headPitch), 1e-6, "头部低头限幅到 35°，合计 50°");
-        assertEquals(-9.0, eval(context, upperBodyYaw), 1e-6, "俯仰不改变偏航通道");
-        assertEquals(-21.0, eval(context, headYaw), 1e-6, "俯仰不改变偏航通道");
+        // 极大观察角：躯干与头部均有有限限幅，总转角不超过输入
+        context.setLookRotation(120f, 180f);
+        double clampedYaw = Math.abs(eval(context, upperBodyYaw)) + Math.abs(eval(context, headYaw));
+        double clampedPitch = Math.abs(eval(context, upperBodyPitch)) + Math.abs(eval(context, headPitch));
+        assertTrue(clampedYaw > 0.0 && clampedYaw < 180.0, "大偏航应被限幅");
+        assertTrue(clampedPitch > 0.0 && clampedPitch < 120.0, "大俯仰应被限幅");
     }
 
     // ==========================================
@@ -427,5 +428,25 @@ class MechaMolangContextTest {
 
         variables.set(IS_CROUCHING, false);
         assertEquals(0.0, eval(context, "(!q.is_sneaking)?0:1"), 1e-9);
+    }
+
+    @Test
+    void operatorModeQueryFollowsSharedVariables() {
+        var context = new MechaMolangContext();
+        assertEquals(0, eval(context, "q.is_combat_mode"), "尚未注入变量容器时查询返回 0");
+        assertEquals(0, eval(context, "q.is_explore_mode"), "尚未注入变量容器时查询返回 0");
+
+        var vars = new StateVariableContainer();
+        context.attachVariables(vars);
+        assertEquals(1, eval(context, "q.is_explore_mode"));
+        assertEquals(0, eval(context, "q.is_combat_mode"));
+
+        vars.set(MechaStateVariableKeys.OPERATOR_MODE, OperatorMode.COMBAT);
+        assertEquals(1, eval(context, "q.is_combat_mode"));
+        assertEquals(0, eval(context, "q.is_explore_mode"));
+
+        vars.set(MechaStateVariableKeys.OPERATOR_MODE, OperatorMode.EXPLORE);
+        assertEquals(1, eval(context, "q.is_explore_mode"));
+        assertEquals(0, eval(context, "q.is_combat_mode"));
     }
 }

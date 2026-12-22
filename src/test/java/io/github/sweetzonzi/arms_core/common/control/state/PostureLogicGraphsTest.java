@@ -134,28 +134,4 @@ class PostureLogicGraphsTest extends LogicStateMachineTestSupport {
         machine.progress(TEST_DT);
         assertEquals(Posture.STAND, variables.get(POSTURE));
     }
-
-    @Test
-    void environmentTakesPriorityOverSneaking() {
-        // 蹲伏中入水 → water，而非 crouch
-        variables.set(TRY_CROUCH, true);
-        machine.progress(TEST_DT);
-        assertEquals(Posture.CROUCH, variables.get(POSTURE));
-
-        setEnvironment(true, true, false);
-        machine.progress(TEST_DT);
-        assertEquals(Posture.WATER, variables.get(POSTURE));
-    }
-
-    @Test
-    void airborneTakesPriorityOverSneaking() {
-        // 蹲伏中离地 → air，而非 crouch
-        variables.set(TRY_CROUCH, true);
-        machine.progress(TEST_DT);
-        assertEquals(Posture.CROUCH, variables.get(POSTURE));
-
-        setEnvironment(false, false, false);
-        machine.progress(TEST_DT);
-        assertEquals(Posture.AIR, variables.get(POSTURE));
-    }
 }
