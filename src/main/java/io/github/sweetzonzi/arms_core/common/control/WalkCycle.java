@@ -57,7 +57,17 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
      * @return 预计距落地的秒数。支撑期、静止或输入无效时返回 {@link Float#NaN}
      */
     public float predictLanding(Foot foot, float phase, float rate, float yaw, float vx, float vz, Vector2f offset) {
-        if (!(phase >= 0f && phase < 1f && rate > 0f) || !Float.isFinite(rate) || !Float.isFinite(yaw)) {
+        return predictLanding(foot, phase, rate, 1f, yaw, vx, vz, offset);
+    }
+
+    /**
+     * 按剩余步相与沿坡弧长倍率预测直线行走的落点。
+     * 在斜坡与楼梯上步频按 3D 沿坡速度推进，水平剩余行程相应除以 {@code pathScale}（即乘 {@code cos θ}）。
+     */
+    public float predictLanding(Foot foot, float phase, float rate, float pathScale, float yaw,
+                                float vx, float vz, Vector2f offset) {
+        if (!(phase >= 0f && phase < 1f && rate > 0f && pathScale >= 1f)
+                || !Float.isFinite(rate) || !Float.isFinite(pathScale) || !Float.isFinite(yaw)) {
             return Float.NaN;
         }
         var stance = foot.stance();
@@ -68,7 +78,7 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
         if (!(speed > 0f) || !Float.isFinite(speed)) return Float.NaN;
 
         float seconds = remaining * period / rate;
-        float scale = rate <= MIN_RATE || rate >= MAX_RATE ? seconds : remaining * stride() / speed;
+        float scale = rate <= MIN_RATE || rate >= MAX_RATE ? seconds : remaining * stride() / (speed * pathScale);
         var track = foot.samples();
         var landing = track.get(Math.round(stance.landingPhase() * track.size()));
         // 根目标把模型 -Z 对准控制器前方，样本已包含根动画本身的旋转。

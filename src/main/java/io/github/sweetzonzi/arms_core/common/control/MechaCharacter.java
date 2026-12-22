@@ -561,6 +561,50 @@ public class MechaCharacter extends PhysicsRigidBody {
         setPhysicsRotation(facing.set(0f, (float) Math.sin(half), 0f, (float) Math.cos(half)));
     }
 
+    /** 步行沿坡 3D 速度折算所允许的最大坡度（dh/ds，1.25 ≈ 51.3°），防止单步极陡峰值过度拖慢水平推进。 */
+    static final float MAX_WALK_SLOPE_GRADE = 1.25f;
+
+    /** 按沿行进方向的地形坡度（dh/ds）计算 3D 弧长相对水平投影的倍率（1 / cos θ）。平地恒为 1。 */
+    static float slopePathScale(float grade) {
+        if (!Float.isFinite(grade) || Math.abs(grade) <= EPSILON) return 1f;
+        float clamped = Math.min(Math.abs(grade), MAX_WALK_SLOPE_GRADE);
+        return (float) Math.hypot(1.0, clamped);
+    }
+
+    /** 沿单位水平方向 (dirX, dirZ) 的有效表面坡度 dh/ds（上坡/上梯为正，下坡/下梯为负）。 */
+    private float surfaceGradeAlong(float dirX, float dirZ) {
+        if (!supported || deckSupport != null) return 0f;
+        float gradX = 0f, gradZ = 0f;
+        if (stepProfile.active()) {
+            gradX += stepDownhill.x;
+            gradZ += stepDownhill.z;
+        }
+        if (groundNormal.y > GROUND_NORMAL_THRESHOLD) {
+            gradX += groundNormal.x / groundNormal.y;
+            gradZ += groundNormal.z / groundNormal.y;
+        }
+        return -(gradX * dirX + gradZ * dirZ);
+    }
+
+    /** 当前步行沿运动方向的 3D 弧长倍率（1 / cos θ），供动画步频与落点预测与 3D 行程对齐。 */
+    public float getWalkPathScale() {
+        if (!supported || deckSupport != null) return 1f;
+        getHorizontalVelocity(tmp1);
+        float speed = (float) Math.hypot(tmp1.x, tmp1.z);
+        if (speed > EPSILON) return slopePathScale(surfaceGradeAlong(tmp1.x / speed, tmp1.z / speed));
+        if (inputHasMove) return slopePathScale(surfaceGradeAlong(inputDirX, inputDirZ));
+        return 1f;
+    }
+
+    private float walkClimbRate(Vector3f walkVelocity) {
+        if (!supported || deckSupport != null) return 0f;
+        float speed = (float) Math.hypot(walkVelocity.x, walkVelocity.z);
+        if (speed <= EPSILON) return 0f;
+        float grade = Math.clamp(surfaceGradeAlong(walkVelocity.x / speed, walkVelocity.z / speed),
+                -MAX_WALK_SLOPE_GRADE, MAX_WALK_SLOPE_GRADE);
+        return speed * grade;
+    }
+
     void prepareLegs(LocomotionAssembly assembly, float dt, LocomotionMode mode, Gait gait,
                      boolean active, boolean standing, @Nullable MechaAnimPresenter presenter) {
         if (!assembly.hasFeet()) {
@@ -576,10 +620,12 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean walking = enabled && !driving && standing && !idleFeet && walkGait
                 && presenter != null && presenter.hasActiveWalk();
         boolean hasWalkPrediction = walking && walkPredictionVelocity(legFrame.walkVelocity);
+        float walkPathScale = hasWalkPrediction ? getWalkPathScale() : 1f;
+        float walkClimbRate = hasWalkPrediction ? walkClimbRate(legFrame.walkVelocity) : 0f;
         boolean acceptHeight = idleFeet || (!followingSteps && !trackingDriveStep());
         legFrame.begin(enabled ? assembly.reference() : null, space, groundProbe, mode, dt, smoothGroundY,
                 controlAttr.stepHeight(driving), driving || idleFeet, walking, presenter, hasWalkPrediction,
-                acceptHeight, bodyYaw);
+                walkPathScale, walkClimbRate, acceptHeight, bodyYaw);
         assembly.prepareFeet(legFrame, enabled);
     }
 
@@ -727,6 +773,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     private void resetStepProfile() {
         resetDriveContact();
         stepProfile.clear();
+        stepDownhill.zero();
         descentEdge = null;
         smoothGroundY = lowerTreadY = Float.NaN;
         followingSteps = false;
@@ -865,6 +912,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 步行只对静态阶差平移装配体。普通地面、斜面和动态甲板使用根约束承重。 */
     private void followSteps(float dt, AssemblyMotion motion, float stepHeight, @Nullable StepUp rise) {
         if (!stepProfile.active() && !followingSteps && rise == null) {
+            stepDownhill.zero();
             smoothGroundY = groundY;
             return;
         }
@@ -1184,7 +1232,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         } else {
             float friction = supportFriction();
             lastEffectiveLoad = mass * gravity * groundNormal.y;
-            double along = inputHasMove ? x * dx + z * dz : speed;
+            float pathScale = inputHasMove ? slopePathScale(surfaceGradeAlong(dx, dz)) : 1f;
+            double along = inputHasMove ? (x * dx + z * dz) * pathScale : speed;
             var plan = GroundDrive.evaluate(drive.attrs(), drive.weights(), inputHasMove, along,
                     -x * dz + z * dx, dt, mass, friction, lastEffectiveLoad, gravity);
             if (inputHasMove) {

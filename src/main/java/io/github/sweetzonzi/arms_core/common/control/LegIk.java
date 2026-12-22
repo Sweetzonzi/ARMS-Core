@@ -36,12 +36,13 @@ final class LegIk {
         GroundProbe probe;
         LocomotionMode mode;
         @Nullable MechaAnimPresenter presenter;
-        float ground, range, dt, yaw, dx, dz;
+        float ground, range, dt, yaw, dx, dz, walkPathScale, walkClimbRate;
         boolean plant, walking, hasWalkPrediction, acceptHeight;
 
         void begin(SubPart reference, PhysicsSpace space, GroundProbe probe, LocomotionMode mode,
                    float dt, float ground, float range, boolean plant, boolean walking,
                    @Nullable MechaAnimPresenter presenter, boolean hasWalkPrediction,
+                   float walkPathScale, float walkClimbRate,
                    boolean acceptHeight, float yaw) {
             height.begin();
             this.mode = mode;
@@ -49,6 +50,8 @@ final class LegIk {
             this.walking = walking;
             this.presenter = presenter;
             this.hasWalkPrediction = hasWalkPrediction;
+            this.walkPathScale = Float.isFinite(walkPathScale) && walkPathScale >= 1f ? walkPathScale : 1f;
+            this.walkClimbRate = Float.isFinite(walkClimbRate) ? walkClimbRate : 0f;
             this.acceptHeight = acceptHeight;
             this.space = space;
             this.probe = probe;
@@ -62,6 +65,12 @@ final class LegIk {
             rotation.set(SparkMathKt.toQuaternionf(physicsRotation));
             dx = -(float) Math.sin(yaw);
             dz = (float) Math.cos(yaw);
+        }
+
+        /** 按当前楼梯/斜坡爬升速率估算落地时刻的参考面高程，避免跨多级快跑时起摆探针够不到高踏面。 */
+        float predictedGroundY(float seconds, float chainLength) {
+            if (!(seconds > 0f) || !(chainLength > 0f)) return ground;
+            return ground + Math.clamp(walkClimbRate * seconds, -chainLength, chainLength);
         }
 
         /** 部件动画推进后读取与本步基础姿态对齐的 WALK 片段，混入或非行走时返回空。 */
@@ -177,6 +186,27 @@ final class LegIk {
                 frame.ground, range, footprintReach, frame.dx, frame.dz);
     }
 
+    private float samplePredictedWalkSurface(double x, double z, float referenceGround) {
+        return frame.probe.footPatchSurface(frame.space, (float) x, (float) z,
+                referenceGround, chain.length(), frame.ground, footprintReach, frame.dx, frame.dz);
+    }
+
+    private float sampleSwingFloor(double footX, double footZ) {
+        float length = chain.length();
+        float under = frame.probe.footSurface(frame.space, (float) footX, (float) footZ,
+                frame.ground, length, frame.ground);
+        float vx = frame.walkVelocity.x, vz = frame.walkVelocity.z;
+        float hSpeed = (float) Math.hypot(vx, vz);
+        float dirX = hSpeed > 1e-4f ? vx / hSpeed : frame.dx;
+        float dirZ = hSpeed > 1e-4f ? vz / hSpeed : frame.dz;
+        float toeLead = Math.max(footprintReach, 0.12f * WalkSwingPlanner.scaleForLeg(length));
+        float ahead = frame.probe.footSurface(frame.space, (float) (footX + dirX * toeLead),
+                (float) (footZ + dirZ * toeLead), frame.ground, length, frame.ground);
+        if (!Float.isFinite(under)) return ahead;
+        if (!Float.isFinite(ahead)) return under;
+        return Math.max(under, ahead);
+    }
+
     void requestPose(Frame frame, New6Dof knee, boolean enabled) {
         // 上步被拒绝的链不能继承接触历史。
         if (result == null && weight > 0f) release();
@@ -286,21 +316,23 @@ final class LegIk {
                 float swingProgress = foot == null ? Float.NaN : foot.stance().swingProgress(phase);
                 float predictedGroundY = Float.NaN;
                 float midGroundY = Float.NaN;
+                float currentFloorY = Float.NaN;
                 if (cycle != null && foot != null && Float.isFinite(swingProgress) && frame.hasWalkPrediction) {
-                    float seconds = cycle.predictLanding(foot, phase, frame.walkRate(), frame.yaw,
-                            frame.walkVelocity.x, frame.walkVelocity.z, landingOffset);
+                    float seconds = cycle.predictLanding(foot, phase, frame.walkRate(), frame.walkPathScale,
+                            frame.yaw, frame.walkVelocity.x, frame.walkVelocity.z, landingOffset);
                     if (Float.isFinite(seconds)) {
                         double predX = frame.root.x + frame.walkVelocity.x * frame.dt + landingOffset.x;
                         double predZ = frame.root.z + frame.walkVelocity.z * frame.dt + landingOffset.y;
-                        predictedGroundY = sampleWalkSurface(predX, predZ);
-                        float range = Math.min(frame.range, chain.length());
+                        float predictedRef = frame.predictedGroundY(seconds, chain.length());
+                        predictedGroundY = samplePredictedWalkSurface(predX, predZ, predictedRef);
                         midGroundY = frame.probe.footSurface(frame.space,
                                 (float) (0.5 * (animWorldX + predX)), (float) (0.5 * (animWorldZ + predZ)),
-                                frame.ground, range);
+                                0.5f * (frame.ground + predictedRef), chain.length(), frame.ground);
+                        currentFloorY = sampleSwingFloor(animWorldX, animWorldZ);
                     }
                 }
                 boolean swinging = swingPlanner.update(cycle, swingProgress, frame.dt, frame.ground,
-                        predictedGroundY, midGroundY, animWorldY, tipAboveSole,
+                        predictedGroundY, midGroundY, currentFloorY, animWorldY, tipAboveSole,
                         animated.x - pivot.x, hipWorldY, animated.z - pivot.z, chain.length());
                 if (swinging) {
                     weight = blend(weight, true, frame.dt, WalkSwingPlanner.FADE_IN);

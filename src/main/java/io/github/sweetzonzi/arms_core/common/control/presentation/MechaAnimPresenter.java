@@ -77,6 +77,8 @@ public final class MechaAnimPresenter {
     private final @Nullable LocomotionAssembly locomotion;
     @Getter
     private float walkRate = 1f;
+    /** 沿斜坡/楼梯的 3D 弧长相对水平投影的倍率（1 / cos θ），平地为 1。 */
+    private float walkSpeedScale = 1f;
     private Map<String, WalkCycle> sampledCycles = Map.of();
     private @Nullable OAnimation sampledClip;
     private @Nullable WalkCycle sampledCycle;
@@ -99,6 +101,11 @@ public final class MechaAnimPresenter {
 
     public void setSyncedWalkRate(float rate) {
         if (locomotion == null) walkRate = rate;
+    }
+
+    /** 服务端物理线程写入当前步行沿坡 3D 弧长倍率，使上/下阶步频与实际 3D 步幅一致。 */
+    public void setWalkSpeedScale(float scale) {
+        walkSpeedScale = Float.isFinite(scale) && scale >= 1f ? scale : 1f;
     }
 
     /** 四台姿态状态机与逻辑层共用的变量容器 */
@@ -267,7 +274,7 @@ public final class MechaAnimPresenter {
                     var cycle = resolveCycle(anim, cycles);
                     if (cycle != null) {
                         activeWalk = anim;
-                        walkRate = cycle.playbackRate(context.queryGroundSpeed());
+                        walkRate = cycle.playbackRate(context.queryGroundSpeed() * walkSpeedScale);
                     }
                     break;
                 }

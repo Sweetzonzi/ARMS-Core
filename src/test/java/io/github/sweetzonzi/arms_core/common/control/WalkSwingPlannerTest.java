@@ -107,4 +107,53 @@ class WalkSwingPlannerTest {
         float low = WalkSwingPlanner.clampReach(9.50f, 0.0, 10.70, 0.0, CHAIN);
         assertEquals(10.70f - WalkFootLock.MAX_REACH_RATIO * CHAIN, low, 1e-4f);
     }
+
+    @Test
+    void multiStepClimbTransitionsTowardSlopeChordAndRespectsUnderFootEnvelope() {
+        // 奔跑一步跨越 3 级 0.5 m 台阶（delta = 1.5 m，腿长 L = 1.0 m）：
+        // 相比单级前凸（u=0.45 已接近 1.5 m），跨多级基线向斜坡弦线过渡，避免前半程提前顶髋，
+        // 同时叠加当前脚下局部地形 currentFloorY = 0.75 m，保证越过中间台阶棱角。
+        float singleStepRatio = WalkSwingPlanner.evaluateSoleHeight(0f, 0.5f, 0.5f, Float.NaN, 0.45f, 0f, 1.0f) / 0.5f;
+        float multiAtMid = WalkSwingPlanner.evaluateSoleHeight(0f, 1.5f, 1.5f, 0.75f, 0.45f, 0f, 1.0f);
+        float multiAtEnd = WalkSwingPlanner.evaluateSoleHeight(0f, 1.5f, 1.5f, 1.5f, 1.0f, 0f, 1.0f);
+        assertTrue(singleStepRatio > 1.1f);
+        assertTrue(multiAtMid < 1.35f, "跨多级前半程不应提前拉满至 3 级终点高度，实际=" + multiAtMid);
+        assertTrue(multiAtMid >= 0.75f + WalkSwingPlanner.STEP_CLEARANCE * 0.9f,
+                "跨多级中段应高于当前脚下中间台阶棱角，实际=" + multiAtMid);
+        assertEquals(1.5f, multiAtEnd, 1e-5f);
+    }
+
+    @Test
+    void scalesClearanceTreadSpeedAndHipLimitForLargeMecha() {
+        float largeLeg = 3.5f;
+        // 大机体跨越 1.5 m（0.43 L，等同常规腿跨单级台阶），净空按腿长等比例放大
+        float midLarge = WalkSwingPlanner.evaluateSoleHeight(0f, 1.5f, 1.5f, 0.75f, 0.45f, 0f, largeLeg);
+        assertTrue(midLarge > 1.5f + WalkSwingPlanner.STEP_CLEARANCE * largeLeg * 0.8f,
+                "大机体单步跨多级 0.5 m 梯时抬脚净空应随腿长比例放大，实际=" + midLarge);
+
+        // 大机体髋部净空按腿长等比例放大
+        float hipClamped = WalkSwingPlanner.clampReach(15.0f, 0.0, 14.0, 0.0, largeLeg);
+        assertEquals(14.0f - WalkSwingPlanner.MIN_HIP_CLEARANCE * largeLeg, hipClamped, 1e-4f);
+
+        // 大机体换层限速按腿长等比例放大
+        var planner = new WalkSwingPlanner();
+        planner.onStance(CYCLE, 10.0f);
+        assertTrue(planner.update(CYCLE, 0.10f, 0.01f, 10.0f, 12.0f, 11.0f, 10.5f,
+                10.2, 0f, 0.0, 13.4, 0.0, largeLeg));
+        for (int i = 0; i < WalkSwingPlanner.CONFIRM_STEPS; i++) {
+            planner.update(CYCLE, 0.20f + i * 0.05f, 0.01f, 10.0f, 10.0f, 11.0f, 10.5f,
+                    10.2, 0f, 0.0, 13.4, 0.0, largeLeg);
+        }
+        assertEquals(12.0f - WalkSwingPlanner.TREAD_SPEED * largeLeg * 0.01f, planner.targetGroundY(), 1e-4f);
+    }
+
+    @Test
+    void slopePathScaleProjectsHorizontalSpeedByCosineAndClampsExtremeGrades() {
+        assertEquals(1.0f, MechaCharacter.slopePathScale(0f), 1e-6f);
+        assertEquals((float) Math.hypot(1.0, 0.5), MechaCharacter.slopePathScale(0.5f), 1e-6f);
+        assertEquals((float) Math.hypot(1.0, 1.0), MechaCharacter.slopePathScale(1.0f), 1e-6f);
+        assertEquals((float) Math.hypot(1.0, 1.0), MechaCharacter.slopePathScale(-1.0f), 1e-6f);
+        assertEquals((float) Math.hypot(1.0, MechaCharacter.MAX_WALK_SLOPE_GRADE),
+                MechaCharacter.slopePathScale(4.0f), 1e-6f);
+    }
 }

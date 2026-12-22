@@ -40,6 +40,16 @@ class WalkCycleTest {
     }
 
     @Test
+    void predictsShorterHorizontalStepOnSlopesAndStairs() {
+        var out = new Vector2f();
+        float pathScale = (float) Math.hypot(1.0, 1.0); // 45° 坡度，cos θ = 1 / √2
+        float vz = 2f / pathScale; // 3D 沿坡速度恰等于自然速度 2 m/s，倍率保持 1.0
+        assertEquals(0.25f, CYCLE.predictLanding(FOOT, 0.5f, 1f, pathScale, 0f, 0, vz, out), 1e-6f);
+        assertEquals(-0.1f, out.x, 1e-6f);
+        assertEquals(0.5f / pathScale + 0.2f, out.y, 1e-5f);
+    }
+
+    @Test
     void ignoresStanceAndStationaryOrInvalidSamples() {
         var out = new Vector2f(4, 5);
         for (float phase : new float[]{0, 0.125f, 0.75f, 0.875f, Float.NaN, 1f}) {

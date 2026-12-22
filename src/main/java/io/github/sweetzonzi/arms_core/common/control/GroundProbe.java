@@ -65,17 +65,26 @@ final class GroundProbe {
 
     /** 单脚只认可中央支撑面邻近的静态踏面。射线遇到不合格的首个地形面时不能穿透取下一层。 */
     float footSurface(PhysicsSpace space, float x, float z, float ground, float range) {
+        return footSurface(space, x, z, ground, range, ground);
+    }
+
+    /**
+     * 在给定参考高程 {@code ground} 附近探测单脚静态踏面，并用 {@code ceilingBaseY} 复核上方遮挡底面，
+     * 使上楼梯预测高踏面时仍能拒收角色头顶的低矮天花板或悬空平台。
+     */
+    float footSurface(PhysicsSpace space, float x, float z, float ground, float range, float ceilingBaseY) {
         float top = ground + range + START_CLEARANCE;
         float length = Math.max(MIN_SWEEP, 2f * (range + START_CLEARANCE));
         footStart.set(x, top, z);
         footEnd.set(x, top - length, z);
+        float underBase = Math.min(ground, ceilingBaseY);
         for (var hit : space.rayTest(footStart, footEnd, footHits)) {
             var body = hit.getCollisionObject();
             if (body.getCollisionGroup() != CollisionGroups.TERRAIN || !body.isContactResponse()) continue;
             float surface = top - hit.getHitFraction() * length;
             if (!(hit.getHitNormalLocal(footNormal).y >= NORMAL_THRESHOLD)
                     || !(Math.abs(surface - ground) <= range + EPSILON)) return Float.NaN;
-            if (surface > ground + EPSILON && hasUnderside(space, footEnd.set(x, ground, z), ground, surface)) {
+            if (surface > underBase + EPSILON && hasUnderside(space, footEnd.set(x, underBase, z), underBase, surface)) {
                 return Float.NaN;
             }
             return surface;
@@ -102,10 +111,15 @@ final class GroundProbe {
      */
     float footPatchSurface(PhysicsSpace space, float x, float z, float ground, float range,
                            float reach, float dx, float dz) {
-        float center = footSurface(space, x, z, ground, range);
+        return footPatchSurface(space, x, z, ground, range, ground, reach, dx, dz);
+    }
+
+    float footPatchSurface(PhysicsSpace space, float x, float z, float ground, float range,
+                           float ceilingBaseY, float reach, float dx, float dz) {
+        float center = footSurface(space, x, z, ground, range, ceilingBaseY);
         if (!(reach > EPSILON) || !(dx * dx + dz * dz > 1e-6f)) return center;
-        float front = footSurface(space, x + dx * reach, z + dz * reach, ground, range);
-        float back = footSurface(space, x - dx * reach, z - dz * reach, ground, range);
+        float front = footSurface(space, x + dx * reach, z + dz * reach, ground, range, ceilingBaseY);
+        float back = footSurface(space, x - dx * reach, z - dz * reach, ground, range, ceilingBaseY);
         return selectPatchSurface(center, front, back);
     }
 

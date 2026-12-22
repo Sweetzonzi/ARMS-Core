@@ -32,8 +32,13 @@ final class WalkSwingPlanner {
     static final float FADE_OUT = 0.07f;
     /** 支撑锁脚转入摆动时水平锚点平滑归还给动画的时长（s）。 */
     static final float HORIZONTAL_RELEASE = 0.05f;
-    /** 抬脚目标末端相对髋枢轴保留的最小向下余量（m），防止高阶将膝盖折入躯干。 */
+    /** 抬脚目标末端相对髋枢轴保留的最小向下余量（m，基准腿长 1 m，大机体按比例放大），防止高阶将膝盖折入躯干。 */
     static final float MIN_HIP_CLEARANCE = 0.14f;
+
+    /** 腿长大于 1 m 的大机体按链长等比例放大抬脚净空、换层限速与髋部净空，常规机体保持原标定基准。 */
+    static float scaleForLeg(float chainLength) {
+        return Float.isFinite(chainLength) && chainLength > 1f ? chainLength : 1f;
+    }
 
     private @Nullable WalkCycle activeCycle;
     private boolean initialized;
@@ -114,6 +119,19 @@ final class WalkSwingPlanner {
     boolean update(@Nullable WalkCycle cycle, float progress, float dt, float groundY,
                    float predictedGroundY, float midGroundY, double animY, float tipAboveSole,
                    double hipDx, double hipY, double hipDz, float chainLength) {
+        return update(cycle, progress, dt, groundY, predictedGroundY, midGroundY, Float.NaN,
+                animY, tipAboveSole, hipDx, hipY, hipDz, chainLength);
+    }
+
+    /**
+     * 在摆动期根据本步进度、预测落点踏面、中段障碍、当前脚下地形包络与髋部几何计算目标末端高度。
+     *
+     * @param currentFloorY 当前摆动脚正下方（含脚尖微前探）的静态地形高度（m），无命中时为 NaN
+     */
+    boolean update(@Nullable WalkCycle cycle, float progress, float dt, float groundY,
+                   float predictedGroundY, float midGroundY, float currentFloorY,
+                   double animY, float tipAboveSole,
+                   double hipDx, double hipY, double hipDz, float chainLength) {
         if (cycle == null || !(progress >= 0f && progress <= 1f) || !Float.isFinite(groundY)
                 || !(chainLength > 0f) || !Float.isFinite(tipAboveSole) || tipAboveSole < 0f) {
             active = false;
@@ -130,6 +148,7 @@ final class WalkSwingPlanner {
             if (!Float.isFinite(startGroundY)) startGroundY = groundY;
         }
         lastProgress = progress;
+        float legScale = scaleForLeg(chainLength);
         if (!initialized) {
             if (!Float.isFinite(startGroundY)) startGroundY = groundY;
             if (!Float.isFinite(predictedGroundY)) {
@@ -152,7 +171,7 @@ final class WalkSwingPlanner {
             if (Float.isFinite(midGroundY) && midGroundY > obstacleGroundY) {
                 obstacleGroundY = midGroundY;
             }
-            float step = TREAD_SPEED * Math.max(0f, dt);
+            float step = TREAD_SPEED * legScale * Math.max(0f, dt);
             smoothedGroundY = Math.clamp(committedGroundY, smoothedGroundY - step, smoothedGroundY + step);
             obstacleGroundY = Math.max(obstacleGroundY, Math.max(startGroundY, smoothedGroundY));
         }
@@ -160,14 +179,16 @@ final class WalkSwingPlanner {
         float delta = smoothedGroundY - startGroundY;
         float topEndpoint = Math.max(startGroundY, smoothedGroundY);
         float extraObstacle = Math.max(0f, obstacleGroundY - topEndpoint);
-        if (Math.abs(delta) <= FLAT_THRESHOLD && extraObstacle <= FLAT_THRESHOLD) {
+        boolean localObstacle = Float.isFinite(currentFloorY) && currentFloorY > topEndpoint + FLAT_THRESHOLD;
+        if (Math.abs(delta) <= FLAT_THRESHOLD && extraObstacle <= FLAT_THRESHOLD && !localObstacle) {
             active = false;
             return false;
         }
 
         float animSoleY = (float) animY - tipAboveSole;
         float animLift = Math.max(0f, animSoleY - groundY);
-        float targetSoleY = evaluateSoleHeight(startGroundY, smoothedGroundY, obstacleGroundY, progress, animLift);
+        float targetSoleY = evaluateSoleHeight(startGroundY, smoothedGroundY, obstacleGroundY,
+                currentFloorY, progress, animLift, chainLength);
         float targetTipY = clampReach(targetSoleY + tipAboveSole, hipDx, hipY, hipDz, chainLength);
         if (!Float.isFinite(targetTipY)) {
             active = false;
@@ -205,33 +226,59 @@ final class WalkSwingPlanner {
      * 并与原动画抬脚量取包络上限，确保起止点平滑贴合起落踏面。
      */
     static float evaluateSoleHeight(float startY, float endY, float obstacleY, float progress, float animLift) {
+        return evaluateSoleHeight(startY, endY, obstacleY, Float.NaN, progress, animLift, 1f);
+    }
+
+    /**
+     * 计算摆动期目标脚底高度：
+     * 单级台阶上阶采用前凸基线提前越棱、下阶延迟下降；
+     * 奔跑或大机体单步跨多级（{@code |Δy| > 0.55 L}）时平滑过渡向斜坡弦线，
+     * 并叠加脚下局部地形 {@code currentFloorY} 包络，防止中段踢穿中间台阶棱角或前半程顶髋。
+     */
+    static float evaluateSoleHeight(float startY, float endY, float obstacleY, float currentFloorY,
+                                    float progress, float animLift, float chainLength) {
         float u = Math.clamp(progress, 0f, 1f);
+        float legScale = scaleForLeg(chainLength);
+        float stepClearance = STEP_CLEARANCE * legScale;
+        float dropClearance = DROP_CLEARANCE * legScale;
         float delta = endY - startY;
         float top = Math.max(startY, endY);
         float extraObstacle = Math.max(0f, obstacleY - top);
         float base;
         float clearance;
         if (delta > FLAT_THRESHOLD) {
-            // 上阶：前 45% 完成高度爬升，在过立面处（u ≈ 0.45）达到净空峰值。
-            base = startY + delta * smoothstep(0f, 0.45f, u);
-            float scale = Math.min(1f, delta / 0.25f);
-            clearance = STEP_CLEARANCE * scale + extraObstacle;
+            float multi = chainLength > 0f
+                    ? Math.clamp((delta / chainLength - 0.55f) / 0.65f, 0f, 1f) : 0f;
+            float climbEnd = 0.45f + 0.40f * multi;
+            base = startY + delta * smoothstep(0f, climbEnd, u);
+            float scale = Math.min(1f, delta / (0.25f * legScale));
+            clearance = stepClearance * scale + extraObstacle;
         } else if (delta < -FLAT_THRESHOLD) {
-            // 下阶：前 35% 维持高踏面跨出棱边，后 65% 平滑下探至低踏面。
-            base = startY + delta * smoothstep(0.35f, 1f, u);
-            clearance = DROP_CLEARANCE + extraObstacle;
+            float multi = chainLength > 0f
+                    ? Math.clamp((-delta / chainLength - 0.55f) / 0.65f, 0f, 1f) : 0f;
+            float dropStart = 0.35f - 0.20f * multi;
+            base = startY + delta * smoothstep(dropStart, 1f, u);
+            clearance = dropClearance + extraObstacle;
         } else {
             base = startY + delta * u;
-            clearance = extraObstacle > FLAT_THRESHOLD ? STEP_CLEARANCE + extraObstacle : 0f;
+            clearance = extraObstacle > FLAT_THRESHOLD ? stepClearance + extraObstacle : 0f;
         }
         float arc = (float) Math.sin(Math.PI * Math.pow(u, 0.85));
-        float envelope = base + clearance * arc;
-        return Math.max(envelope, base + animLift);
+        float envelope = Math.max(base + clearance * arc, base + animLift);
+        if (Float.isFinite(currentFloorY)) {
+            // 末段平滑收敛回预测落点踏面，避免临落地时脚尖擦到更前方高阶而被顶起。
+            float guardFloor = u <= COMMIT_PROGRESS
+                    ? currentFloorY
+                    : currentFloorY + (endY - currentFloorY) * ((u - COMMIT_PROGRESS) / (1f - COMMIT_PROGRESS));
+            envelope = Math.max(envelope, guardFloor + stepClearance * arc);
+        }
+        return envelope;
     }
 
     /** 限制目标末端高度不进入髋上方穿模区，且不超出链长下探极限。 */
     static float clampReach(float tipY, double hipDx, double hipY, double hipDz, float chainLength) {
-        float maxY = (float) hipY - MIN_HIP_CLEARANCE;
+        float hipClearance = Math.min(MIN_HIP_CLEARANCE * scaleForLeg(chainLength), 0.25f * chainLength);
+        float maxY = (float) hipY - hipClearance;
         float clamped = Math.min(tipY, maxY);
         double maxReach = WalkFootLock.MAX_REACH_RATIO * chainLength;
         double horiz2 = hipDx * hipDx + hipDz * hipDz;

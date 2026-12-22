@@ -114,11 +114,20 @@ public final class WalkCycleGameTest {
 
     @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
     public static void walkSwingsOverStairs(GameTestHelper helper) {
+        runStairTraversal(helper, 197, true, false);
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void sprintSwingsOverMultiStepStairs(GameTestHelper helper) {
+        runStairTraversal(helper, 229, false, true);
+    }
+
+    private static void runStairTraversal(GameTestHelper helper, int startX, boolean slowWalk, boolean sprint) {
         var level = helper.getLevel();
         var physics = SparkLevel.getPhysicsLevel(level);
         var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
                 ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular"), new Transform());
-        var start = new BlockPos(197, 180, 67);
+        var start = new BlockPos(startX, 180, 67);
         var saved = new HashMap<BlockPos, BlockState>();
         // 铺设 4 级上行半砖楼梯（+2.0 m）→ 平台 → 4 级下行半砖楼梯（回到 0.0 m），每级踏面深 1 格。
         int[] halfLevels = {0, 0, 1, 2, 3, 4, 4, 4, 3, 2, 1, 0, 0, 0};
@@ -147,11 +156,15 @@ public final class WalkCycleGameTest {
         var terrain = physics.getTerrainManager();
         long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
         var finished = new CompletableFuture<String>();
-        var walk = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).tryWalk(true).build();
+        var move = MechaConditionSnapshot.builder()
+                .moveWorld(new WorldDirection(0, 1))
+                .tryWalk(slowWalk)
+                .trySprint(sprint)
+                .build();
         var idle = MechaConditionSnapshot.builder().build();
         class Trace {
-            int step, swingLiftSteps, descentSwingSteps, lockedSteps;
-            float maxTargetLift, maxPhysicalLift, peakGroundY, lastRootY = Float.NaN;
+            int step, swingLiftSteps, descentSwingSteps, lockedSteps, slopeScaledSteps;
+            float maxTargetLift, maxPhysicalLift, peakGroundY, peakPathScale = 1f, lastRootY = Float.NaN;
             boolean reachedTop;
 
             void schedule() {
@@ -168,7 +181,7 @@ public final class WalkCycleGameTest {
 
             void sample() {
                 step++;
-                if (step == 50) core.writeConditionSnapshot(walk);
+                if (step == 50) core.writeConditionSnapshot(move);
                 if (step < 50) return;
                 var body = core.getBody();
                 var root = core.getRootSubPart().body.getPhysicsLocation(null);
@@ -178,12 +191,15 @@ public final class WalkCycleGameTest {
                 }
                 lastRootY = root.y;
                 if (!body.isSupported()) {
-                    finished.complete("楼梯慢走意外离地 step=" + step + " root=" + root);
+                    finished.complete("楼梯行走意外离地 step=" + step + " root=" + root);
                     return;
                 }
                 float ground = body.getGroundY() - start.getY();
                 peakGroundY = Math.max(peakGroundY, ground);
                 if (ground > 1.95f) reachedTop = true;
+                float pathScale = body.getWalkPathScale();
+                peakPathScale = Math.max(peakPathScale, pathScale);
+                if (pathScale > 1.05f) slopeScaledSteps++;
                 var feet = core.getMechaControl().getLocomotion().footSamples();
                 if (step >= 90) {
                     if (body.getPlantedLegCount() != 0) {
@@ -207,16 +223,23 @@ public final class WalkCycleGameTest {
                         }
                     }
                 }
-                if (root.z > spawn.z + 11.2f || step >= 1100) {
+                if (root.z > spawn.z + 11.2f || step >= 1200) {
                     core.writeConditionSnapshot(idle);
-                    var report = "steps=" + step + " z=" + (root.z - spawn.z)
+                    var report = "mode=" + (sprint ? "sprint" : "walk")
+                            + " steps=" + step + " z=" + (root.z - spawn.z)
                             + " peakGround=" + peakGroundY + " endGround=" + ground
+                            + " peakPathScale=" + peakPathScale + " slopeScaledSteps=" + slopeScaledSteps
                             + " swingLiftSteps=" + swingLiftSteps + " descentSwingSteps=" + descentSwingSteps
                             + " lockedSteps=" + lockedSteps
                             + " maxTargetLift=" + maxTargetLift + " maxPhysicalLift=" + maxPhysicalLift;
                     ARMS.LOGGER.info("[WalkSwing] {}", report);
+                    int minSwingLift = sprint ? 6 : 15;
+                    int minDescent = sprint ? 4 : 10;
+                    int minLocked = sprint ? 10 : 30;
                     boolean ok = reachedTop && root.z > spawn.z + 11.2f && Math.abs(ground) < 0.02f
-                            && swingLiftSteps >= 15 && descentSwingSteps >= 10 && lockedSteps >= 30
+                            && peakPathScale > 1.08f && slopeScaledSteps >= 20
+                            && swingLiftSteps >= minSwingLift && descentSwingSteps >= minDescent
+                            && lockedSteps >= minLocked
                             && maxTargetLift > 0.12f && maxPhysicalLift > 0.08f;
                     finished.complete(ok ? "" : report);
                 }

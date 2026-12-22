@@ -116,4 +116,10 @@
   - 包络与原动画抬脚量取 `max`，末端再叠加 `tipAboveSole` 并受髋部净空（`hipY - 0.14 m`）与链长（`0.999 L`）裁剪。
 - **与支撑锁脚的连续交接**：支撑锁脚退出转入摆动越障时，水平锚点按 `0.05 s` 平滑归还给摆动动画，竖直高度从刚离开的 `lockGroundY` 连续起升；摆动末段压落至目标踏面后，由 `WalkFootLock` 原地接手世界锁脚。水平避棱微调与行走骨盆高度联动暂不启用，骨盆高度继续由 `StepProfile` 负责。
 
-常驻 GameTest `common/gametest/WalkCycleGameTest.java#walkSwingsOverStairs` 验证普通腿在 4 级上行 + 4 级下行半砖楼梯（+2.0 m 再回 0.0 m）全程连续慢走：无离地与身体突跳，上行摆动主动目标上抬最高 `+0.577 m`、物理足底实际跟随上抬 `+0.493 m`，踏面支撑锁脚持续工作且不干扰 `StepProfile`。纯算法与滞回单测见 `common/control/WalkSwingPlannerTest.java`。
+- **沿坡 3D 速度折算与步频对齐**：`common/control/MechaCharacter.java#slopePathScale` 按行进方向的地形坡度（来自 `StepProfile` 的 `stepDownhill` 与支撑面法线 `groundNormal`，坡度绝对值封顶 `1.25`）导出 3D 弧长倍率 `pathScale = √(1 + grade²)`（即 `1 / cos θ`）。`MechaCharacter#updateWalk` 把沿意图速度乘 `pathScale` 送入力-速曲线，使 45° 楼梯上的 3D 沿坡线速度与平地一致、水平投影自然约取 `cos 45° ≈ 0.707` 倍；`MechaAnimPresenter#applyWalkRate` 同步用 `groundSpeed × pathScale` 求播放倍率，而 `WalkCycle#predictLanding` 将剩余水平行程除以 `pathScale`，保证步频、3D 行程与支撑锁脚伸展量一致，平地（`pathScale = 1`）零改动。
+- **跨多级摆动包络与腿长归一化**：奔跑跨多级台阶或大机体跨越 0.5 m 楼梯时，单步爬升量 `|Δy|` 可能大于单级半砖：
+  - `LegIk#submitTarget` 在预测落点探针处按当前爬升速率偏置参考高程 `predictedGroundY(seconds, L)` 并以链长 `L` 为窗口（同时仍以 `frame.ground` 复核头顶遮挡底面），避免高速爬梯起摆瞬间丢预测；
+  - `WalkSwingPlanner#evaluateSoleHeight` 在 `|Δy| > 0.55 L` 时将上阶前凸截止点从 `0.45` 平滑过渡向 `0.85`（下阶起降点从 `0.35` 过渡向 `0.15`），由单级前凸自然退化为沿坡弦线，并叠加当前脚位及脚尖微前探的局部地形 `currentFloorY` 包络（末段 `u > 0.80` 收敛回预测落点），防止中段踢穿中间台阶棱角或前半程顶髋；
+  - 抬脚净空、换层限速与髋部净空对腿长大于 `1 m` 的大机体按 `L` 等比例放大（`L <= 1 m` 保持标定基准）。
+
+常驻 GameTest `common/gametest/WalkCycleGameTest.java#walkSwingsOverStairs` 与 `#sprintSwingsOverMultiStepStairs` 分别验证普通腿在 4 级上行 + 4 级下行半砖楼梯（+2.0 m 再回 0.0 m）全程连续慢走与冲刺：无离地与身体突跳，沿坡 3D 倍率自动生效，踏面支撑锁脚与摆动越障抬脚持续工作且不干扰 `StepProfile`。纯算法、尺度归一化与滞回单测见 `common/control/WalkSwingPlannerTest.java` 与 `common/control/WalkCycleTest.java`。

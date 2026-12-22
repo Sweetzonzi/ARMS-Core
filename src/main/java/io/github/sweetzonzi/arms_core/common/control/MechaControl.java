@@ -540,6 +540,7 @@ public class MechaControl {
                 : solveLook(clientBodyYaw, clientLookWorld);
         presentation.setLookRotation(look);
         presentation.setHeadRotation(headRotation);
+        if (hasBody()) presentation.setWalkSpeedScale(body.getWalkPathScale());
         presentation.progress(dt, motionEvents, resetPresentation);
 
         if (hasBody()) {
