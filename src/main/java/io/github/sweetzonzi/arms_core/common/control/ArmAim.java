@@ -7,6 +7,11 @@ import com.jme3.math.Quaternion;
 import com.simsilica.mathd.Vec3d;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPreset;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
@@ -21,15 +26,13 @@ import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
 
-/** 服务端主线程采集瞄准点，物理线程按当前胸部位姿生成手部目标。 */
+/** 主线程采集手瞄点，物理线程按本臂主武器的执行指向和当前胸部位姿生成手部目标。 */
 public final class ArmAim {
     /** 观察射线范围（格），与物品交互距离分开。 */
     public static final double VIEW_RANGE = 64;
-    /** 手臂在基础动画和精瞄 IK 之间渐入、渐出的时长（秒）。 */
-    private static final float BLEND_SECONDS = .25f;
     private final ArmsFrame.AimArm config;
 
-    // null 表示失效并立即释放。正常退出保留最后一个命中点，供物理线程渐出。
+    // null 表示失效并立即释放。正常退出战斗保留最后一个瞄准意图点，供物理线程渐出。
     private record Aim(Vec3 point, boolean active, int generation) {}
     private volatile Aim aim;
     private int generation;
@@ -38,8 +41,10 @@ public final class ArmAim {
     private final Quaternion rotation = new Quaternion();
     private final Vector3f target = new Vector3f();
     private final IKTarget fullWeight = new IKTarget(target, null, 1f, 0f);
+    private ArmAimPose pose;
     private AssemblyIK.Chain chain;
     private SubPart base;
+    private SubPart hand;
     private Vec3 aimPoint;
     private float weight;
     private boolean reported;
@@ -60,7 +65,16 @@ public final class ArmAim {
         return entity == null ? block : entity;
     }
 
-    /** 主线程每游戏刻从有效控制者的眼位查询一次。视线不动时也能跟踪经过准星的实体。 */
+    /** 从玩家眼位沿单位观察方向求瞄准意图点；有限射程内无命中时取远端点。 */
+    public static Vec3 aimPoint(Player player, Vec3 lookWorld) {
+        var eye = player.getEyePosition();
+        return trace(player, eye, eye.add(lookWorld.scale(VIEW_RANGE))).getLocation();
+    }
+
+    /**
+     * 主线程每游戏刻在战斗模式下从有效控制者的眼位查询一次瞄准意图点。
+     * 视线不动时也能跟踪经过准星的实体；退出战斗后保留最后一点供物理线程渐出。
+     */
     public void tick(ArmsCore core) {
         var host = core.getHost();
         var input = core.getMechaControl().getConditionSnapshot();
@@ -68,10 +82,8 @@ public final class ArmAim {
                 || player.level() != core.getLevel() || !player.isAlive() || player.isSpectator()
                 || input.isDead() || input.lookWorld().lengthSqr() == 0 || !core.getControllerSubsystem().isActive()) {
             invalidate();
-        } else if (input.aiming()) {
-            var eye = player.getEyePosition();
-            var point = trace(player, eye, eye.add(input.lookWorld().scale(VIEW_RANGE))).getLocation();
-            aim = new Aim(point, true, generation);
+        } else if (core.getOperatorMode() == OperatorMode.COMBAT) {
+            aim = new Aim(aimPoint(player, input.lookWorld()), true, generation);
         } else {
             var last = aim;
             if (last != null && last.active) aim = new Aim(last.point, false, generation);
@@ -85,17 +97,21 @@ public final class ArmAim {
         aim = null;
     }
 
-    /** 物理线程在混合前固定本步观察点并请求手臂姿态。传送或失控时丢弃目标。 */
+    /** 物理线程在混合前固定本步瞄准意图点并请求瞄准臂姿态。传送或失控时丢弃目标。 */
     public void requestPose(ArmsCore core, float dt, boolean reset) {
         var intent = aim;
-        if (reset || intent == null || intent == skipped) {
+        var control = core.getMechaControl();
+        if (reset || intent == null || intent == skipped || control.getCurrentPosture() == Posture.RAGDOLL
+                || control.getCurrentPosture() == Posture.RIDING || control.getCurrentGait() == Gait.DODGE) {
             skipped = intent;
             release();
             return;
         }
         if (chain != null && (boundGeneration != intent.generation || !chain.isValid())) release();
-        if (!intent.active && weight == 0f) return;
-        weight = Math.clamp(weight + (intent.active ? dt : -dt) / BLEND_SECONDS, 0f, 1f);
+        // 主线程可在低持枪时预采样。只有本步进入腰射或精瞄才接管肩肘，退回时沿最后一点渐出。
+        boolean tracking = intent.active && control.getCurrentCombatPose() != CombatPose.READY;
+        if (!tracking && weight == 0f) return;
+        weight = Math.clamp(weight + (tracking ? dt : -dt) / MechaAnimPreset.HOLD_BLEND_SECONDS, 0f, 1f);
         if (weight == 0f) {
             release();
             return;
@@ -105,8 +121,8 @@ public final class ArmAim {
             if (chain == null) {
                 // 对同一份输入最多尝试一次，避免断臂时每个物理子步都查找路径。
                 skipped = intent;
-                if (!reported) ARMS.LOGGER.warn("无法绑定精瞄手臂 {} / {} → {}，检查连接、驱动与骨骼归属",
-                        config.subPart(), config.connector(), config.handBone());
+                if (!reported) ARMS.LOGGER.warn("无法绑定瞄准手臂 {} / {} → {}，炮口 {}，检查连接、驱动与挂点归属",
+                        config.subPart(), config.connector(), config.handBone(), config.muzzleLocator().orElse("无"));
                 reported = true;
                 release();
                 return;
@@ -114,8 +130,26 @@ public final class ArmAim {
             boundGeneration = intent.generation;
             reported = false;
         }
-        aimPoint = intent.point;
+        if (tracking) aimPoint = weaponAimPoint(core, intent.point);
         chain.requestPose();
+    }
+
+    /**
+     * 本步 MM 已完成输入仲裁、锁定跟踪和火控解算。只采用安装在这条臂上的主武器指令，
+     * 避免其它武器控制器带偏手臂。无可用指令时保留主线程采集的视线点。
+     */
+    private Vec3 weaponAimPoint(ArmsCore core, Vec3 manual) {
+        for (var weapon : core.getControllerSubsystem().getMainWeapons()) {
+            var controller = weapon.controller();
+            var point = controller.getTargetPosition();
+            if (point == null || !Double.isFinite(point.x) || !Double.isFinite(point.y) || !Double.isFinite(point.z)) {
+                continue;
+            }
+            for (var launcher : controller.getLaunchers().keySet()) {
+                if (launcher.getSubPart() == hand && launcher.isActive() && !launcher.isDestroyed()) return point;
+            }
+        }
+        return manual;
     }
 
     public void submitTarget(SkeletonInstance rig) {
@@ -127,6 +161,12 @@ public final class ArmAim {
         // 大世界坐标先求双精度相对量，再转入以胸部质心为原点的骨架空间。
         target.set((float) (point.x - position.x), (float) (point.y - position.y), (float) (point.z - position.z));
         SparkMathKt.toQuaternionf(rotation).transformInverse(target);
+        if (pose != null) {
+            var goal = pose.aim(rig, binding, target, weight);
+            if (goal == null) release();
+            else rig.submit(binding, goal);
+            return;
+        }
         if (!limitReach(target, chain.origin(), chain.length() * config.reach())) {
             release();
             return;
@@ -147,7 +187,9 @@ public final class ArmAim {
     private void release() {
         if (chain != null) chain.clearHistory();
         chain = null;
+        pose = null;
         base = null;
+        hand = null;
         aimPoint = null;
         weight = 0;
     }
@@ -165,6 +207,7 @@ public final class ArmAim {
             end = body;
         }
         if (end == null) return null;
+        hand = end;
         // 内容包声明的是骨枢轴。只沿前臂负责的父链取绑定变换，倍率只应用一次。
         var bone = end.getBones().get(config.handBone());
         Vector3f local = bone.getPivot().toVector3f();
@@ -176,6 +219,16 @@ public final class ArmAim {
         }
         local.mul(end.attr.getScale());
         end.attr.getInverseMassCenterMatrix().transformPosition(local);
-        return core.getSubsystemController().ik().bindPosition(socket, end, local);
+        var ik = core.getSubsystemController().ik();
+        if (config.muzzleLocator().isEmpty()) return ik.bindPosition(socket, end, local);
+        var locator = config.muzzleLocator().get();
+        if (!end.hasLocator(locator)) return null;
+        var muzzle = end.getLocatorLocalTransform(locator);
+        var orientation = SparkMathKt.toQuaternionf(muzzle.getRotation());
+        // 让位置约束落在肘枢轴，前臂可以原地校正炮轴而不牵动位置目标。
+        var bound = ik.bindPose(socket, end, null, orientation);
+        if (bound == null || !bound.driven(1)) return null;
+        pose = new ArmAimPose(bound, config.reach(), local, SparkMathKt.toVector3f(muzzle.getTranslation()));
+        return bound;
     }
 }

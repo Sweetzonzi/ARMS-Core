@@ -17,6 +17,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -96,8 +97,13 @@ public final class WalkCycleGameTest {
         try {
             var assembly = core.getMechaControl().getLocomotion();
             var cycles = assembly.walkCycles();
-            helper.assertTrue(cycles.keySet().equals(Set.of("walk", "run", "sprint", "walk_left", "walk_right", "walk_back")),
+            helper.assertTrue(cycles.keySet().equals(Set.of("walk", "run", "sprint", "walk_left", "walk_right", "walk_back",
+                            "combat_walk", "combat_run", "combat_sprint")),
                     frame + " 未在装配期取得完整步态");
+            for (var gait : List.of("walk", "run", "sprint")) {
+                helper.assertTrue(cycles.get(gait).equals(cycles.get("combat_" + gait)),
+                        frame + " 战斗步态改变了足底采样 " + gait);
+            }
             helper.assertTrue(Math.abs(cycles.get("walk").naturalSpeed() - walk) < 0.1f
                     && Math.abs(cycles.get("run").naturalSpeed() - run) < 0.15f
                     && Math.abs(cycles.get("sprint").naturalSpeed() - sprint) < 0.15f, frame + " 自然速度异常");

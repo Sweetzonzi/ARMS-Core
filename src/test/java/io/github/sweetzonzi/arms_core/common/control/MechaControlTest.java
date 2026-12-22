@@ -9,6 +9,7 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
@@ -727,6 +728,37 @@ class MechaControlTest {
         control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
         control.frameLogic(DT);
         assertEquals(OperatorMode.EXPLORE, control.snapshotLogicState().operatorMode());
+    }
+
+    @Test
+    void aimingHasPriorityAndOnlyActualShotsEmitEvents() {
+        control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+        control.beginPhysicsStep(DT, false, ControllerState.ACTIVE);
+        var ready = control.snapshotLogicState();
+        assertEquals(CombatPose.READY, ready.combatPose());
+        control.updateCombatPose(DT, true, true);
+        var hip = control.snapshotLogicStateIfChanged(ready);
+        assertEquals(CombatPose.HIP, hip.combatPose());
+        assertTrue(control.motionEvents().isEmpty());
+
+        control.applyConditionSnapshot(MechaConditionSnapshot.builder().aiming(true).build());
+        control.beginPhysicsStep(DT, false, ControllerState.ACTIVE);
+        control.onMainWeaponShot();
+        control.onMainWeaponShot();
+        control.updateCombatPose(DT, true, true);
+        assertEquals(CombatPose.AIM, control.snapshotLogicStateIfChanged(hip).combatPose());
+        assertEquals(List.of(MotionEvent.AIM_FIRE), control.motionEvents());
+
+        control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
+        for (int i = 0; i < 19; i++) {
+            control.beginPhysicsStep(DT, false, ControllerState.ACTIVE);
+            control.updateCombatPose(DT, false, true);
+            assertTrue(control.motionEvents().isEmpty());
+            assertEquals(CombatPose.HIP, control.snapshotLogicState().combatPose());
+        }
+        control.beginPhysicsStep(DT, false, ControllerState.ACTIVE);
+        control.updateCombatPose(DT, false, true);
+        assertEquals(CombatPose.READY, control.snapshotLogicState().combatPose());
     }
 
     @Test

@@ -31,7 +31,8 @@ import static io.github.sweetzonzi.arms_core.common.control.presentation.MechaAn
 /** 只在装配加载时采样。原片实例不进入播放层，各部件独立取同名动画，严禁改写正在播放的姿态。 */
 final class WalkCycleLoader {
     private static final int COUNT = 128;
-    private static final List<String> CLIPS = List.of(WALK, RUN, SPRINT, WALK_BACK, WALK_LEFT, WALK_RIGHT);
+    private static final List<String> CLIPS = List.of(WALK, RUN, SPRINT, WALK_BACK, WALK_LEFT, WALK_RIGHT,
+            "combat_walk", "combat_run", "combat_sprint", "combat_walk_back", "combat_walk_left", "combat_walk_right");
 
     /**
      * 仅在采样时使用的装配绑定。
@@ -159,9 +160,9 @@ final class WalkCycleLoader {
                 var p = samples[j][i];
                 // 无偏航的装配质心系里，前进沿 -Z，左移沿 -X。
                 along[i] = switch (name) {
-                    case WALK_BACK -> p.z();
-                    case WALK_LEFT -> -p.x();
-                    case WALK_RIGHT -> p.x();
+                    case WALK_BACK, "combat_walk_back" -> p.z();
+                    case WALK_LEFT, "combat_walk_left" -> -p.x();
+                    case WALK_RIGHT, "combat_walk_right" -> p.x();
                     default -> -p.z();
                 };
             }

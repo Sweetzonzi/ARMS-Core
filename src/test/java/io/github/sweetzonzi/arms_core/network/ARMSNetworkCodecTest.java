@@ -5,6 +5,7 @@ import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
@@ -120,13 +121,14 @@ class ARMSNetworkCodecTest {
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_POSTURE, "crouch"),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_DODGE_DIRECTION, DodgeDirection.LEFT.id()),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_WALK_RATE, 0.75f),
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_OPERATOR_MODE, "combat"));
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_OPERATOR_MODE, "combat"),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_COMBAT_POSE, CombatPose.AIM.id()));
         var connector = new AssemblySync.Connector(6, List.of(new SynchedEntityData.DataValue<>(
                 0, net.minecraft.network.syncher.EntityDataSerializers.FLOAT, 0f)));
         var member = new AssemblySync.Entry(103, List.of(dirty.getFirst()), List.of(connector), 0.5f, null);
         ArmsAssemblySyncPayload original = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY,
                 new AssemblySync(UUID.randomUUID(), List.of(member)), dirty,
-                List.of(MotionEvent.JUMP, MotionEvent.LAND, MotionEvent.JUMP), true);
+                List.of(MotionEvent.JUMP, MotionEvent.HIP_FIRE, MotionEvent.LAND, MotionEvent.AIM_FIRE), true);
 
         RegistryFriendlyByteBuf buffer = newBuffer();
         ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, original);
@@ -137,7 +139,7 @@ class ARMSNetworkCodecTest {
         assertEquals(original.events(), decoded.events());
         assertTrue(decoded.reset());
         assertEquals(0, buffer.readableBytes());
-        assertEquals(5, decoded.dirty().size());
+        assertEquals(6, decoded.dirty().size());
         assertEquals(ArmsCore.DATA_POS.id(), decoded.dirty().get(0).id());
         assertEquals(new Vector3f(1.5f, -2.5f, 3.5f), decoded.dirty().get(0).value());
         assertEquals(ArmsCore.DATA_POSTURE.id(), decoded.dirty().get(1).id());
@@ -148,6 +150,8 @@ class ARMSNetworkCodecTest {
         assertEquals(0.75f, decoded.dirty().get(3).value());
         assertEquals(ArmsCore.DATA_OPERATOR_MODE.id(), decoded.dirty().get(4).id());
         assertEquals("combat", decoded.dirty().get(4).value());
+        assertEquals(ArmsCore.DATA_COMBAT_POSE.id(), decoded.dirty().get(5).id());
+        assertEquals(CombatPose.AIM, CombatPose.fromId((byte) decoded.dirty().get(5).value()));
     }
 
     @Test

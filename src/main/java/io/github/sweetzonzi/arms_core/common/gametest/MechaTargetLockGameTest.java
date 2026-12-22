@@ -7,8 +7,11 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.ArmAim;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
+import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.machine_max.common.mech.target.EntityTarget;
 import io.github.sweetzonzi.machine_max.common.mech.target.TargetIdentity;
 import net.minecraft.core.BlockPos;
@@ -50,6 +53,99 @@ public class MechaTargetLockGameTest {
     @GameTest(template = "empty_platform", batch = "armsTargetLock", timeoutTicks = 300)
     public static void destroyingControllerClearsLock(GameTestHelper helper) {
         verifyLock(helper, Release.DESTROY);
+    }
+
+    /** 观察方向一直朝 +Z。目标在准星两侧移动，清锁后再核对手瞄。 */
+    @GameTest(template = "empty_platform", batch = "armsTargetLock", timeoutTicks = 600)
+    public static void rightArmFollowsWeaponLockAndReturnsToSight(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular"), new Transform());
+        var player = helper.makeMockPlayer(GameType.SURVIVAL);
+        var cow = new Cow(EntityType.COW, level);
+        cow.setNoGravity(true);
+        cow.setNoAi(true);
+        var look = new Vec3(0, 0, 1);
+        var host = core.getControllerSubsystem();
+        var entered = new CompletableFuture<Void>();
+        var first = new CompletableFuture<Void>();
+        var moved = new CompletableFuture<Void>();
+        var cleared = new CompletableFuture<Void>();
+        SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                core.enterPhysicsSpace(new Vector3f(8, 180, 5));
+                entered.complete(null);
+            } catch (Throwable failure) {
+                entered.completeExceptionally(failure);
+            }
+            return null;
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(entered.isDone(), "等待跟瞄机体入世"))
+                .thenExecute(() -> {
+                    entered.join();
+                    player.setPos(8, 179, 5);
+                    helper.assertTrue(level.addFreshEntity(player), "登记驾驶员");
+                    ArmsCore.bindHostOf(player, core);
+                    helper.assertTrue(MechaCoreRegistry.addServer(core, player.getId()), "登记机体");
+                    core.writeConditionSnapshot(MechaConditionSnapshot.builder().lookWorld(look).aiming(true).build());
+                })
+                .thenWaitUntil(() -> helper.assertTrue(core.getLogicState() != null, "等待首次物理步消费换驾重置"))
+                .thenExecute(() -> core.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE))
+                .thenWaitUntil(() -> helper.assertTrue(core.getOperatorMode() == OperatorMode.COMBAT, "等待战斗模式"))
+                .thenExecute(() -> {
+                    cow.setPos(10, 179.5, 11);
+                    helper.assertTrue(level.addFreshEntity(cow), "放置偏离观察射线的目标");
+                    host.targetLock().lockTarget(TargetIdentity.of(EntityTarget.of(cow)));
+                    helper.assertTrue(host.targetLock().point(1) != null, "应锁定侧前方目标");
+                    helper.assertTrue(host.acceptServerWeaponInput(player, false, false, look), "接受主武器手瞄输入");
+                    sampleArm(core, EntityTarget.of(cow).point(1), first);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(first.isDone(), "等待首次跟瞄"))
+                .thenExecute(() -> {
+                    first.join();
+                    cow.setPos(6, 179.5, 11);
+                    sampleArm(core, EntityTarget.of(cow).point(1), moved);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(moved.isDone(), "等待跟随移动目标"))
+                .thenExecute(() -> {
+                    moved.join();
+                    host.targetLock().clear();
+                    sampleArm(core, ArmAim.aimPoint(player, look), cleared);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(cleared.isDone(), "等待恢复手瞄"))
+                .thenExecute(() -> {
+                    try {
+                        cleared.join();
+                        helper.assertTrue(look.equals(core.getMechaControl().getConditionSnapshot().lookWorld()),
+                                "切换目标不得改变玩家视线");
+                    } finally {
+                        ArmsCore.bindHostOf(player, null);
+                        MechaCoreRegistry.removeServer(core);
+                        cow.discard();
+                        player.discard();
+                    }
+                }).thenSucceed();
+    }
+
+    private static void sampleArm(ArmsCore core, Vec3 expected, CompletableFuture<Void> result) {
+        core.tickBody();
+        var weapon = core.getControllerSubsystem().getMainWeapons().getFirst().controller();
+        SparkLevel.getPhysicsLevel(core.getLevel()).submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                for (int i = 0; i < 25; i++) core.prePhysicsTick(.01f);
+                var command = weapon.getTargetPosition();
+                // 无地面支撑的探针会下落，允许主线程更新手瞄眼位和物理步之间的少量位移。
+                if (command == null || command.distanceToSqr(expected) > .25) {
+                    throw new AssertionError("武器指向与预期不符 " + command + "，预期 " + expected);
+                }
+                RegularFrameGameTest.checkMuzzleDirection(core, command);
+                result.complete(null);
+            } catch (Throwable failure) {
+                result.completeExceptionally(failure);
+            }
+            return null;
+        });
     }
 
     private static void verifyLock(GameTestHelper helper, Release release) {

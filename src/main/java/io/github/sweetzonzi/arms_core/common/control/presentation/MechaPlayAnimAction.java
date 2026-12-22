@@ -8,11 +8,15 @@ import cn.solarmoon.spark_core.animation.state.MultiAnimStateMachine;
 import cn.solarmoon.spark_core.state_machine.graph.StateAction;
 import cn.solarmoon.spark_core.state_machine.graph.StateGraphController;
 import com.mojang.serialization.MapCodec;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import kotlin.Unit;
 import kotlin.jvm.JvmClassMappingKt;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
+
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.OPERATOR_MODE;
 
 /**
  * 在广播式动画状态机上按名字播一个动画 —— {@link cn.solarmoon.spark_core.state_machine.graph.actions.PlayAnimAction}
@@ -66,7 +70,7 @@ public final class MechaPlayAnimAction implements StateAction {
                 && (animationName.equals(MechaAnimPreset.WALK) || animationName.equals(MechaAnimPreset.RUN));
         var direction = directional ? WalkDirection.current(machine) : WalkDirection.FORWARD;
         for (IAnimatable<?> target : machine.getAnimTargets()) {
-            OAnimation animation = direction == WalkDirection.FORWARD ? null : machine.findAnimation(target, direction.clip);
+            OAnimation animation = direction == WalkDirection.FORWARD ? null : movement(machine, target, direction.clip);
             if (animation == null) animation = resolveClip(machine, target, animationName);
             if (animation == null) continue;
             machine.getActiveAnimInstances().add(play(machine, target, animation, blendIn, blendOut, 0));
@@ -75,11 +79,34 @@ public final class MechaPlayAnimAction implements StateAction {
 
     /** 每个目标按模式独立选档。只有 walk/run 两段的动画集以 walk 覆盖慢速和常速，run 负责冲刺。 */
     private static OAnimation resolveClip(MultiAnimStateMachine machine, IAnimatable<?> target, String name) {
+        if (machine.getStateMachineGraph() == MechaPresentationGraphs.HOLD_GUN) {
+            var clip = machine.findAnimation(target, name);
+            if (clip == null && !name.equals(MechaAnimPreset.HIP)) clip = machine.findAnimation(target, MechaAnimPreset.HIP);
+            if (clip == null && !name.equals(MechaAnimPreset.READY)) clip = machine.findAnimation(target, MechaAnimPreset.READY);
+            return clip != null ? clip : machine.findAnimation(target, "hold_gun");
+        }
+        if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND
+                && machine.getVariables().get(OPERATOR_MODE) == OperatorMode.COMBAT) {
+            var combat = machine.findAnimation(target, combatName(name));
+            if (combat != null) return combat;
+        }
         return switch (name) {
             case MechaAnimPreset.RUN, MechaAnimPreset.SPRINT -> resolveGait(machine, target, name, "");
             case "drive_run", "drive_sprint" -> resolveGait(machine, target, name, "drive_");
             default -> machine.findAnimation(target, name);
         };
+    }
+
+    static String combatName(String name) {
+        return name.startsWith("drive_") ? "drive_combat_" + name.substring(6) : "combat_" + name;
+    }
+
+    private static OAnimation movement(MultiAnimStateMachine machine, IAnimatable<?> target, String name) {
+        if (machine.getVariables().get(OPERATOR_MODE) == OperatorMode.COMBAT) {
+            var clip = machine.findAnimation(target, combatName(name));
+            if (clip != null) return clip;
+        }
+        return machine.findAnimation(target, name);
     }
 
     private static OAnimation resolveGait(MultiAnimStateMachine machine, IAnimatable<?> target,
@@ -97,10 +124,15 @@ public final class MechaPlayAnimAction implements StateAction {
 
     private static AnimInstance play(MultiAnimStateMachine machine, IAnimatable<?> target,
                                      OAnimation animation, float blendIn, float blendOut, float time) {
+        return play(target, animation, machine.getAnimGroup(), blendIn, blendOut, time);
+    }
+
+    static AnimInstance play(IAnimatable<?> target, OAnimation animation, int group,
+                             float blendIn, float blendOut, float time) {
         AnimInstance instance = new AnimInstance(target, animation);
         instance.setInTransitionTime(blendIn);
         instance.setOutTransitionTime(blendOut);
-        instance.setGroup(machine.getAnimGroup());
+        instance.setGroup(group);
         // enter 可排入物理线程队列，初始 IDLE 会把时间清零。等到 Start 再写入步相。
         if (time > 0) {
             instance.getEventHandlers().computeIfAbsent(JvmClassMappingKt.getKotlinClass(AnimEvent.Start.class),
@@ -113,6 +145,16 @@ public final class MechaPlayAnimAction implements StateAction {
         return instance;
     }
 
+    /** 同一地面节点内切换战斗模式，缺少战斗变体的部件继续原片。 */
+    static void refreshGround(MultiAnimStateMachine stand) {
+        String node = stand.getCurrentNode().getName();
+        var name = MechaAnimPreset.animationOf(Posture.STAND, node);
+        if (name == null || node.equals("drive_jump_end")) return;
+        var direction = node.equals("move") || node.equals("creep")
+                ? WalkDirection.current(stand) : WalkDirection.FORWARD;
+        changeWalk(stand, direction, direction, name);
+    }
+
     /** 每个部件独立回退到正走。相同片段保留原实例，换片时对齐摆动脚和归一化步相。 */
     static void changeWalk(MultiAnimStateMachine machine, WalkDirection from, WalkDirection to, String forwardName) {
         var active = machine.getActiveAnimInstances();
@@ -120,11 +162,12 @@ public final class MechaPlayAnimAction implements StateAction {
             AnimInstance old = active.get(i);
             var target = old.getHolder();
             var forward = resolveClip(machine, target, forwardName);
-            OAnimation clip = to == WalkDirection.FORWARD ? forward : machine.findAnimation(target, to.clip);
+            OAnimation clip = to == WalkDirection.FORWARD ? forward : movement(machine, target, to.clip);
             if (clip == null) clip = forward;
             if (clip == null || clip == old.getOrigin()) continue;
 
-            float oldOffset = old.getOrigin() == forward ? 0 : from.phaseOffset;
+            float oldOffset = from != WalkDirection.FORWARD && (old.getOrigin() == machine.findAnimation(target, from.clip)
+                    || old.getOrigin() == machine.findAnimation(target, combatName(from.clip))) ? from.phaseOffset : 0;
             float newOffset = clip == forward ? 0 : to.phaseOffset;
             float length = old.getOrigin().getAnimationLength();
             float phase = length > 0 ? old.getTime() / length : 0;

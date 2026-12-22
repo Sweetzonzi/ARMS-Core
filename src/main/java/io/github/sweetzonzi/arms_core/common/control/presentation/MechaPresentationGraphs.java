@@ -6,8 +6,10 @@ import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateTransition;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition;
 
@@ -21,7 +23,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
 import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition.*;
 
 /**
- * 四台互斥的姿态机与独立的闪避覆盖机。
+ * 四台互斥的姿态机以及独立的持枪、闪避覆盖机。
  * <p>
  * 与逻辑层状态图（{@code common/control/state/preset/}）是两套独立的东西：逻辑层由输入与环境推进，
  * 产出姿态、步态、垂直状态和运动模式，表现图读取共享变量，
@@ -75,6 +77,7 @@ public final class MechaPresentationGraphs {
     /** CROUCH 机器：{@code inactive} + {@code idle} / {@code move}。 */
     public static final StateMachineGraph CROUCH = crouch();
 
+    public static final StateMachineGraph HOLD_GUN = holdGun();
     public static final StateMachineGraph DODGE = dodge();
 
     private MechaPresentationGraphs() {
@@ -82,7 +85,21 @@ public final class MechaPresentationGraphs {
 
     /** 姿态图先推进，动作图按同一份权威快照独立选片。 */
     public static List<StateMachineGraph> all() {
-        return List.of(STAND, AIR, WATER, CROUCH, DODGE);
+        return List.of(STAND, AIR, WATER, CROUCH, HOLD_GUN, DODGE);
+    }
+
+    /** 操作模式独立于步态。切换移动速度、方向和腿型时沿用正在播放的持枪片段。 */
+    private static StateMachineGraph holdGun() {
+        var active = new SimpleVariableCondition(v -> v.get(OPERATOR_MODE) == OperatorMode.COMBAT
+                && v.get(POSTURE) != Posture.RAGDOLL && v.get(POSTURE) != Posture.RIDING);
+        var poses = new LinkedHashMap<String, StateCondition>();
+        poses.put(MechaAnimPreset.READY, all(active, new SimpleVariableCondition(v -> v.get(COMBAT_POSE) == CombatPose.READY)));
+        poses.put(MechaAnimPreset.HIP, all(active, new SimpleVariableCondition(v -> v.get(COMBAT_POSE) == CombatPose.HIP)));
+        poses.put(MechaAnimPreset.AIM, all(active, new SimpleVariableCondition(v -> v.get(COMBAT_POSE) == CombatPose.AIM)));
+        return compact(poses, active.not(),
+                (clip, edges) -> new StateNode(clip, edges,
+                        List.of(new MechaPlayAnimAction(clip, MechaAnimPreset.HOLD_BLEND_SECONDS)),
+                        NO_ACTIONS, NO_SUBGRAPHS));
     }
 
     /** 同一方向持续期间不重启。退出依赖权威步态，缺片和停在末帧都不会阻塞。 */

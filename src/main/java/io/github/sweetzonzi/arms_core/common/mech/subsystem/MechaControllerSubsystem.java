@@ -70,7 +70,8 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     private volatile List<DiscoveredWeapon> secondaryWeapons = List.of();
     /** 本端接受的原始武器输入状态；主线程独占。 */
     private boolean weaponInputActive;
-    private boolean weaponMainHeld;
+    /** 主线程接受输入，物理线程只用此位维持腰射姿态。 */
+    private volatile boolean weaponMainHeld;
     private boolean weaponSecondaryHeld;
     private Vec3 weaponLook = Vec3.ZERO;
     private int weaponExecutorId = -1;
@@ -448,9 +449,7 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
      * 按主/副档直接投给已发现的控制器。只在主线程调用。
      */
     private void publishWeaponSignals(Player executor) {
-        Vec3 eye = executor.getEyePosition();
-        Vec3 aimPoint = ArmAim.trace(executor, eye, eye.add(weaponLook.scale(ArmAim.VIEW_RANGE)))
-                .getLocation();
+        Vec3 aimPoint = ArmAim.aimPoint(executor, weaponLook);
         Target target = targetLock.target();
         AimInputSignal.Origin origin = new AimInputSignal.Origin(
                 weaponSourceRevision, executor, null, true, false);

@@ -137,6 +137,7 @@
               "type": "machine_max:launcher",
               "definition": "arms_core:right_arm_shotgun_launcher",
               "locator": "shotgun",
+              "fire_animation": "",
               "ammo_discovery_targets": {
                 "ammo_shotgun": [
                   "subsystem.arms_core.right_shotgun_loader"

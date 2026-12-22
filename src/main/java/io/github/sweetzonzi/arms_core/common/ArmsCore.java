@@ -193,6 +193,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     /** 操作模式（{@code OperatorMode.molangName()}）。 */
     public static final EntityDataAccessor<String> DATA_OPERATOR_MODE =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.STRING);
+    public static final EntityDataAccessor<Byte> DATA_COMBAT_POSE =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.BYTE);
 
     /** 全部 accessor 的标签与默认值，供构造器一次性定义。与上面的 accessor 声明一一对应。 */
     private static final Map<EntityDataAccessor<?>, Object> DEFAULT_VALUES = new HashMap<>();
@@ -214,6 +216,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         DEFAULT_VALUES.put(DATA_DODGE_DIRECTION, (byte) 0);
         DEFAULT_VALUES.put(DATA_WALK_RATE, 1f);
         DEFAULT_VALUES.put(DATA_OPERATOR_MODE, OperatorMode.EXPLORE.molangName());
+        DEFAULT_VALUES.put(DATA_COMBAT_POSE, (byte) 0);
     }
 
     // ═══════════════════════════════════════════════
@@ -861,8 +864,9 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
                 if (authoritative) bodyAnimation.updateServerPosition(control);
             }
             subsystemController.prePhysicsTick();
-            control.finishPhysicsStep(dt, controllerState);
             boolean active = !warped && controllerState == ControllerState.ACTIVE;
+            if (authoritative) control.updateCombatPose(dt, controllerSubsystem.isMainWeaponHeld(), active);
+            control.finishPhysicsStep(dt, controllerState);
             if (armAim != null) armAim.requestPose(this, dt, !active);
             if (authoritative) control.prepareLegs(dt, active && riddenAssembly == null);
             partMap.values().forEach(AbstractPart::onPrePhysicsTick);

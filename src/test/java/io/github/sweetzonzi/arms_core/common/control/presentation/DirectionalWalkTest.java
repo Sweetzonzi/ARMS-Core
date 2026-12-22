@@ -12,13 +12,18 @@ import cn.solarmoon.spark_core.animation.state.MultiAnimStateMachine;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
 import net.minecraft.world.level.Level;
 import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static io.github.sweetzonzi.arms_core.common.control.presentation.WalkDirection.*;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.*;
@@ -38,7 +44,7 @@ class DirectionalWalkTest {
 
     @BeforeAll
     static void loadRegularClips() throws IOException {
-        for (String file : List.of("walk", "directional", "drive")) {
+        for (String file : List.of("walk", "directional", "drive", "combat", "combat_movement")) {
             String path = "/spark_modules/arms_core.builtin/arms_core/animations/part/regular/" + file + ".animation.json";
             try (var stream = DirectionalWalkTest.class.getResourceAsStream(path)) {
                 assertNotNull(stream, path);
@@ -70,6 +76,12 @@ class DirectionalWalkTest {
     private final StateVariableContainer vars = new StateVariableContainer();
     private final Target regular = new Target();
     private final Target forwardOnly = new Target();
+    private final MultiAnimStateMachine hold = new MultiAnimStateMachine(MechaPresentationGraphs.HOLD_GUN,
+            List.of(regular, forwardOnly), () -> context, null, null, MechaAnimGroups.HOLD_GUN, Map.of(), vars, null) {
+        @Override public OAnimation findAnimation(IAnimatable<?> target, String name) {
+            return target == regular ? clips.get(name) : null;
+        }
+    };
     private final MultiAnimStateMachine dodge = new MultiAnimStateMachine(MechaPresentationGraphs.DODGE,
             List.of(regular, forwardOnly), () -> context, null, null, MechaAnimGroups.DODGE, Map.of(), vars, null) {
         @Override public OAnimation findAnimation(IAnimatable<?> target, String name) {
@@ -79,7 +91,7 @@ class DirectionalWalkTest {
     private final MultiAnimStateMachine stand = new MultiAnimStateMachine(MechaPresentationGraphs.STAND,
             List.of(regular, forwardOnly), () -> context, null, null, MechaAnimGroups.LOCOMOTION, Map.of(), vars, null) {
         @Override public OAnimation findAnimation(IAnimatable<?> target, String name) {
-            if (target == forwardOnly && (name.startsWith("walk_") || name.endsWith("sprint"))) return null;
+            if (target == forwardOnly && (name.startsWith("walk_") || name.contains("combat_") || name.endsWith("sprint"))) return null;
             return clips.get(name);
         }
     };
@@ -89,13 +101,24 @@ class DirectionalWalkTest {
         MechaStateActions.writeGaitPreservingFlags(vars, gait);
         vars.set(LOCOMOTION_MODE, LocomotionMode.WALK);
         stand.reset();
+        hold.reset();
         dodge.reset();
     }
 
-    private void step(float x, float z) {
+    private final WeaponAnimations weapons = new WeaponAnimations();
+    private OperatorMode mode = OperatorMode.EXPLORE;
+
+    private void step(float x, float z, MotionEvent... events) {
+        var previous = stand.getCurrentNode();
         context.setWorldVelocity(x, 0, z, 0);
         WalkDirection.advance(stand, context, false);
         stand.progress(1f / 60);
+        if (previous == stand.getCurrentNode() && mode != vars.get(OPERATOR_MODE)) {
+            MechaPlayAnimAction.refreshGround(stand);
+        }
+        mode = vars.get(OPERATOR_MODE);
+        hold.progress(1f / 60);
+        weapons.advance(hold, List.of(events), false);
         dodge.progress(1f / 60);
         for (var target : List.of(regular, forwardOnly)) {
             target.controller.getLayers().values().forEach(layer -> layer.physicsTick(1f));
@@ -174,6 +197,184 @@ class DirectionalWalkTest {
                 assertSame(clips.get(prefix + legacy), stand.getActiveAnimInstances().getLast().getOrigin());
             }
         }
+    }
+
+    @Test
+    void combatStanceLeavesAllThreeGaitsFreeAndPreservesPhase() {
+        start(Gait.CREEP);
+        for (int i = 0; i < 15; i++) step(0, 1);
+        var walk = active("walk");
+        var fallback = stand.getActiveAnimInstances().getLast();
+        float phase = walk.getTypedTime() / walk.getMaxLength();
+        assertTrue(hold.getActiveAnimInstances().isEmpty());
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        step(0, 1);
+        var combatWalk = active("combat_walk");
+        assertEquals(phase, combatWalk.getTypedTime() / combatWalk.getMaxLength(), 1e-5);
+        assertSame(fallback, stand.getActiveAnimInstances().getLast());
+        for (int i = 0; i < 5; i++) step(0, 1);
+        assertEquals(1, hold.getActiveAnimInstances().size(), "缺片的部件保留自身步态");
+        var overlay = hold.getActiveAnimInstances().getFirst();
+        assertSame(clips.get("combat_ready"), overlay.getOrigin());
+        assertEquals(Set.of("UpBody", "AllHead", "Head", "UpperBody", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm",
+                "LeftShoulderBlade", "RightShoulderBlade", "LeftHand", "RightHand"), overlay.getOrigin().getBones().keySet());
+        assertTrue(overlay.getCurrentWeight() > 0 && overlay.getCurrentWeight() < 1);
+        assertTrue(walk.getGroup() < overlay.getGroup() && overlay.getGroup() < MechaAnimGroups.DODGE);
+        for (int i = 0; i < 15; i++) step(0, 1);
+        assertSame(combatWalk, active("combat_walk"));
+        var layers = regular.controller.getLayers();
+        var upper = layers.get(MechaAnimGroups.HOLD_GUN);
+        var lower = layers.get(MechaAnimGroups.LOCOMOTION);
+        for (var mode : List.of(LocomotionMode.WALK, LocomotionMode.DRIVE)) {
+            vars.set(LOCOMOTION_MODE, mode);
+            for (var gait : List.of(Gait.CREEP, Gait.JOG, Gait.SPRINT)) {
+                float before = overlay.getTime();
+                MechaStateActions.writeGaitPreservingFlags(vars, gait);
+                for (int i = 0; i < 18; i++) step(0, 2);
+                String action = gait == Gait.CREEP ? "walk" : gait == Gait.JOG ? "run" : "sprint";
+                assertSame(clips.get(MechaAnimPreset.groundPrefix(mode) + "combat_" + action),
+                        stand.getActiveAnimInstances().getFirst().getOrigin());
+                assertSame(overlay, hold.getActiveAnimInstances().getFirst());
+                assertTrue(overlay.getTime() > before);
+                assertEquals(1f, upper.getBoneWeight("RightForeArm"));
+                assertEquals(0f, upper.getBoneWeight("LeftLeg"));
+                assertEquals(1f, lower.getBoneWeight("LeftLeg"));
+                assertEquals(upper.blendBone("RightForeArm").getRotation().x,
+                        regular.controller.blendBone("RightForeArm").getRotation().x, 1e-5);
+                assertEquals(lower.blendBone("LeftLeg").getRotation().x,
+                        regular.controller.blendBone("LeftLeg").getRotation().x, 1e-5);
+            }
+        }
+        var sprint = stand.getActiveAnimInstances().getFirst();
+        assertSame(clips.get("drive_combat_sprint"), sprint.getOrigin());
+        vars.set(OPERATOR_MODE, OperatorMode.EXPLORE);
+        for (int i = 0; i < 6; i++) step(0, 2);
+        assertTrue(overlay.getCurrentWeight() > 0 && overlay.getCurrentWeight() < 1);
+        for (int i = 0; i < 15; i++) step(0, 2);
+        assertTrue(upper.snapshotAnimations().isEmpty());
+        assertSame(clips.get("drive_sprint"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        assertEquals(lower.blendBone("RightForeArm").getRotation().x,
+                regular.controller.blendBone("RightForeArm").getRotation().x, 1e-5);
+    }
+
+    @Test
+    void driveCombatGearsUseTheRetimedExplorationSpeeds() {
+        // 美术原 walk/run 现对应常速/冲刺，慢速由探索待机另制。
+        var sources = Map.of("idle", "drive_idle_gun", "walk", "drive_walk",
+                "run", "drive_walk_gun", "sprint", "drive_run_gun");
+        sources.forEach((gait, source) -> {
+            var combat = clips.get("drive_combat_" + gait);
+            var original = clips.get(source);
+            assertEquals(original.getAnimationLength(), combat.getAnimationLength(), gait);
+            if (!gait.equals("idle")) {
+                assertEquals(clips.get("drive_" + gait).getAnimationLength(), combat.getAnimationLength(), gait);
+            }
+            var actual = new AnimInstance(regular, combat);
+            var expected = new AnimInstance(regular, original);
+            for (int i = 0; i < 32; i++) {
+                float t = i * combat.getAnimationLength() / 32;
+                assertEquals(original.getBoneAnimation("AllBody").getAnimRotAt(t, expected),
+                        combat.getBoneAnimation("AllBody").getAnimRotAt(t, actual), gait);
+            }
+        });
+    }
+
+    @Test
+    void deployReversesInPlaceAndTrackingStartsFullyExtended() {
+        start(Gait.IDLE);
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        for (int i = 0; i < 13; i++) step(0, 0);
+        double y = regular.controller.blendBone("AllGun").getPosition().y;
+        assertTrue(y < 0 && y > -12.63 / 16);
+        vars.set(OPERATOR_MODE, OperatorMode.EXPLORE);
+        step(0, 0);
+        assertEquals(y, regular.controller.blendBone("AllGun").getPosition().y, 1e-4);
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        step(0, 0);
+        assertEquals(y, regular.controller.blendBone("AllGun").getPosition().y, 1e-4);
+        weapons.advance(hold, List.of(), true);
+        step(0, 0);
+        assertEquals(-12.63 / 16, regular.controller.blendBone("AllGun").getPosition().y, 1e-5);
+    }
+
+    @Test
+    void regularForearmPointsForwardAcrossUnbankedCombatGaits() {
+        start(Gait.IDLE);
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        vars.set(COMBAT_POSE, CombatPose.HIP);
+        for (var drive : LocomotionMode.GROUND_MODES) {
+            vars.set(LOCOMOTION_MODE, drive);
+            for (var gait : List.of(Gait.IDLE, Gait.CREEP, Gait.JOG, Gait.SPRINT)) {
+                MechaStateActions.writeGaitPreservingFlags(vars, gait);
+                for (int i = 0; i < 16; i++) step(0, 2);
+                var clip = stand.getActiveAnimInstances().getFirst();
+                for (int i = 0; i < Math.ceil(60 * clip.getMaxLength()); i++) {
+                    var orientation = new Quaternionf();
+                    for (String bone : List.of("Root", "MAllBody", "AllBody", "MUpBody", "UpBody",
+                            "MUpperBody", "UpperBody", "RightArm", "RightForeArm")) {
+                        var angles = regular.controller.blendBone(bone).getRotation();
+                        // regular 的上臂静态外展 18°，肘到手指向小臂局部 -Y。
+                        double bind = bone.equals("RightArm") ? Math.toRadians(18) : 0;
+                        orientation.rotateZYX((float) (angles.z + bind), (float) angles.y, (float) angles.x);
+                    }
+                    var axis = orientation.transform(new Vector3f(0, -1, 0));
+                    assertTrue(-axis.z > Math.cos(Math.toRadians(.5)),
+                            () -> drive + " " + gait + " 小臂轴偏离正前方 " + axis);
+                    step(0, 2);
+                }
+            }
+        }
+    }
+
+    @Test
+    void onlyShotEventsPlayFireAndTheWeaponStaysExtendedBetweenShots() {
+        start(Gait.IDLE);
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        for (int i = 0; i < 40; i++) step(0, 0);
+        var layers = regular.controller.getLayers();
+        assertEquals(-12.63 / 16, regular.controller.blendBone("AllGun").getPosition().y, 1e-5);
+        for (var pose : List.of(CombatPose.HIP, CombatPose.AIM)) {
+            vars.set(COMBAT_POSE, pose);
+            for (int i = 0; i < 12; i++) step(0, 0);
+            assertSame(clips.get("combat_hip"), hold.getActiveAnimInstances().getFirst().getOrigin());
+            assertFalse(layers.containsKey(MechaAnimGroups.FIRE)
+                    && !layers.get(MechaAnimGroups.FIRE).snapshotAnimations().isEmpty());
+            step(0, 0, pose == CombatPose.HIP ? MotionEvent.HIP_FIRE : MotionEvent.AIM_FIRE);
+            var shots = layers.get(MechaAnimGroups.FIRE);
+            assertEquals(1, shots.snapshotAnimations().size());
+            assertSame(clips.get("combat_fire"), shots.snapshotAnimations().getFirst().getOrigin());
+            for (int i = 0; i < 4; i++) step(0, 0);
+            assertEquals(0, regular.controller.blendBone("AllGun").getPosition().y, .01);
+            for (int i = 0; i < 25; i++) step(0, 0);
+            assertTrue(shots.snapshotAnimations().isEmpty());
+            assertEquals(-12.63 / 16, regular.controller.blendBone("AllGun").getPosition().y, 1e-5);
+        }
+        vars.set(OPERATOR_MODE, OperatorMode.EXPLORE);
+        step(0, 0);
+        var weapon = layers.get(MechaAnimGroups.WEAPON);
+        assertSame(clips.get("weapon_retract"), weapon.snapshotAnimations().getFirst().getOrigin());
+        for (int i = 0; i < 35; i++) step(0, 0);
+        assertTrue(weapon.snapshotAnimations().isEmpty());
+        assertEquals(0, regular.controller.blendBone("AllGun").getPosition().y, 1e-5);
+    }
+
+    @Test
+    void holdStartsFromCombatSnapshotAndResumesAfterRagdoll() {
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        start(Gait.IDLE);
+        step(0, 0);
+        var instance = hold.getActiveAnimInstances().getFirst();
+        for (int i = 0; i < 270; i++) step(0, 0);
+        assertSame(instance, hold.getActiveAnimInstances().getFirst());
+        assertEquals(AnimState.WORK, instance.getState());
+        assertTrue(instance.getTime() > 4f && instance.getTypedTime() < 1f);
+        MechaStateActions.writePostureFlags(vars, Posture.RAGDOLL);
+        step(0, 0);
+        assertEquals(AnimState.EXIT, instance.getState());
+        MechaStateActions.writePostureFlags(vars, Posture.STAND);
+        step(0, 0);
+        assertNotSame(instance, hold.getActiveAnimInstances().getFirst());
+        assertEquals("idle", stand.getCurrentNode().getName());
     }
 
     @Test

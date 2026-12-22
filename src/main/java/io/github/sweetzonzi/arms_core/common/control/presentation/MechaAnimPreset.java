@@ -40,6 +40,15 @@ public final class MechaAnimPreset {
     public static final String RUN = "run";
     /** STAND 冲刺 */
     public static final String SPRINT = "sprint";
+    /** 持枪层只写需要接管的骨骼。通用腰射片段兼作警戒与精瞄的缺片回退。 */
+    public static final String READY = "combat_ready";
+    public static final String HIP = "combat_hip";
+    public static final String AIM = "combat_aim";
+    public static final String FIRE = "combat_fire";
+    public static final String HIP_FIRE = "combat_hip_fire";
+    public static final String AIM_FIRE = "combat_aim_fire";
+    public static final String DEPLOY = "weapon_deploy";
+    public static final String RETRACT = "weapon_retract";
     /** AIR 下落 / 助推 */
     public static final String JUMP = "jump";
     /** DRIVE 主动起跳过渡 */
@@ -147,6 +156,9 @@ public final class MechaAnimPreset {
      * 取的是 {@code PlayAnimAction} 自身的默认值，实机上定值后改这里。
      */
     public static final float POSTURE_BLEND_SECONDS = 0.15f;
+
+    /** 持枪动作和右臂跟瞄共同使用的进出场时长（秒）。 */
+    public static final float HOLD_BLEND_SECONDS = .12f;
 
     /**
      * 常驻层的进出场过渡时长 (s)，取 0。

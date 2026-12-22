@@ -32,6 +32,8 @@ import org.jetbrains.annotations.Nullable;
 import io.github.sweetzonzi.arms_core.common.control.LocomotionAssembly;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.WalkCycle;
+import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -69,7 +71,7 @@ import java.util.Map;
  */
 public final class MechaAnimPresenter {
 
-    private static final List<String> MACHINE_NAMES = List.of("stand", "air", "water", "crouch", "dodge");
+    private static final List<String> MACHINE_NAMES = List.of("stand", "air", "water", "crouch", "hold_gun", "dodge");
 
     /** 服务端按实际播放的运动参考根片段取步态，客户端使用随呈现位姿到达的倍率。 */
     private final @Nullable LocomotionAssembly locomotion;
@@ -97,6 +99,8 @@ public final class MechaAnimPresenter {
     /** 四台姿态状态机与逻辑层共用的变量容器 */
     private final StateVariableContainer variables;
     private final MotionTransitions transitions = new MotionTransitions();
+    private final WeaponAnimations weapons = new WeaponAnimations();
+    private OperatorMode previousMode = OperatorMode.EXPLORE;
 
     /** 四台姿态状态机与逻辑层共用的标签容器 */
     private final GameplayTagContainer tags;
@@ -108,7 +112,7 @@ public final class MechaAnimPresenter {
     /** 物理线程持有的目标快照。组成同步可以发布同 UUID 的新部件实例。 */
     private List<IAnimatable<?>> activeTargets = List.of();
 
-    /** 姿态与闪避状态机，按 {@link MechaPresentationGraphs#all()} 的顺序 */
+    /** 姿态、持枪与闪避状态机，按 {@link MechaPresentationGraphs#all()} 的顺序 */
     private final List<MultiAnimStateMachine> machines = new ArrayList<>(MACHINE_NAMES.size());
 
     /** Spark 在退出混合时只推进权重。闪避收势需要同步推进关键帧。 */
@@ -216,18 +220,27 @@ public final class MechaAnimPresenter {
             return;
         }
         // 目标未就绪的帧不积攒事件。更换资源后直接按当前快照进入持续动作。
-        transitions.advance(variables, dt, events, reset || !started);
+        boolean entering = !started;
+        transitions.advance(variables, dt, events, reset || entering);
         if (!started) start(current, standard);
 
         syncPartContexts(current);
+        OperatorMode mode = variables.get(MechaStateVariableKeys.OPERATOR_MODE);
         for (MultiAnimStateMachine machine : machines) {
+            var previous = machine.getCurrentNode();
             if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND
                     && molangContext instanceof MechaMolangContext context) {
                 WalkDirection.advance(machine, context, reset);
             }
             machine.progress(dt);
-            if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND) applyWalkRate(machine);
+            if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND) {
+                if (mode != previousMode && previous == machine.getCurrentNode()) MechaPlayAnimAction.refreshGround(machine);
+                applyWalkRate(machine);
+            } else if (machine.getStateMachineGraph() == MechaPresentationGraphs.HOLD_GUN) {
+                weapons.advance(machine, events, entering || reset);
+            }
         }
+        previousMode = mode;
         advanceRecovery(recovering, dt);
         for (IAnimatable<?> target : current) {
             if (!(target instanceof AbstractPart<?>)) target.getAnimController().physTick();
@@ -400,13 +413,16 @@ public final class MechaAnimPresenter {
         for (int i = 0; i < graphs.size(); i++) {
             StateMachineGraph graph = graphs.get(i);
             String machineName = "presentation." + MACHINE_NAMES.get(i);
+            int group = MechaAnimGroups.LOCOMOTION;
+            if (graph == MechaPresentationGraphs.HOLD_GUN) group = MechaAnimGroups.HOLD_GUN;
+            if (graph == MechaPresentationGraphs.DODGE) group = MechaAnimGroups.DODGE;
             MultiAnimStateMachine machine = new MultiAnimStateMachine(
                     graph,
                     readyTargets,
                     () -> molangContext,
                     fallbackAnimations,
                     humanoidAnimations,
-                    graph == MechaPresentationGraphs.DODGE ? MechaAnimGroups.DODGE : MechaAnimGroups.LOCOMOTION,
+                    group,
                     Map.of(),
                     variables,
                     tags) {
@@ -427,10 +443,11 @@ public final class MechaAnimPresenter {
 
                 @Override
                 public void onExit(StateNode node) {
-                    if (graph == MechaPresentationGraphs.DODGE) {
+                    if (graph == MechaPresentationGraphs.DODGE || graph == MechaPresentationGraphs.HOLD_GUN) {
                         for (var anim : getActiveAnimInstances()) {
+                            // 中途退出从本步权重淡出，避免还没举完就先跳到满权重。
                             anim.setWeight(anim.getCurrentWeight());
-                            recovering.add(anim);
+                            if (graph == MechaPresentationGraphs.DODGE) recovering.add(anim);
                         }
                     }
                     traceHook.onExit(node);
@@ -483,6 +500,7 @@ public final class MechaAnimPresenter {
 
     /** 物理线程撤销整机持有的实例，保留部件本地控制器。 */
     private void stopLayers() {
+        weapons.clear();
         activeWalk = null;
         sampledCycles = Map.of();
         sampledCycle = null;

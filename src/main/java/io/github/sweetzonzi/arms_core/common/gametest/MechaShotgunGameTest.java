@@ -9,6 +9,9 @@ import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimGroups;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPreset;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.machine_max.common.mech.projectile.type.BallisticProjectileType;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AmmoLoaderSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.LauncherSubsystem;
@@ -168,8 +171,18 @@ public class MechaShotgunGameTest {
                             "服务端应接受松开扳机");
                     helper.assertTrue(!host.isMainWeaponHeld(), "松开后主扳机应归零");
                 })
+                .thenWaitUntil(() -> {
+                    var animations = launcherOf(core).getSubPart().part.getAnimController();
+                    var fire = animations.getLayers().get(MechaAnimGroups.FIRE);
+                    helper.assertTrue(core.getLogicState().combatPose() == CombatPose.HIP
+                            && fire != null && fire.snapshotAnimations().stream().anyMatch(anim ->
+                            anim.getOrigin() == animations.getOriginAnimations().getValidAnimation(MechaAnimPreset.FIRE)),
+                            "主武器出膛应触发一次腰射动作");
+                })
                 .thenWaitUntil(() -> helper.assertTrue(launcherOf(core).hasRoundToFire(),
                         "松开后装弹机仍应补回下一发，等待下一轮就绪"))
+                .thenWaitUntil(() -> helper.assertTrue(core.getLogicState().combatPose() == CombatPose.READY,
+                        "松开扳机后应回到低持枪姿态"))
                 .thenExecute(() -> {
                     try {
                         var host = core.getControllerSubsystem();

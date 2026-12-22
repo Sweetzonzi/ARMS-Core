@@ -19,11 +19,10 @@ final class MotionTransitions {
             if (reset || remaining <= 1e-6f) playing = null;
         }
         for (MotionEvent event : events) {
+            if (event != MotionEvent.JUMP && event != MotionEvent.LAND) continue;
             playing = event;
-            remaining = switch (event) {
-                case JUMP -> MechaAnimPreset.DRIVE_JUMP_START_SECONDS;
-                case LAND -> MechaAnimPreset.DRIVE_JUMP_END_SECONDS;
-            };
+            remaining = event == MotionEvent.JUMP ? MechaAnimPreset.DRIVE_JUMP_START_SECONDS
+                    : MechaAnimPreset.DRIVE_JUMP_END_SECONDS;
         }
         // 同批可经历多次起落，只有最终姿态仍允许的过渡可以播放。
         if (v.get(LOCOMOTION_MODE) != LocomotionMode.DRIVE

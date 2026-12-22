@@ -15,6 +15,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.MechaLogicStateMachin
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
@@ -72,7 +73,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  *       {@link #logicStateMachine} 也不构造；客户端不推进逻辑状态机、不施力、不写刚体、
  *       不产生任何会被回传服务端的量。</li>
  *   <li><b>客户端的逻辑九项只能来自下行通道。</b> {@link #variables} 里的 POSTURE / GAIT /
- *       VERTICAL / ENERGY / LOCOMOTION_MODE / LOCOMOTION_MODES / AIR_CONFIRMED / DODGE_DIRECTION / OPERATOR_MODE 及其 one-hot 派生由 {@link #applySyncedLogicState(LogicStateSnapshot)}
+ *       VERTICAL / ENERGY / LOCOMOTION_MODE / LOCOMOTION_MODES / AIR_CONFIRMED / DODGE_DIRECTION / OPERATOR_MODE / COMBAT_POSE 及其 one-hot 派生由 {@link #applySyncedLogicState(LogicStateSnapshot)}
  *       发布、{@link #applySyncedLogicState()} 在物理步帧首写入，不得由客户端本地的任何状态机推导。
  *       客户端因此也不调用 {@link #logicStateMachine} 的 reset——构造期那次写入会把样式表默认值
  *       变成一次本地产出。</li>
@@ -169,6 +170,8 @@ public class MechaControl {
     private volatile @Nullable LogicStateSnapshot syncedLogicState;
     private final MotionChannel presentationInput = new MotionChannel();
     private List<MotionEvent> motionEvents = List.of();
+    private float hipRemaining;
+    private boolean mainWeaponShot;
     private boolean resetPresentation;
 
     public List<MotionEvent> motionEvents() { return motionEvents; }
@@ -410,6 +413,7 @@ public class MechaControl {
         variables.set(AIR_CONFIRMED, state.airConfirmed());
         variables.set(DODGE_DIRECTION, state.dodgeDirection());
         variables.set(OPERATOR_MODE, state.operatorMode());
+        variables.set(COMBAT_POSE, state.combatPose());
     }
 
     /**
@@ -461,6 +465,7 @@ public class MechaControl {
     /** 无外部关节驱动时推进逻辑与表现。装配体在伺服写入后单独提交物理控制。 */
     public void onPhysicsStep(float dt, ControllerState state) {
         beginPhysicsStep(dt, false, state);
+        if (hasBody()) updateCombatPose(dt, false, state == ControllerState.ACTIVE);
         finishPhysicsStep(dt, state);
     }
 
@@ -484,11 +489,47 @@ public class MechaControl {
         }
         // 上一次求解的运动结果与本步逻辑图读取的接地状态属于同一物理样本。
         frameLogic(dt);
-        Posture posture = variables.get(POSTURE);
-        resetPresentation = warped || posture == Posture.RIDING || posture == Posture.WATER || posture == Posture.RAGDOLL;
-        if (resetPresentation) body.resetFlight();
+        resetPresentation = warped;
+        if (resetLocomotion()) body.resetFlight();
         variables.set(AIR_CONFIRMED, body.isAirConfirmed());
         motionEvents = body.takeMotionEvents();
+    }
+
+    /** 入水等姿态持续清除起落和腿部状态，武器层只在位姿历史重置时重新对齐。 */
+    private boolean resetLocomotion() {
+        Posture posture = variables.get(POSTURE);
+        return resetPresentation || posture == Posture.RIDING || posture == Posture.WATER || posture == Posture.RAGDOLL;
+    }
+
+    /** 服务端物理线程。同一步多管齐射共用一次整机动作。 */
+    public void onMainWeaponShot() {
+        mainWeaponShot = true;
+    }
+
+    /** MM 消费射击队列后、动画混合前更新。按住主扳机即可举枪，只有出膛才播放开火。 */
+    public void updateCombatPose(float dt, boolean held, boolean active) {
+        boolean shot = mainWeaponShot;
+        mainWeaponShot = false;
+        Posture posture = variables.get(POSTURE);
+        if (!active || variables.get(OPERATOR_MODE) != OperatorMode.COMBAT
+                || posture == Posture.RAGDOLL || posture == Posture.RIDING) {
+            hipRemaining = 0;
+            variables.set(COMBAT_POSE, CombatPose.READY);
+            return;
+        }
+        // 松开扳机后保留一秒腰射姿态，点射间隔内不用反复放下手臂。
+        hipRemaining = held || shot ? 1f : Math.max(0f, hipRemaining - dt);
+        boolean aim = conditionSnapshot.aiming();
+        variables.set(COMBAT_POSE, aim ? CombatPose.AIM : hipRemaining > 1e-5f ? CombatPose.HIP : CombatPose.READY);
+        if (shot) {
+            var fire = aim ? MotionEvent.AIM_FIRE : MotionEvent.HIP_FIRE;
+            if (motionEvents.isEmpty()) motionEvents = List.of(fire);
+            else {
+                var events = new java.util.ArrayList<>(motionEvents);
+                events.add(fire);
+                motionEvents = List.copyOf(events);
+            }
+        }
     }
 
     /** 动画与地面驱动共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
@@ -514,7 +555,7 @@ public class MechaControl {
     /** 服务端物理线程，在部件动画开始混合前登记腿部任务。 */
     public void prepareLegs(float dt, boolean active) {
         if (hasBody()) body.prepareLegs(locomotion, dt, getCurrentLocomotionMode(),
-                active && !resetPresentation, variables.get(POSTURE) == Posture.STAND);
+                active && !resetLocomotion(), variables.get(POSTURE) == Posture.STAND);
     }
 
     /**
@@ -986,8 +1027,6 @@ public class MechaControl {
      * <p>
      * 事件映射：
      * <ul>
-     *   <li>ATTACK_PRIMARY → 主手武器 SubPart 的 "fire" 状态机 triggerEvent("fire")</li>
-     *   <li>ATTACK_SECONDARY → 副手武器同上</li>
      *   <li>USE_ITEM → 主手 SubPart 的 "use" 状态机 triggerEvent("use")</li>
      *   <li>HURT → 全体 SubPart triggerEvent("hurt")</li>
      *   <li>MOUNT/DISMOUNT → passenger 中央状态机处理</li>
@@ -997,9 +1036,6 @@ public class MechaControl {
         // TODO:
         // for (MechaEvent event : pendingEvents) {
         //     switch (event) {
-        //         case ATTACK_PRIMARY:
-        //             // weaponPart.animController.stateMachines["fire"].triggerEvent("fire")
-        //             break;
         //         case HURT:
         //             // for allAnimatables:
         //             //     target.animController.stateMachines["hit"].triggerEvent("hurt")
@@ -1083,6 +1119,11 @@ public class MechaControl {
         return variables.get(GAIT);
     }
 
+    /** 物理线程读取本步的持续持枪姿态，和表现图在同一步切换。 */
+    public CombatPose getCurrentCombatPose() {
+        return variables.get(COMBAT_POSE);
+    }
+
     /** 物理线程读取本步生效的运动模式。 */
     public LocomotionMode getCurrentLocomotionMode() {
         return variables.get(LOCOMOTION_MODE);
@@ -1114,6 +1155,7 @@ public class MechaControl {
      * @param airConfirmed 已确认腾空
      * @param dodgeDirection 闪避生效时冻结的机体相对方向
      * @param operatorMode 当前操作模式
+     * @param combatPose 当前持续持枪姿态
      */
     public record LogicStateSnapshot(
             Posture posture,
@@ -1124,8 +1166,16 @@ public class MechaControl {
             int availableModes,
             boolean airConfirmed,
             DodgeDirection dodgeDirection,
-            OperatorMode operatorMode
+            OperatorMode operatorMode,
+            CombatPose combatPose
     ) {
+        public LogicStateSnapshot(Posture posture, Gait gait, Vertical vertical, float energy,
+                                  LocomotionMode locomotionMode, int availableModes, boolean airConfirmed,
+                                  DodgeDirection dodgeDirection, OperatorMode operatorMode) {
+            this(posture, gait, vertical, energy, locomotionMode, availableModes, airConfirmed,
+                    dodgeDirection, operatorMode, CombatPose.READY);
+        }
+
         public LogicStateSnapshot(Posture posture, Gait gait, Vertical vertical, float energy,
                                   LocomotionMode locomotionMode, int availableModes, boolean airConfirmed,
                                   DodgeDirection dodgeDirection) {
@@ -1162,7 +1212,7 @@ public class MechaControl {
                 variables.get(ENERGY),
                 variables.get(LOCOMOTION_MODE),
                 variables.get(LOCOMOTION_MODES), variables.get(AIR_CONFIRMED), variables.get(DODGE_DIRECTION),
-                variables.get(OPERATOR_MODE));
+                variables.get(OPERATOR_MODE), variables.get(COMBAT_POSE));
     }
 
     /** 当前逻辑树与表现图的状态名快照，仅供物理线程调试采样。 */
@@ -1196,15 +1246,17 @@ public class MechaControl {
         boolean confirmed = variables.get(AIR_CONFIRMED);
         DodgeDirection dodge = variables.get(DODGE_DIRECTION);
         OperatorMode operatorMode = variables.get(OPERATOR_MODE);
+        CombatPose combatPose = variables.get(COMBAT_POSE);
         if (mode == previous.locomotionMode() && available == previous.availableModes()
                 && confirmed == previous.airConfirmed() && dodge == previous.dodgeDirection()
-                && operatorMode == previous.operatorMode()
+                && operatorMode == previous.operatorMode() && combatPose == previous.combatPose()
                 && posture == previous.posture()
                 && gait == previous.gait()
                 && vertical == previous.vertical()
                 && Float.compare(energy, previous.energy()) == 0) {
             return previous;
         }
-        return new LogicStateSnapshot(posture, gait, vertical, energy, mode, available, confirmed, dodge, operatorMode);
+        return new LogicStateSnapshot(posture, gait, vertical, energy, mode, available, confirmed, dodge, operatorMode,
+                combatPose);
     }
 }

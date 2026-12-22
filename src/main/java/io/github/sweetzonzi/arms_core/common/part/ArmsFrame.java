@@ -94,13 +94,18 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         ).apply(instance, Eye::new));
     }
 
-    /** 精瞄从核心部件的驱动端出发，在对侧部件中按骨名寻找手部。伸臂比例按各段实际长度计算。 */
-    public record AimArm(String subPart, String connector, String handBone, float reach) {
+    /** 手骨和可选炮口须在同一刚体。伸臂比例在跟瞄炮口时决定偏好的屈肘角，单点跟随时限制手部距离。 */
+    public record AimArm(String subPart, String connector, String handBone, float reach, Optional<String> muzzleLocator) {
+        public AimArm(String subPart, String connector, String handBone, float reach) {
+            this(subPart, connector, handBone, reach, Optional.empty());
+        }
+
         public static final Codec<AimArm> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 NAME.fieldOf("sub_part").forGetter(AimArm::subPart),
                 NAME.fieldOf("connector").forGetter(AimArm::connector),
                 NAME.fieldOf("hand_bone").forGetter(AimArm::handBone),
-                Codec.floatRange(Float.MIN_VALUE, 1f).optionalFieldOf("reach", .9f).forGetter(AimArm::reach)
+                Codec.floatRange(Float.MIN_VALUE, 1f).optionalFieldOf("reach", .9f).forGetter(AimArm::reach),
+                NAME.optionalFieldOf("muzzle_locator").forGetter(AimArm::muzzleLocator)
         ).apply(instance, AimArm::new));
     }
 

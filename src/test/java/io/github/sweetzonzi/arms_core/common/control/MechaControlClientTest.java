@@ -1,12 +1,16 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,6 +44,20 @@ class MechaControlClientTest {
         assertNull(control.getLogicStateMachine());
         assertFalse(control.canMove(), "没有逻辑树时不得解引用空引用");
         assertFalse(control.canJump());
+    }
+
+    @Test
+    void clientKeepsAimAndConsumesEachFireEventOnce() {
+        var control = new MechaControl(MechaControlAttr.DEFAULT, null);
+        var state = new MechaControl.LogicStateSnapshot(Posture.STAND, Gait.IDLE, Vertical.GROUND, 10f,
+                LocomotionMode.WALK, 1, false, DodgeDirection.NONE, OperatorMode.COMBAT, CombatPose.AIM);
+        control.presentLogicState(state, List.of(MotionEvent.AIM_FIRE), false);
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertEquals(CombatPose.AIM, control.snapshotLogicState().combatPose());
+        assertEquals(List.of(MotionEvent.AIM_FIRE), control.motionEvents());
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertEquals(CombatPose.AIM, control.snapshotLogicState().combatPose());
+        assertEquals(List.of(), control.motionEvents());
     }
 
     @Test

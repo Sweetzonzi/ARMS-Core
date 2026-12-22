@@ -10,6 +10,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ArmAimTest {
     @Test
+    void reachSelectsElbowFlexionIndependentOfModelScale() {
+        assertEquals(0, ArmAimPose.preferredBend(.3f, .4f, 1), .001f);
+        assertEquals(Math.PI / 2, ArmAimPose.preferredBend(3, 4, 5f / 7), 1e-5);
+        assertEquals(Math.PI / 2, ArmAimPose.preferredBend(.3f, .4f, 5f / 7), 1e-5);
+        assertEquals(Math.PI, ArmAimPose.preferredBend(1, 3, .1f), 1e-5);
+    }
+
+    @Test
     void preservesNearHitAndLimitsAlongShoulderRay() {
         var pivot = new Vector3f(.3f, .2f, .1f);
         var near = new Vector3f(0, .25f, -.1f);
@@ -35,7 +43,14 @@ class ArmAimTest {
                 {"sub_part":"body","connector":"socket","hand_bone":"tip","reach":0.8}
                 """).getAsJsonObject();
         frame.add("aim_arm", arm);
-        assertEquals(.8f, ArmsFrame.CODEC.parse(JsonOps.INSTANCE, frame).getOrThrow().aimArm().orElseThrow().reach());
+        var point = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, frame).getOrThrow().aimArm().orElseThrow();
+        assertEquals(.8f, point.reach());
+        assertTrue(point.muzzleLocator().isEmpty());
+        arm.addProperty("muzzle_locator", " ");
+        assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, frame).isError());
+        arm.addProperty("muzzle_locator", "barrel");
+        var pose = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, frame).getOrThrow().aimArm().orElseThrow();
+        assertEquals("barrel", pose.muzzleLocator().orElseThrow());
         arm.addProperty("reach", 1.2f);
         assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, frame).isError());
         arm.addProperty("reach", .8f);

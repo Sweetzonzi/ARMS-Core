@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.control.state;
 
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
@@ -75,6 +76,8 @@ public final class MechaStateVariableKeys {
     /** 操作模式：一般 / 战斗。与运动状态正交，由逻辑层写入并随快照同步。 */
     public static final StateVariableKey<OperatorMode> OPERATOR_MODE =
             key("arms_core:operator_mode", OperatorMode.EXPLORE);
+    public static final StateVariableKey<CombatPose> COMBAT_POSE =
+            key("arms_core:combat_pose", CombatPose.READY);
 
     // ═══════════════════════════════════════════════
     // 浮点 — KCC 直接读取
