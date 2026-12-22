@@ -89,6 +89,18 @@ public final class LocomotionAssembly {
             }
             return pose.m31() + low - radius;
         }
+
+        /** 沿机体前后方向做足底覆盖采样时的单侧偏移（m），留出边缘缩进避免擦棱误判。 */
+        float footprintReach() {
+            if (radius > 0f) return 0.8f * radius;
+            if (points.length <= 1) return 0f;
+            float minZ = Float.POSITIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+            for (var v : points) {
+                minZ = Math.min(minZ, v.z);
+                maxZ = Math.max(maxZ, v.z);
+            }
+            return Math.min(0.10f, 0.4f * (maxZ - minZ));
+        }
     }
 
     private record Support(Node node, int modes, SupportShape shape, long hitBoxId) {}

@@ -21,7 +21,9 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -108,6 +110,142 @@ public final class WalkCycleGameTest {
     @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
     public static void wheelWalkLocksStanceFootOnFlatGround(GameTestHelper helper) {
         runWalkLock(helper, "regular_wheel", 165);
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void walkSwingsOverStairs(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular"), new Transform());
+        var start = new BlockPos(197, 180, 67);
+        var saved = new HashMap<BlockPos, BlockState>();
+        // 铺设 4 级上行半砖楼梯（+2.0 m）→ 平台 → 4 级下行半砖楼梯（回到 0.0 m），每级踏面深 1 格。
+        int[] halfLevels = {0, 0, 1, 2, 3, 4, 4, 4, 3, 2, 1, 0, 0, 0};
+        for (int x = -1; x <= 1; x++) {
+            for (int i = 0; i < halfLevels.length; i++) {
+                int z = i - 1;
+                int h = halfLevels[i];
+                int fullBlocks = h / 2;
+                boolean topSlab = (h & 1) == 1;
+                for (int y = -1; y <= 2; y++) {
+                    var pos = start.offset(x, y, z);
+                    saved.putIfAbsent(pos, level.getBlockState(pos));
+                    BlockState state;
+                    if (y < fullBlocks) state = Blocks.STONE.defaultBlockState();
+                    else if (y == fullBlocks && topSlab) {
+                        state = Blocks.STONE_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.BOTTOM);
+                    } else state = Blocks.AIR.defaultBlockState();
+                    level.setBlockAndUpdate(pos, state);
+                }
+            }
+        }
+        var host = helper.makeMockPlayer(GameType.CREATIVE);
+        var spawn = new Vector3f(start.getX() + 0.5f,
+                start.getY() + core.getControlAttr().height() / 2f,
+                start.getZ() + 0.5f);
+        var terrain = physics.getTerrainManager();
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+        var finished = new CompletableFuture<String>();
+        var walk = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).tryWalk(true).build();
+        var idle = MechaConditionSnapshot.builder().build();
+        class Trace {
+            int step, swingLiftSteps, descentSwingSteps, lockedSteps;
+            float maxTargetLift, maxPhysicalLift, peakGroundY, lastRootY = Float.NaN;
+            boolean reachedTop;
+
+            void schedule() {
+                physics.submitDelayedTask(PPhase.POST, 1, () -> {
+                    try {
+                        sample();
+                        if (!finished.isDone()) schedule();
+                    } catch (RuntimeException | Error error) {
+                        finished.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            }
+
+            void sample() {
+                step++;
+                if (step == 50) core.writeConditionSnapshot(walk);
+                if (step < 50) return;
+                var body = core.getBody();
+                var root = core.getRootSubPart().body.getPhysicsLocation(null);
+                if (!Float.isFinite(root.y) || (Float.isFinite(lastRootY) && Math.abs(root.y - lastRootY) > 0.15f)) {
+                    finished.complete("楼梯行走身体突跳 step=" + step + " root=" + root + " prevY=" + lastRootY);
+                    return;
+                }
+                lastRootY = root.y;
+                if (!body.isSupported()) {
+                    finished.complete("楼梯慢走意外离地 step=" + step + " root=" + root);
+                    return;
+                }
+                float ground = body.getGroundY() - start.getY();
+                peakGroundY = Math.max(peakGroundY, ground);
+                if (ground > 1.95f) reachedTop = true;
+                var feet = core.getMechaControl().getLocomotion().footSamples();
+                if (step >= 90) {
+                    if (body.getPlantedLegCount() != 0) {
+                        finished.complete("楼梯步行不应向站高提交约束 step=" + step);
+                        return;
+                    }
+                    for (var foot : feet) {
+                        if (foot.locked() && foot.weight() == 1f) {
+                            lockedSteps++;
+                        } else if (!foot.locked() && foot.weight() > 0.5f
+                                && Float.isFinite(foot.targetY()) && Float.isFinite(foot.baseY())) {
+                            float targetLift = foot.targetY() - foot.baseY();
+                            float physicalLift = foot.physicalY() - foot.baseY();
+                            if (!reachedTop) {
+                                if (targetLift > 0.05f) swingLiftSteps++;
+                                maxTargetLift = Math.max(maxTargetLift, targetLift);
+                                maxPhysicalLift = Math.max(maxPhysicalLift, physicalLift);
+                            } else {
+                                descentSwingSteps++;
+                            }
+                        }
+                    }
+                }
+                if (root.z > spawn.z + 11.2f || step >= 1100) {
+                    core.writeConditionSnapshot(idle);
+                    var report = "steps=" + step + " z=" + (root.z - spawn.z)
+                            + " peakGround=" + peakGroundY + " endGround=" + ground
+                            + " swingLiftSteps=" + swingLiftSteps + " descentSwingSteps=" + descentSwingSteps
+                            + " lockedSteps=" + lockedSteps
+                            + " maxTargetLift=" + maxTargetLift + " maxPhysicalLift=" + maxPhysicalLift;
+                    ARMS.LOGGER.info("[WalkSwing] {}", report);
+                    boolean ok = reachedTop && root.z > spawn.z + 11.2f && Math.abs(ground) < 0.02f
+                            && swingLiftSteps >= 15 && descentSwingSteps >= 10 && lockedSteps >= 30
+                            && maxTargetLift > 0.12f && maxPhysicalLift > 0.08f;
+                    finished.complete(ok ? "" : report);
+                }
+            }
+        }
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(start.below());
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待楼梯路面更新");
+                })
+                .thenExecute(() -> {
+                    host.setPos(spawn.x, start.getY(), spawn.z);
+                    ArmsCore.bindHostOf(host, core);
+                    MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+                    MechaCoreRegistry.enterPhysicsSpace(core, spawn);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
+                .thenExecute(new Trace()::schedule)
+                .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待上下楼梯行走完成"))
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(finished.join().isEmpty(), finished.join());
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                        saved.forEach(level::setBlockAndUpdate);
+                    }
+                }).thenSucceed();
     }
 
     private static void runWalkLock(GameTestHelper helper, String frame, int startX) {

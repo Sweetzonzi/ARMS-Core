@@ -37,6 +37,20 @@ public final class GaitAnalysis {
             if (elapsed > span) return Float.NaN;
             return span > 0f ? elapsed / span : 0f;
         }
+
+        /**
+         * 归一化步相在摆动期内的进度，范围 {@code [0, 1]}（刚离地为 0，临落地为 1）。
+         * 处于候选支撑期或步相无效时返回 {@link Float#NaN}。
+         */
+        public float swingProgress(float phase) {
+            if (!(phase >= 0f && phase < 1f)) return Float.NaN;
+            float swingSpan = 1f - fraction();
+            if (!(swingSpan > 0f)) return Float.NaN;
+            float elapsed = phase - liftOffPhase;
+            if (elapsed < 0f) elapsed += 1f;
+            if (elapsed > swingSpan) return Float.NaN;
+            return elapsed / swingSpan;
+        }
     }
 
     /**

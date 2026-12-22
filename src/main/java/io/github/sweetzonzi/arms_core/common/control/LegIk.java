@@ -20,6 +20,7 @@ import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Quaternionf;
+import org.joml.Vector2f;
 import org.joml.Vector3f;
 
 /** 每条独立腿一项末端定位。物理线程只向关节驱动提交动画目标。 */
@@ -29,22 +30,25 @@ final class LegIk {
         final LegHeight height = new LegHeight();
         final Vec3d root = new Vec3d();
         final Quaternionf rotation = new Quaternionf();
+        final com.jme3.math.Vector3f walkVelocity = new com.jme3.math.Vector3f();
         private final Quaternion physicsRotation = new Quaternion();
         PhysicsSpace space;
         GroundProbe probe;
         LocomotionMode mode;
         @Nullable MechaAnimPresenter presenter;
         float ground, range, dt, yaw, dx, dz;
-        boolean plant, walking, acceptHeight;
+        boolean plant, walking, hasWalkPrediction, acceptHeight;
 
         void begin(SubPart reference, PhysicsSpace space, GroundProbe probe, LocomotionMode mode,
                    float dt, float ground, float range, boolean plant, boolean walking,
-                   @Nullable MechaAnimPresenter presenter, boolean acceptHeight, float yaw) {
+                   @Nullable MechaAnimPresenter presenter, boolean hasWalkPrediction,
+                   boolean acceptHeight, float yaw) {
             height.begin();
             this.mode = mode;
             this.plant = plant;
             this.walking = walking;
             this.presenter = presenter;
+            this.hasWalkPrediction = hasWalkPrediction;
             this.acceptHeight = acceptHeight;
             this.space = space;
             this.probe = probe;
@@ -69,6 +73,11 @@ final class LegIk {
         float walkPhase() {
             return walking && presenter != null ? presenter.walkPhase() : Float.NaN;
         }
+
+        /** 部件动画推进后读取当前 WALK 播放倍率。 */
+        float walkRate() {
+            return walking && presenter != null ? presenter.getWalkRate() : 1f;
+        }
     }
 
     private static final float FADE = 0.2f;
@@ -79,10 +88,13 @@ final class LegIk {
     private final Vector3f tip;
     private final LocomotionAssembly.SupportShape shape;
     private final float radius;
+    private final float footprintReach;
     private final LegHeight.Contact contact = new LegHeight.Contact();
     private final WalkFootLock walkLock = new WalkFootLock();
+    private final WalkSwingPlanner swingPlanner = new WalkSwingPlanner();
     private final WalkFootLock.SurfaceSampler surfaceSampler = this::sampleWalkSurface;
     private final Matrix4f endWorldRotation = new Matrix4f();
+    private final Vector2f landingOffset = new Vector2f();
     private final Vector3f animated = new Vector3f();
     private final Vector3f solved = new Vector3f();
     private final Vector3f pivot = new Vector3f();
@@ -94,7 +106,7 @@ final class LegIk {
     private AssemblyIK.Chain chain;
     private Frame frame;
     private LocomotionMode mode;
-    private float weight, targetY, foldLimit;
+    private float weight, anchorBlend, targetY, foldLimit;
     private boolean evaluate;
     private float jointWeight;
     private IKStatus result;
@@ -117,6 +129,7 @@ final class LegIk {
         this.tip = tip;
         this.shape = shape;
         this.radius = shape.radius();
+        this.footprintReach = shape.footprintReach();
     }
 
     String hipName() { return hip.attr.locatorName; }
@@ -141,22 +154,27 @@ final class LegIk {
 
     private void release() {
         weight = 0f;
+        anchorBlend = 0f;
         contact.clear();
         walkLock.clear();
+        swingPlanner.clear();
         if (chain != null) chain.clearHistory();
     }
 
     /** 权重已淡出回动画时释放求解历史与旧锚点，保留同支撑期的防重锁锁存。 */
     private void releaseFade() {
         weight = 0f;
+        anchorBlend = 0f;
         contact.clear();
         walkLock.clearAnchor();
+        swingPlanner.clearTarget();
         if (chain != null) chain.clearHistory();
     }
 
     private float sampleWalkSurface(double x, double z) {
         float range = Math.min(frame.range, chain.length());
-        return frame.probe.footSurface(frame.space, (float) x, (float) z, frame.ground, range);
+        return frame.probe.footPatchSurface(frame.space, (float) x, (float) z,
+                frame.ground, range, footprintReach, frame.dx, frame.dz);
     }
 
     void requestPose(Frame frame, New6Dof knee, boolean enabled) {
@@ -170,7 +188,7 @@ final class LegIk {
         }
         mode = frame.mode;
         if (!enabled || knee == null) {
-            if (weight > 0f || walkLock.hasAnchor() || walkLock.isLocked()) release();
+            if (weight > 0f || walkLock.hasAnchor() || walkLock.isLocked() || swingPlanner.hasTarget()) release();
             return;
         }
         if (!frame.plant && !frame.walking && weight == 0f) return;
@@ -211,6 +229,8 @@ final class LegIk {
         boolean rolling = mode == LocomotionMode.DRIVE && radius > 0f;
         if (frame.plant) {
             walkLock.clear();
+            swingPlanner.clear();
+            anchorBlend = 0f;
             float x = (float) (frame.root.x + animated.x);
             float z = (float) (frame.root.z + animated.z);
             float range = Math.min(frame.range, chain.length());
@@ -237,12 +257,21 @@ final class LegIk {
             endWorldRotation.rotation(frame.rotation).mul(baseEnd);
             float tipAboveSole = Math.max(radius, animated.y - shape.lowestY(endWorldRotation));
             var cycle = frame.walkCycle();
+            float phase = frame.walkPhase();
             var foot = cycle == null ? null : cycle.foot(hip.attr.locatorName);
-            boolean locked = walkLock.update(cycle, foot, frame.walkPhase(), frame.yaw,
-                    frame.root.x + animated.x, frame.root.y + animated.y, frame.root.z + animated.z,
-                    frame.root.x + pivot.x, frame.root.y + pivot.y, frame.root.z + pivot.z,
+            double animWorldX = frame.root.x + animated.x;
+            double animWorldY = frame.root.y + animated.y;
+            double animWorldZ = frame.root.z + animated.z;
+            double hipWorldX = frame.root.x + pivot.x;
+            double hipWorldY = frame.root.y + pivot.y;
+            double hipWorldZ = frame.root.z + pivot.z;
+            boolean locked = walkLock.update(cycle, foot, phase, frame.yaw,
+                    animWorldX, animWorldY, animWorldZ,
+                    hipWorldX, hipWorldY, hipWorldZ,
                     chain.length(), tipAboveSole, frame.ground, surfaceSampler);
             if (locked) {
+                swingPlanner.onStance(cycle, (float) walkLock.lockGroundY());
+                anchorBlend = 1f;
                 weight = blend(weight, true, frame.dt, WalkFootLock.FADE_IN);
                 if (weight == 0f) {
                     releaseFade();
@@ -253,25 +282,73 @@ final class LegIk {
                 target.set((float) (walkLock.lockX() - frame.root.x),
                         (float) (goalY - frame.root.y),
                         (float) (walkLock.lockZ() - frame.root.z));
-            } else if (walkLock.hasAnchor()) {
-                weight = blend(weight, false, frame.dt, WalkFootLock.FADE_OUT);
-                if (weight == 0f) {
-                    releaseFade();
-                    return;
-                }
-                double goalY = walkLock.lockGroundY() + tipAboveSole;
-                targetY = (float) goalY;
-                target.set((float) (walkLock.lockX() - frame.root.x),
-                        (float) (goalY - frame.root.y),
-                        (float) (walkLock.lockZ() - frame.root.z));
             } else {
-                weight = blend(weight, false, frame.dt, FADE);
-                if (weight == 0f) {
-                    releaseFade();
-                    return;
+                float swingProgress = foot == null ? Float.NaN : foot.stance().swingProgress(phase);
+                float predictedGroundY = Float.NaN;
+                float midGroundY = Float.NaN;
+                if (cycle != null && foot != null && Float.isFinite(swingProgress) && frame.hasWalkPrediction) {
+                    float seconds = cycle.predictLanding(foot, phase, frame.walkRate(), frame.yaw,
+                            frame.walkVelocity.x, frame.walkVelocity.z, landingOffset);
+                    if (Float.isFinite(seconds)) {
+                        double predX = frame.root.x + frame.walkVelocity.x * frame.dt + landingOffset.x;
+                        double predZ = frame.root.z + frame.walkVelocity.z * frame.dt + landingOffset.y;
+                        predictedGroundY = sampleWalkSurface(predX, predZ);
+                        float range = Math.min(frame.range, chain.length());
+                        midGroundY = frame.probe.footSurface(frame.space,
+                                (float) (0.5 * (animWorldX + predX)), (float) (0.5 * (animWorldZ + predZ)),
+                                frame.ground, range);
+                    }
                 }
-                // 站立退出且未进入行走锁脚时，只淡出竖直修正，水平动画由作者控制。
-                target.set(animated.x, (float) (targetY - frame.root.y), animated.z);
+                boolean swinging = swingPlanner.update(cycle, swingProgress, frame.dt, frame.ground,
+                        predictedGroundY, midGroundY, animWorldY, tipAboveSole,
+                        animated.x - pivot.x, hipWorldY, animated.z - pivot.z, chain.length());
+                if (swinging) {
+                    weight = blend(weight, true, frame.dt, WalkSwingPlanner.FADE_IN);
+                    if (weight == 0f) {
+                        releaseFade();
+                        return;
+                    }
+                    float goalX = animated.x;
+                    float goalZ = animated.z;
+                    if (walkLock.hasAnchor()) {
+                        anchorBlend = blend(anchorBlend, false, frame.dt, WalkSwingPlanner.HORIZONTAL_RELEASE);
+                        if (anchorBlend > 0f) {
+                            goalX += anchorBlend * ((float) (walkLock.lockX() - frame.root.x) - animated.x);
+                            goalZ += anchorBlend * ((float) (walkLock.lockZ() - frame.root.z) - animated.z);
+                        } else {
+                            walkLock.clearAnchor();
+                        }
+                    }
+                    targetY = swingPlanner.plannedTipY();
+                    target.set(goalX, (float) (targetY - frame.root.y), goalZ);
+                } else if (walkLock.hasAnchor()) {
+                    weight = blend(weight, false, frame.dt, WalkFootLock.FADE_OUT);
+                    if (weight == 0f) {
+                        releaseFade();
+                        return;
+                    }
+                    double goalY = walkLock.lockGroundY() + tipAboveSole;
+                    targetY = (float) goalY;
+                    target.set((float) (walkLock.lockX() - frame.root.x),
+                            (float) (goalY - frame.root.y),
+                            (float) (walkLock.lockZ() - frame.root.z));
+                } else if (swingPlanner.hasTarget()) {
+                    weight = blend(weight, false, frame.dt, WalkSwingPlanner.FADE_OUT);
+                    if (weight == 0f) {
+                        releaseFade();
+                        return;
+                    }
+                    targetY = swingPlanner.plannedTipY();
+                    target.set(animated.x, (float) (targetY - frame.root.y), animated.z);
+                } else {
+                    weight = blend(weight, false, frame.dt, FADE);
+                    if (weight == 0f) {
+                        releaseFade();
+                        return;
+                    }
+                    // 站立退出且未进入行走锁脚或摆动越障时，只淡出竖直修正，水平动画由作者控制。
+                    target.set(animated.x, (float) (targetY - frame.root.y), animated.z);
+                }
             }
         }
         if (weight < 1f || !evaluate) contact.clear();

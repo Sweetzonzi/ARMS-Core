@@ -97,6 +97,37 @@ final class GroundProbe {
     }
 
     /**
+     * 沿足底前后方向以中心、前缘、后缘三点采样踏面，用多数覆盖抑制台阶棱边处的单点跳变。
+     * 返回纯静态地形表面高度 Y（不含轮半径或鞋底倾角补偿）。
+     */
+    float footPatchSurface(PhysicsSpace space, float x, float z, float ground, float range,
+                           float reach, float dx, float dz) {
+        float center = footSurface(space, x, z, ground, range);
+        if (!(reach > EPSILON) || !(dx * dx + dz * dz > 1e-6f)) return center;
+        float front = footSurface(space, x + dx * reach, z + dz * reach, ground, range);
+        float back = footSurface(space, x - dx * reach, z - dz * reach, ground, range);
+        return selectPatchSurface(center, front, back);
+    }
+
+    /**
+     * 三点足底覆盖表决：三点均有效时取中位数（多数覆盖面，平地与斜坡精确取中心），
+     * 仅两点有效时以中心优先、中心落缝时取两端较高面，孤立单侧边缘不造踏面。
+     */
+    static float selectPatchSurface(float center, float front, float back) {
+        boolean hasCenter = Float.isFinite(center);
+        boolean hasFront = Float.isFinite(front);
+        boolean hasBack = Float.isFinite(back);
+        if (hasCenter && hasFront && hasBack) {
+            float lo = Math.min(front, back);
+            float hi = Math.max(front, back);
+            return Math.clamp(center, lo, hi);
+        }
+        if (hasCenter) return center;
+        if (hasFront && hasBack) return Math.max(front, back);
+        return Float.NaN;
+    }
+
+    /**
      * 刚跨过立面时，圆柱与方块的碰撞边距会把棱边扫成圆角。沿足底迎向立面的边缘
      * 复核已获准的静态踏面。采样点随实际位置移动，不能借用前探距离或授权新的抬升。
      */

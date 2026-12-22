@@ -102,3 +102,18 @@
 - **与骨盆高度的边界**：当前阶段行走锁脚不向 `common/control/LegHeight.java` 报站高偏移，骨盆高度继续由中央控制器与 `StepProfile` 负责。摆动期预测落点抬脚避障与足底覆盖选面滞回留待下一阶段接入。
 
 常驻 GameTest `common/gametest/WalkCycleGameTest.java#walkLocksStanceFootOnFlatGround` 与 `wheelWalkLocksStanceFootOnFlatGround` 验证普通腿和轮足在平地慢走 3.6 s 后停步回正：双脚交替形成完整满权重锁脚窗口，支撑期内物理足底前后跨度由未锁脚的约 13.78 cm 分别收敛至约 **1.77 cm**（普通腿）与 **0.68 cm**（轮足），物理竖直贴地误差分别低于 1.7 cm 与 0.8 cm，停步后平滑恢复双脚站立贴地。纯算法与边界用例见 `common/control/WalkFootLockTest.java`。
+
+## 8. 摆动预测落点、越障抬脚与足底选面滞回
+
+在 WALK 站立行走摆动期内，`common/control/WalkSwingPlanner.java#update` 结合 `common/control/WalkCycle.java#predictLanding`、`common/control/GroundProbe.java#footPatchSurface` 与 `util/control/GaitAnalysis.java#swingProgress` 动态规划越障抬脚高度，并与 §7 的支撑锁脚无缝衔接。
+
+- **足底覆盖选面**：`common/control/LocomotionAssembly.java#footprintReach` 按支撑几何导出前后半脚采样偏移（轮足 `0.8 r`，盒足 `min(0.10 m, 0.4 × 盒前后长)`）。`GroundProbe#footPatchSurface` 沿机体朝向采样脚心、前缘、后缘三点，经 `GroundProbe#selectPatchSurface` 取多数覆盖面（三点均有效取中位数，平地与均匀斜坡精确等于脚心，孤立边缘不造踏面）。支撑锁脚与摆动落点共用同一套选面。
+- **动态重预测、多步滞回与末段锁层**：摆动前中段（进度 `u < 0.80`）每步按 `MechaCharacter#walkPredictionVelocity` 预测下一次落点踏面；新候选踏面与当前踏面差超过 `0.03 m` 时需连续 `3` 步确认，并通过 `3.5 m/s` 竖直速率限幅平滑跟进。进入末段定标（`u >= 0.80`）后锁定目标踏面高度不再跨棱换层，平稳引导脚掌压落到目标踏面。
+- **非对称抬脚包络与增量叠加**：以刚离开的踏面高度 `startY`、平滑目标踏面 `endY` 与脚位至落点中点探得障碍 `obstacleY` 计算脚底包络：
+  - 平地（`|endY - startY| <= 0.03 m` 且无高于端点的中间障碍）不干预，权重保持 0，原样保留平地摆腿动画；
+  - 上阶采用前凸爬升基线（`smoothstep(0, 0.45, u)`）与跨棱净空拱起（最高 `+0.08 m`，在过立面处 `u ≈ 0.45` 达峰值），先抬高越过立面再压落至上踏面；
+  - 下阶采用延迟下降基线（`smoothstep(0.35, 1.0, u)`）加 `0.03 m` 脱离净空，先跨出高阶棱边再平滑下探；
+  - 包络与原动画抬脚量取 `max`，末端再叠加 `tipAboveSole` 并受髋部净空（`hipY - 0.14 m`）与链长（`0.999 L`）裁剪。
+- **与支撑锁脚的连续交接**：支撑锁脚退出转入摆动越障时，水平锚点按 `0.05 s` 平滑归还给摆动动画，竖直高度从刚离开的 `lockGroundY` 连续起升；摆动末段压落至目标踏面后，由 `WalkFootLock` 原地接手世界锁脚。水平避棱微调与行走骨盆高度联动暂不启用，骨盆高度继续由 `StepProfile` 负责。
+
+常驻 GameTest `common/gametest/WalkCycleGameTest.java#walkSwingsOverStairs` 验证普通腿在 4 级上行 + 4 级下行半砖楼梯（+2.0 m 再回 0.0 m）全程连续慢走：无离地与身体突跳，上行摆动主动目标上抬最高 `+0.577 m`、物理足底实际跟随上抬 `+0.493 m`，踏面支撑锁脚持续工作且不干扰 `StepProfile`。纯算法与滞回单测见 `common/control/WalkSwingPlannerTest.java`。

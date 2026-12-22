@@ -64,6 +64,16 @@ class GaitAnalysisTest {
         assertEquals(0.5f, normal.progress(0.4f), 1e-6f);
         assertTrue(Float.isNaN(normal.progress(0.1f)));
         assertTrue(Float.isNaN(normal.progress(0.8f)));
+
+        assertEquals(0f, wrapped.swingProgress(0.25f), 1e-6f);
+        assertEquals(0.5f, wrapped.swingProgress(0.50f), 1e-6f);
+        assertEquals(1f, wrapped.swingProgress(0.75f), 1e-6f);
+        assertTrue(Float.isNaN(wrapped.swingProgress(0f)));
+
+        assertEquals(0f, normal.swingProgress(0.6f), 1e-6f);
+        assertEquals(0.5f, normal.swingProgress(0.9f), 1e-6f);
+        assertEquals(1f, normal.swingProgress(0.2f), 1e-6f);
+        assertTrue(Float.isNaN(normal.swingProgress(0.4f)));
     }
 
     @Test
