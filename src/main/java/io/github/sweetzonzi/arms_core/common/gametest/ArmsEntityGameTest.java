@@ -29,6 +29,7 @@ import net.minecraft.world.entity.projectile.Arrow;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -70,12 +71,31 @@ public final class ArmsEntityGameTest {
         return null;
     }
 
-    private static ArmsEntity spawnAt(GameTestHelper helper, BlockPos relativeFeet, float yaw) {
-        ServerLevel level = helper.getLevel();
-        BlockPos feet = helper.absolutePos(relativeFeet);
-        Vector3f center = new Vector3f(feet.getX() + 0.5f,
-                MechaBodyPreset.controllerCenterYFromFeet(feet.getY()), feet.getZ() + 0.5f);
+    private static Map<BlockPos, BlockState> buildStonePad(ServerLevel level, BlockPos support) {
+        Map<BlockPos, BlockState> previous = new HashMap<>();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                BlockPos block = support.offset(dx, 0, dz);
+                previous.put(block, level.getBlockState(block));
+                level.setBlockAndUpdate(block, Blocks.STONE.defaultBlockState());
+            }
+        }
+        return previous;
+    }
+
+    private static ArmsEntity spawnOnSupport(ServerLevel level, BlockPos support, float yaw) {
+        Vector3f center = new Vector3f(support.getX() + 0.5f,
+                MechaBodyPreset.controllerCenterYFromFeet(support.getY() + 1), support.getZ() + 0.5f);
         return ArmsEntity.spawn(level, FRAME, center, yaw);
+    }
+
+    private static String entryWaitDetail(ServerLevel level, UUID coreId, ArmsCore core) {
+        var physics = SparkLevel.getPhysicsLevel(level);
+        return "（已登记=" + (MechaCoreRegistry.get(level, coreId) == core)
+                + "，游戏时间=" + level.getGameTime()
+                + "，物理 tick=" + physics.getTickCount()
+                + "，累计掉步=" + physics.getSkippedRequests()
+                + "，每 tick " + physics.getDynamicRepeat() + " 步）";
     }
 
     private static void assertDisposed(GameTestHelper helper, ServerLevel level, UUID coreId,
@@ -90,31 +110,57 @@ public final class ArmsEntityGameTest {
     @GameTest(template = "empty_platform", batch = BATCH, timeoutTicks = 1600)
     public static void shellOwnsCorePersistsAndDies(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
-        ArmsEntity shell = spawnAt(helper, new BlockPos(2, 1, 2), 90f);
-        ArmsCore core = shell.getControlledArmsCore();
-        UUID coreId = shell.getCoreId();
-        UUID rootPartId = core.getCorePart().uuid;
-        Set<UUID> partIds = Set.copyOf(core.getPartMap().keySet());
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var terrain = physics.getTerrainManager();
+        BlockPos support = new BlockPos(68, 159, -84);
+        ChunkPos supportChunk = new ChunkPos(support);
+        boolean wasForced = level.getForcedChunks().contains(supportChunk.toLong());
+        level.setChunkForced(supportChunk.x, supportChunk.z, true);
+        Map<BlockPos, BlockState> previous = buildStonePad(level, support);
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
 
-        helper.assertTrue(core.getAssemblyId().equals(coreId), "壳拥有的核心 UUID 应与实体身份一致");
-        helper.assertTrue(MechaCoreRegistry.get(level, coreId) == core, "新实体核心应登记在该维度");
-        helper.assertTrue(Math.abs(shell.getMaxHealth() - 500.0f) < 1.0e-4f
-                        && Math.abs(shell.getHealth() - 500.0f) < 1.0e-4f,
-                "无人壳的测试生命值应为 500，实际 " + shell.getHealth() + " / " + shell.getMaxHealth());
-        helper.assertTrue(shell.noPhysics && shell.isNoGravity() && !shell.shouldCreateDefaultPhysicsBody(),
-                "无人壳不建默认物理体，也不由原版重力/位移推动");
-        float beforeHurt = shell.getHealth();
-        shell.invulnerableTime = 0;
-        helper.assertTrue(shell.hurt(level.damageSources().generic(), 3f)
-                        && Math.abs(shell.getHealth() - (beforeHurt - 3f)) < 0.001f,
-                "真实原版伤害应改变壳的生命值");
-
+        var shellRef = new AtomicReference<ArmsEntity>();
+        var coreRef = new AtomicReference<ArmsCore>();
+        var coreIdRef = new AtomicReference<UUID>();
+        var rootPartIdRef = new AtomicReference<UUID>();
+        var partIdsRef = new AtomicReference<Set<UUID>>();
         var savedTag = new AtomicReference<CompoundTag>();
         var savedHealth = new AtomicReference<Float>();
         var restoredShell = new AtomicReference<ArmsEntity>();
         helper.startSequence()
-                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待无人壳核心入世"))
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(support);
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待无人壳落脚地板刷新");
+                })
+                .thenExecute(() -> {
+                    ArmsEntity shell = spawnOnSupport(level, support, 90f);
+                    ArmsCore core = shell.getControlledArmsCore();
+                    UUID coreId = shell.getCoreId();
+                    shellRef.set(shell);
+                    coreRef.set(core);
+                    coreIdRef.set(coreId);
+                    rootPartIdRef.set(core.getCorePart().uuid);
+                    partIdsRef.set(Set.copyOf(core.getPartMap().keySet()));
+
+                    helper.assertTrue(core.getAssemblyId().equals(coreId), "壳拥有的核心 UUID 应与实体身份一致");
+                    helper.assertTrue(MechaCoreRegistry.get(level, coreId) == core, "新实体核心应登记在该维度");
+                    helper.assertTrue(Math.abs(shell.getMaxHealth() - 500.0f) < 1.0e-4f
+                                    && Math.abs(shell.getHealth() - 500.0f) < 1.0e-4f,
+                            "无人壳的测试生命值应为 500，实际 " + shell.getHealth() + " / " + shell.getMaxHealth());
+                    helper.assertTrue(shell.noPhysics && shell.isNoGravity() && !shell.shouldCreateDefaultPhysicsBody(),
+                            "无人壳不建默认物理体，也不由原版重力/位移推动");
+                    float beforeHurt = shell.getHealth();
+                    shell.invulnerableTime = 0;
+                    helper.assertTrue(shell.hurt(level.damageSources().generic(), 3f)
+                                    && Math.abs(shell.getHealth() - (beforeHurt - 3f)) < 0.001f,
+                            "真实原版伤害应改变壳的生命值");
+                })
+                .thenWaitUntil(() -> helper.assertTrue(coreRef.get().isInLevel(),
+                        "等待无人壳核心入世" + entryWaitDetail(level, coreIdRef.get(), coreRef.get())))
                 .thenExecuteAfter(5, () -> {
+                    ArmsEntity shell = shellRef.get();
+                    UUID coreId = coreIdRef.get();
                     CompoundTag tag = new CompoundTag();
                     helper.assertTrue(shell.save(tag), "实体应能保存自身 NBT");
                     helper.assertTrue(tag.contains(ArmsEntitySnapshot.NBT_CORE_ID), "存档应保存装配体身份");
@@ -128,9 +174,10 @@ public final class ArmsEntityGameTest {
                     savedHealth.set(shell.getHealth());
                     shell.discard();
                 })
-                .thenWaitUntil(() -> assertDisposed(helper, level, coreId, shell, core,
+                .thenWaitUntil(() -> assertDisposed(helper, level, coreIdRef.get(), shellRef.get(), coreRef.get(),
                         "移除壳应注销核心并等待物理资源释放"))
                 .thenExecute(() -> {
+                    UUID coreId = coreIdRef.get();
                     ArmsEntity restored = new ArmsEntity(ArmsEntities.ARMS_ENTITY.get(), level);
                     restored.load(savedTag.get());
                     helper.assertTrue(coreId.equals(restored.getCoreId()), "读档后应保留原装配体 UUID");
@@ -141,17 +188,19 @@ public final class ArmsEntityGameTest {
                 .thenWaitUntil(() -> {
                     ArmsEntity shellAfter = restoredShell.get();
                     ArmsCore rebuilt = shellAfter.getControlledArmsCore();
-                    helper.assertTrue(rebuilt != null && rebuilt != core,
+                    helper.assertTrue(rebuilt != null && rebuilt != coreRef.get(),
                             "读档应重建新的运行期核心，而不是复用已释放实例");
-                    helper.assertTrue(rebuilt.isInLevel(), "读档核心应在服务端物理空间就绪后重新入世");
+                    helper.assertTrue(rebuilt.isInLevel(),
+                            "读档核心应在服务端物理空间就绪后重新入世" + entryWaitDetail(level, coreIdRef.get(), rebuilt));
                 })
                 .thenExecute(() -> {
+                    UUID coreId = coreIdRef.get();
                     ArmsEntity shellAfter = restoredShell.get();
                     ArmsCore rebuilt = shellAfter.getControlledArmsCore();
                     helper.assertTrue(MechaCoreRegistry.get(level, coreId) == rebuilt,
                             "重载后维度内只能登记一份同 UUID 核心");
-                    helper.assertTrue(rebuilt.getCorePart().uuid.equals(rootPartId)
-                                    && Set.copyOf(rebuilt.getPartMap().keySet()).equals(partIds),
+                    helper.assertTrue(rebuilt.getCorePart().uuid.equals(rootPartIdRef.get())
+                                    && Set.copyOf(rebuilt.getPartMap().keySet()).equals(partIdsRef.get()),
                             "重载应保持核心零件与成员 UUID");
                     helper.assertTrue(Math.abs(shellAfter.getHealth() - savedHealth.get()) < 0.001f,
                             "读档应保留壳的真实生命值");
@@ -167,6 +216,10 @@ public final class ArmsEntityGameTest {
                     ArmsEntity shellAfter = restoredShell.get();
                     helper.assertTrue(shellAfter.isRemoved() && shellAfter.getControlledArmsCore() == null,
                             "死亡动画结束后应移除壳且不留下运行期核心引用");
+                })
+                .thenExecute(() -> {
+                    previous.forEach(level::setBlockAndUpdate);
+                    if (!wasForced) level.setChunkForced(supportChunk.x, supportChunk.z, false);
                 })
                 .thenSucceed();
     }
@@ -199,6 +252,8 @@ public final class ArmsEntityGameTest {
     @GameTest(template = "empty_platform", batch = BATCH, timeoutTicks = 2000)
     public static void spawnedShellWalksAndCarriesHost(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var terrain = physics.getTerrainManager();
         BlockPos support = new BlockPos(12, 159, 12);
         Map<BlockPos, BlockState> previous = new HashMap<>();
         for (int dx = -2; dx <= 2; dx++) {
@@ -208,16 +263,29 @@ public final class ArmsEntityGameTest {
                 level.setBlockAndUpdate(block, Blocks.STONE.defaultBlockState());
             }
         }
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
         float feet = support.getY() + 1f;
         Vector3f center = new Vector3f(12.5f, feet + MechaBodyPreset.HALF_TOTAL, 12.5f);
-        ArmsEntity shell = ArmsEntity.spawn(level, FRAME, center, 0f);
-        ArmsCore core = shell.getControlledArmsCore();
-        UUID coreId = shell.getCoreId();
-        var physics = SparkLevel.getPhysicsLevel(level);
+        var shellRef = new AtomicReference<ArmsEntity>();
+        var coreRef = new AtomicReference<ArmsCore>();
+        var coreIdRef = new AtomicReference<UUID>();
         var moved = new CompletableFuture<Boolean>();
         helper.startSequence()
-                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待无人壳核心在自建地板入世"))
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(support);
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待自建地板刷新");
+                })
                 .thenExecute(() -> {
+                    ArmsEntity shell = ArmsEntity.spawn(level, FRAME, center, 0f);
+                    shellRef.set(shell);
+                    coreRef.set(shell.getControlledArmsCore());
+                    coreIdRef.set(shell.getCoreId());
+                })
+                .thenWaitUntil(() -> helper.assertTrue(coreRef.get().isInLevel(),
+                        "等待无人壳核心在自建地板入世" + entryWaitDetail(level, coreIdRef.get(), coreRef.get())))
+                .thenExecute(() -> {
+                    ArmsCore core = coreRef.get();
                     core.writeConditionSnapshot(MechaConditionSnapshot.builder()
                             .moveWorld(new WorldDirection(0, 1)).build());
                     physics.submitDelayedTask(PPhase.POST, 40, () -> {
@@ -227,6 +295,8 @@ public final class ArmsEntityGameTest {
                 })
                 .thenWaitUntil(() -> helper.assertTrue(moved.isDone(), "等待 40 个物理步完成"))
                 .thenExecute(() -> {
+                    ArmsEntity shell = shellRef.get();
+                    ArmsCore core = coreRef.get();
                     helper.assertTrue(moved.join(), "无人壳核心应能由服务端输入驱动前进，当前根 z="
                             + core.getRootSubPart().getPosition().z);
                     var synced = core.getSyncedData().get(ArmsCore.DATA_POS);
@@ -236,15 +306,17 @@ public final class ArmsEntityGameTest {
                             "服务端壳脚底应为探针中心减 HALF_TOTAL");
                 })
                 .thenWaitUntil(() -> helper.assertTrue(
-                        core.getMechaControl().getBody().getLastAppliedForce().lengthSquared() > 1.0e-4f,
+                        coreRef.get().getMechaControl().getBody().getLastAppliedForce().lengthSquared() > 1.0e-4f,
                         "有效控制应产生主动行走力"))
                 .thenExecute(() -> {
+                    ArmsCore core = coreRef.get();
                     helper.assertTrue(core.getControllerSubsystem().isActive()
                                     && !core.getBodyPhysics().rootConstraint().isSuspended(),
                             "有效中枢应保持根约束接合");
                     core.getControllerSubsystem().setActive(false);
                 })
                 .thenWaitUntil(() -> {
+                    ArmsCore core = coreRef.get();
                     var body = core.getMechaControl().getBody();
                     helper.assertTrue(core.getBodyPhysics().rootConstraint().isSuspended(),
                             "中枢失效后应放开根约束的六个自由度并关闭偏航伺服");
@@ -253,18 +325,20 @@ public final class ArmsEntityGameTest {
                     helper.assertTrue(body.getTractionLegCount() == 0, "中枢失效后轮腿不得参与牵引");
                     helper.assertTrue(body.getLastEffectiveLoad() == 0d, "中枢失效后不得生成主动附着载荷");
                 })
-                .thenExecute(() -> core.getControllerSubsystem().setActive(true))
+                .thenExecute(() -> coreRef.get().getControllerSubsystem().setActive(true))
                 .thenWaitUntil(() -> {
+                    ArmsCore core = coreRef.get();
                     helper.assertTrue(!core.getBodyPhysics().rootConstraint().isSuspended(),
                             "中枢恢复后应重新接回根约束与偏航伺服");
                     helper.assertTrue(core.getMechaControl().getBody().getLastAppliedForce().lengthSquared() > 1.0e-4f,
                             "中枢恢复后应按当前连续输入重新施加行走力");
                 })
                 .thenExecute(() -> {
+                    ArmsCore core = coreRef.get();
                     core.writeConditionSnapshot(MechaConditionSnapshot.EMPTY);
                     MechaCoreRegistry.removeServer(core);
                 })
-                .thenWaitUntil(() -> assertDisposed(helper, level, coreId, shell, core,
+                .thenWaitUntil(() -> assertDisposed(helper, level, coreIdRef.get(), shellRef.get(), coreRef.get(),
                         "走行验证结束应清理核心与壳"))
                 .thenExecute(() -> previous.forEach(level::setBlockAndUpdate))
                 .thenSucceed();
@@ -273,16 +347,36 @@ public final class ArmsEntityGameTest {
     @GameTest(template = "empty_platform", batch = BATCH, timeoutTicks = 4000)
     public static void incomingHitRoutesThroughSubPartThenDeliversToShell(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
-        ArmsEntity shell = spawnAt(helper, new BlockPos(2, 1, 2), 0f);
-        ArmsCore core = shell.getControlledArmsCore();
-        UUID coreId = shell.getCoreId();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var terrain = physics.getTerrainManager();
+        BlockPos support = new BlockPos(100, 159, -84);
+        Map<BlockPos, BlockState> previous = buildStonePad(level, support);
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+
+        var shellRef = new AtomicReference<ArmsEntity>();
+        var coreRef = new AtomicReference<ArmsCore>();
+        var coreIdRef = new AtomicReference<UUID>();
         var target = new AtomicReference<TargetHitBox>();
         var durabilityBefore = new AtomicReference<Float>();
         var healthBefore = new AtomicReference<Float>();
 
         helper.startSequence()
-                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待无人壳核心入世并进入物理快照"))
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(support);
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待受击验证地板刷新");
+                })
+                .thenExecute(() -> {
+                    ArmsEntity shell = spawnOnSupport(level, support, 0f);
+                    shellRef.set(shell);
+                    coreRef.set(shell.getControlledArmsCore());
+                    coreIdRef.set(shell.getCoreId());
+                })
+                .thenWaitUntil(() -> helper.assertTrue(coreRef.get().isInLevel(),
+                        "等待无人壳核心入世并进入物理快照" + entryWaitDetail(level, coreIdRef.get(), coreRef.get())))
                 .thenExecuteAfter(20, () -> {
+                    ArmsEntity shell = shellRef.get();
+                    ArmsCore core = coreRef.get();
                     TargetHitBox chest = findHitBox(core, "ChestHitBox");
                     helper.assertTrue(chest != null, "regular 素体应有可命中的 ChestHitBox");
                     target.set(chest);
@@ -317,6 +411,7 @@ public final class ArmsEntityGameTest {
                             "SubPart 耐久在主线程结算前不应被同步改写");
                 })
                 .thenExecuteAfter(2, () -> {
+                    ArmsEntity shell = shellRef.get();
                     TargetHitBox chest = target.get();
                     helper.assertTrue(chest != null, "应已解析 ChestHitBox");
                     float durabilityLoss = durabilityBefore.get() - chest.subPart().getDurability();
@@ -329,23 +424,42 @@ public final class ArmsEntityGameTest {
                             "壳生命值损失应与零件上账的装配体伤害一致：" + healthLoss + " / " + durabilityLoss);
                     shell.discard();
                 })
-                .thenWaitUntil(() -> assertDisposed(helper, level, coreId, shell, core,
+                .thenWaitUntil(() -> assertDisposed(helper, level, coreIdRef.get(), shellRef.get(), coreRef.get(),
                         "受击验证结束应注销核心并移除壳"))
+                .thenExecute(() -> previous.forEach(level::setBlockAndUpdate))
                 .thenSucceed();
     }
 
     @GameTest(template = "empty_platform", batch = BATCH, timeoutTicks = 2000)
     public static void destroyedSubPartRemainsResolvableAndHittable(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
-        ArmsEntity shell = spawnAt(helper, new BlockPos(2, 1, 2), 0f);
-        ArmsCore core = shell.getControlledArmsCore();
-        UUID coreId = shell.getCoreId();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var terrain = physics.getTerrainManager();
+        BlockPos support = new BlockPos(132, 159, -84);
+        Map<BlockPos, BlockState> previous = buildStonePad(level, support);
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+
+        var shellRef = new AtomicReference<ArmsEntity>();
+        var coreRef = new AtomicReference<ArmsCore>();
+        var coreIdRef = new AtomicReference<UUID>();
         var target = new AtomicReference<TargetHitBox>();
 
         helper.startSequence()
-                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待无人壳核心入世并进入物理快照"))
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(support);
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待残骸验证地板刷新");
+                })
+                .thenExecute(() -> {
+                    ArmsEntity shell = spawnOnSupport(level, support, 0f);
+                    shellRef.set(shell);
+                    coreRef.set(shell.getControlledArmsCore());
+                    coreIdRef.set(shell.getCoreId());
+                })
+                .thenWaitUntil(() -> helper.assertTrue(coreRef.get().isInLevel(),
+                        "等待无人壳核心入世并进入物理快照" + entryWaitDetail(level, coreIdRef.get(), coreRef.get())))
                 .thenExecuteAfter(20, () -> {
-                    TargetHitBox chest = findHitBox(core, "ChestHitBox");
+                    TargetHitBox chest = findHitBox(coreRef.get(), "ChestHitBox");
                     helper.assertTrue(chest != null, "regular 素体应有可命中的 ChestHitBox");
                     target.set(chest);
                     chest.subPart().setDurability(0f);
@@ -353,6 +467,8 @@ public final class ArmsEntityGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(target.get().subPart().isDestroyed(),
                         "耐久归零后应标记为已摧毁"))
                 .thenExecute(() -> {
+                    ArmsEntity shell = shellRef.get();
+                    ArmsCore core = coreRef.get();
                     TargetHitBox chest = target.get();
                     helper.assertTrue(!chest.subPart().isRemoved(), "已摧毁但倒计时未结束的 SubPart 仍应留在世界");
                     Vec3 aim = chest.hitBox().point(1f);
@@ -370,9 +486,10 @@ public final class ArmsEntityGameTest {
                     helper.assertTrue(Math.abs(shell.getHealth() - healthBefore) < 1.0e-4f,
                             "第一趟仍只登记残骸命中，壳生命值等待零件结算后回投");
                 })
-                .thenExecuteAfter(2, shell::discard)
-                .thenWaitUntil(() -> assertDisposed(helper, level, coreId, shell, core,
+                .thenExecuteAfter(2, () -> shellRef.get().discard())
+                .thenWaitUntil(() -> assertDisposed(helper, level, coreIdRef.get(), shellRef.get(), coreRef.get(),
                         "残骸命中验证结束应注销核心并移除壳"))
+                .thenExecute(() -> previous.forEach(level::setBlockAndUpdate))
                 .thenSucceed();
     }
 

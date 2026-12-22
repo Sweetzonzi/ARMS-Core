@@ -14,12 +14,15 @@ import java.util.UUID;
 /** 主线程按控制器的实际占地保活物理地形。虚拟圆柱不在碰撞世界中，无法自行激活脚下区块。 */
 final class ArmsTerrain {
     /** 只统计 Spark 成功交接的轮次，跳过物理步时地形也没有机会入场。 */
-    private static final int MAX_WAIT_TICKS = 100;
+    static final int MAX_WAIT_TICKS = 100;
+    /** 无上限 tick 速率的测试服会把 100 次交接压缩到不足 1 秒；至少给异步地形构建 5 秒真实时间。 */
+    static final long MIN_WAIT_NANOS = 5_000_000_000L;
 
     private final PhysicsChunkManager terrain;
     private final UUID owner;
     private final List<ChunkPos> chunks = new ArrayList<>(4);
     private final Vector3f center;
+    private final long waitStartNanos;
     private int waitTicks;
     private boolean submitted;
 
@@ -27,6 +30,11 @@ final class ArmsTerrain {
         this.terrain = terrain;
         this.owner = owner;
         center = target.clone();
+        waitStartNanos = System.nanoTime();
+    }
+
+    static boolean isEntryTimedOut(int waitTicks, long elapsedNanos) {
+        return waitTicks >= MAX_WAIT_TICKS && elapsedNanos >= MIN_WAIT_NANOS;
     }
 
     /** 在 Spark 刷新地形、唤醒物理线程之前执行。出生时只等地形就绪，允许在空中入场。 */
@@ -49,8 +57,10 @@ final class ArmsTerrain {
         var sections = new IntRange(minY, maxY);
         for (var chunk : chunks) {
             if (!terrain.isTerrainReady(chunk, sections)) {
-                if (++waitTicks >= MAX_WAIT_TICKS) {
-                    ARMS.LOGGER.warn("机体 {} 出生地形未就绪，取消入场，位置 {}", owner, center);
+                long elapsedNanos = System.nanoTime() - waitStartNanos;
+                if (isEntryTimedOut(++waitTicks, elapsedNanos)) {
+                    ARMS.LOGGER.warn("机体 {} 出生地形未就绪，取消入场，位置 {}（已等 {} 轮 / {} ms）",
+                            owner, center, waitTicks, elapsedNanos / 1_000_000L);
                     MechaCoreRegistry.removeServer(core);
                 }
                 return;

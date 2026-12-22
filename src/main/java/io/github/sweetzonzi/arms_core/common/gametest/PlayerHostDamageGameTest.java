@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.gametest;
 
+import cn.solarmoon.spark_core.api.SparkLevel;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.ballistics_framework.api.BFDamageApi;
@@ -22,11 +23,15 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Arrow;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -102,25 +107,65 @@ public final class PlayerHostDamageGameTest {
         helper.succeed();
     }
 
+    private static Player mockPlayerAtWorld(GameTestHelper helper, BlockPos feet) {
+        Player player = helper.makeMockPlayer(GameType.SURVIVAL);
+        player.moveTo(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5, 0f, 0f);
+        player.setHealth(player.getMaxHealth());
+        return player;
+    }
+
+    private static Map<BlockPos, BlockState> buildStonePad(ServerLevel level, BlockPos support) {
+        Map<BlockPos, BlockState> previous = new HashMap<>();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                BlockPos block = support.offset(dx, 0, dz);
+                previous.put(block, level.getBlockState(block));
+                level.setBlockAndUpdate(block, Blocks.STONE.defaultBlockState());
+            }
+        }
+        return previous;
+    }
+
+    private static String entryWaitDetail(ServerLevel level, UUID coreId, ArmsCore core) {
+        var physics = SparkLevel.getPhysicsLevel(level);
+        return "（已登记=" + (MechaCoreRegistry.get(level, coreId) == core)
+                + "，游戏时间=" + level.getGameTime()
+                + "，物理 tick=" + physics.getTickCount()
+                + "，累计掉步=" + physics.getSkippedRequests()
+                + "，每 tick " + physics.getDynamicRepeat() + " 步）";
+    }
+
     @GameTest(template = "empty_platform", batch = BATCH, timeoutTicks = 4000)
     public static void incomingHitRoutesThroughSubPartThenDeliversToPlayer(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
-        Player player = mockPlayerAt(helper, new BlockPos(2, 1, 2));
-        BlockPos feet = helper.absolutePos(new BlockPos(2, 1, 2));
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var terrain = physics.getTerrainManager();
+        BlockPos support = new BlockPos(164, 159, -84);
+        Map<BlockPos, BlockState> previous = buildStonePad(level, support);
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+        BlockPos feet = support.above();
+        Player player = mockPlayerAtWorld(helper, feet);
         Vector3f center = new Vector3f(feet.getX() + 0.5f,
                 MechaBodyPreset.controllerCenterYFromFeet(feet.getY()), feet.getZ() + 0.5f);
         UUID coreId = UUID.randomUUID();
         ArmsCore core = ArmsCore.fromFrame(level, coreId, FRAME, new Transform());
-        ArmsCore.bindHostOf(player, core);
-        MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
-        MechaCoreRegistry.enterPhysicsSpace(core, center);
         var target = new AtomicReference<TargetHitBox>();
         var durabilityBefore = new AtomicReference<Float>();
         var healthBefore = new AtomicReference<Float>();
 
         helper.startSequence()
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(support);
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待玩家受击地板刷新");
+                })
+                .thenExecute(() -> {
+                    ArmsCore.bindHostOf(player, core);
+                    MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+                    MechaCoreRegistry.enterPhysicsSpace(core, center);
+                })
                 .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(),
-                        "等待玩家承载的核心入世并进入物理快照"))
+                        "等待玩家承载的核心入世并进入物理快照" + entryWaitDetail(level, coreId, core)))
                 .thenExecuteAfter(20, () -> {
                     TargetHitBox chest = findHitBox(core, "ChestHitBox");
                     helper.assertTrue(chest != null, "regular 素体应有可命中的 ChestHitBox");
@@ -159,6 +204,7 @@ public final class PlayerHostDamageGameTest {
                     helper.assertTrue(((IArmsHost) player).getControlledArmsCore() == null,
                             "受击验证结束应解除玩家绑定");
                 })
+                .thenExecute(() -> previous.forEach(level::setBlockAndUpdate))
                 .thenSucceed();
     }
 }
