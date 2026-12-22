@@ -91,3 +91,14 @@
 ### 6.2 实际录制核对
 
 普通腿和轮足各慢走上楼一次，在楼梯中间松键 1 s 后继续。以 100 Hz 物理步对照录制和积分后足端轨迹，包含楼梯前后平地，分别得到 23 和 17 个完整摆动窗口。末次预测的平均前后绝对误差分别约 2.1 mm 和 4.4 mm。停步期间没有残留落点，起步重新进入正常播放后恢复。另做两趟慢走下楼停步复起，均顺利完成。该测量未覆盖急转弯、实际碰撞接触时间或踏面高度。
+
+## 7. 平地与斜坡支撑锁脚
+
+在 WALK 站立移动（`CREEP` / `JOG` / `SPRINT`）且当前播放片段处于稳定 `WORK` 状态时，`common/control/WalkFootLock.java#update` 在每只脚的候选支撑期内锚定世界地面落点，消除实速调频后仍残留的支撑期前后滑步。
+
+- **相位门控与防抖锁存**：`util/control/GaitAnalysis.java#progress` 计算归一化步相在候选支撑期内的进度 `[0, 1]`。仅在脚底最低点接近地面（`min(animSoleY - groundY, animSoleY - surfaceY) <= 0.06 m`）且目标处于链长可达范围（`<= 0.999 L`）内时建立世界锚点 `(lockX, lockGroundY, lockZ)`，避免冲刺候选段起止处凌空硬锁。同一支撑期内一旦触发解锁，锁存 `releasedInStance` 直到进入摆动期，防止边界反复重锁。
+- **倾斜脚掌几何补偿**：无踝关节的刚体小腿在落地和蹬离时以脚跟或脚尖触地，足底中心高于最低角点。`common/control/LegIk.java#submitTarget` 每步从当前基础动画姿态的 `SupportShape.lowestY` 计算 `tipAboveSole`，目标末端高度取 `lockGroundY + tipAboveSole`（轮足恒等于轮半径，静止平脚为零），既防止脚尖穿地，也避免强压足心导致提前超行程。
+- **平滑进出与安全释放**：锁脚淡入时长 `0.04 s`，解锁/离地淡出时长 `0.07 s`；淡出期间继续向旧世界锚点插值，由 Spark 权重平滑交还给摆动动画。进度达 `0.95`、抬脚超过 `0.08 m`、髋至目标超过 `0.999 L`、水平偏离基础动画超过 `0.45 L`、机体偏航转角超过 `60°`、锁点地面突变超过 `0.05 m` 或切换片段时解锁。闪避、起跳、离地、失能、动态甲板和 HOVER 立即释放定位。
+- **与骨盆高度的边界**：当前阶段行走锁脚不向 `common/control/LegHeight.java` 报站高偏移，骨盆高度继续由中央控制器与 `StepProfile` 负责。摆动期预测落点抬脚避障与足底覆盖选面滞回留待下一阶段接入。
+
+常驻 GameTest `common/gametest/WalkCycleGameTest.java#walkLocksStanceFootOnFlatGround` 与 `wheelWalkLocksStanceFootOnFlatGround` 验证普通腿和轮足在平地慢走 3.6 s 后停步回正：双脚交替形成完整满权重锁脚窗口，支撑期内物理足底前后跨度由未锁脚的约 13.78 cm 分别收敛至约 **1.77 cm**（普通腿）与 **0.68 cm**（轮足），物理竖直贴地误差分别低于 1.7 cm 与 0.8 cm，停步后平滑恢复双脚站立贴地。纯算法与边界用例见 `common/control/WalkFootLockTest.java`。

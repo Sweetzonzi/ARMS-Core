@@ -10,12 +10,14 @@ import com.jme3.bullet.joints.New6Dof;
 import com.jme3.bullet.joints.motors.MotorParam;
 import com.jme3.math.Quaternion;
 import com.simsilica.mathd.Vec3d;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import io.github.sweetzonzi.machine_max.common.mech.part.connector.AdvancedConnector;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
 import jme3utilities.math.MyQuaternion;
 import org.jetbrains.annotations.Nullable;
+import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
@@ -31,26 +33,41 @@ final class LegIk {
         PhysicsSpace space;
         GroundProbe probe;
         LocomotionMode mode;
-        float ground, range, dt, dx, dz;
-        boolean plant, acceptHeight;
+        @Nullable MechaAnimPresenter presenter;
+        float ground, range, dt, yaw, dx, dz;
+        boolean plant, walking, acceptHeight;
 
         void begin(SubPart reference, PhysicsSpace space, GroundProbe probe, LocomotionMode mode,
-                   float dt, float ground, float range, boolean plant, boolean acceptHeight, float yaw) {
+                   float dt, float ground, float range, boolean plant, boolean walking,
+                   @Nullable MechaAnimPresenter presenter, boolean acceptHeight, float yaw) {
             height.begin();
             this.mode = mode;
             this.plant = plant;
+            this.walking = walking;
+            this.presenter = presenter;
             this.acceptHeight = acceptHeight;
             this.space = space;
             this.probe = probe;
             this.dt = dt;
             this.ground = ground;
             this.range = range;
+            this.yaw = yaw;
             if (reference == null) return;
             reference.body.getPhysicsLocationDp(root);
             reference.body.getPhysicsRotation(physicsRotation);
             rotation.set(SparkMathKt.toQuaternionf(physicsRotation));
             dx = -(float) Math.sin(yaw);
             dz = (float) Math.cos(yaw);
+        }
+
+        /** 部件动画推进后读取与本步基础姿态对齐的 WALK 片段，混入或非行走时返回空。 */
+        @Nullable WalkCycle walkCycle() {
+            return walking && presenter != null ? presenter.activeWalkCycle() : null;
+        }
+
+        /** 部件动画推进后读取与本步基础姿态对齐的归一化步相。 */
+        float walkPhase() {
+            return walking && presenter != null ? presenter.walkPhase() : Float.NaN;
         }
     }
 
@@ -60,8 +77,12 @@ final class LegIk {
     private final AdvancedConnector hip;
     private final SubPart end;
     private final Vector3f tip;
+    private final LocomotionAssembly.SupportShape shape;
     private final float radius;
     private final LegHeight.Contact contact = new LegHeight.Contact();
+    private final WalkFootLock walkLock = new WalkFootLock();
+    private final WalkFootLock.SurfaceSampler surfaceSampler = this::sampleWalkSurface;
+    private final Matrix4f endWorldRotation = new Matrix4f();
     private final Vector3f animated = new Vector3f();
     private final Vector3f solved = new Vector3f();
     private final Vector3f pivot = new Vector3f();
@@ -87,14 +108,15 @@ final class LegIk {
         return new LocomotionAssembly.FootSample(hip.attr.locatorName, weight, jointWeight, result,
                 valid ? (float) frame.root.y + animated.y : Float.NaN,
                 valid ? targetY : Float.NaN, valid ? (float) frame.root.y + solved.y : Float.NaN,
-                physical.y, radius);
+                physical.x, physical.y, physical.z, radius, walkLock.isLocked());
     }
 
-    LegIk(AdvancedConnector hip, SubPart end, Vector3f tip, float radius) {
+    LegIk(AdvancedConnector hip, SubPart end, Vector3f tip, LocomotionAssembly.SupportShape shape) {
         this.hip = hip;
         this.end = end;
         this.tip = tip;
-        this.radius = radius;
+        this.shape = shape;
+        this.radius = shape.radius();
     }
 
     String hipName() { return hip.attr.locatorName; }
@@ -120,7 +142,21 @@ final class LegIk {
     private void release() {
         weight = 0f;
         contact.clear();
+        walkLock.clear();
         if (chain != null) chain.clearHistory();
+    }
+
+    /** 权重已淡出回动画时释放求解历史与旧锚点，保留同支撑期的防重锁锁存。 */
+    private void releaseFade() {
+        weight = 0f;
+        contact.clear();
+        walkLock.clearAnchor();
+        if (chain != null) chain.clearHistory();
+    }
+
+    private float sampleWalkSurface(double x, double z) {
+        float range = Math.min(frame.range, chain.length());
+        return frame.probe.footSurface(frame.space, (float) x, (float) z, frame.ground, range);
     }
 
     void requestPose(Frame frame, New6Dof knee, boolean enabled) {
@@ -134,10 +170,10 @@ final class LegIk {
         }
         mode = frame.mode;
         if (!enabled || knee == null) {
-            if (weight > 0f) release();
+            if (weight > 0f || walkLock.hasAnchor() || walkLock.isLocked()) release();
             return;
         }
-        if (!frame.plant && weight == 0f) return;
+        if (!frame.plant && !frame.walking && weight == 0f) return;
         if (chain == null) {
             chain = bindChain(true);
             if (chain == null) return;
@@ -154,7 +190,11 @@ final class LegIk {
     }
 
     static float blend(float weight, boolean planting, float dt) {
-        float next = weight + (planting ? dt : -dt) / FADE;
+        return blend(weight, planting, dt, FADE);
+    }
+
+    static float blend(float weight, boolean active, float dt, float duration) {
+        float next = weight + (active ? dt : -dt) / duration;
         return next >= 1f - 1e-6f ? 1f : next <= 1e-6f ? 0f : next;
     }
 
@@ -164,11 +204,13 @@ final class LegIk {
         // 只检查髋和膝，末端自由轮轴不参与站高判定。
         var weights = rig.getIkWeights();
         jointWeight = Math.min(weights[binding.node(0)], weights[binding.node(1)]);
-        rig.getBasePose().global(binding.getEffector().getNode()).transformPosition(tip, animated);
+        var baseEnd = rig.getBasePose().global(binding.getEffector().getNode());
+        baseEnd.transformPosition(tip, animated);
         frame.rotation.transform(animated);
         frame.rotation.transform(chain.origin(), pivot);
         boolean rolling = mode == LocomotionMode.DRIVE && radius > 0f;
         if (frame.plant) {
+            walkLock.clear();
             float x = (float) (frame.root.x + animated.x);
             float z = (float) (frame.root.z + animated.z);
             float range = Math.min(frame.range, chain.length());
@@ -184,15 +226,55 @@ final class LegIk {
                 targetY = Math.clamp(y, targetY - step, targetY + step);
             } else targetY = y;
             evaluate = frame.acceptHeight && jointWeight == 1f && targetY == y;
-        } else evaluate = false;
-        weight = blend(weight, frame.plant, frame.dt);
-        if (weight < 1f || !evaluate) contact.clear();
-        if (weight == 0f) {
-            release();
-            return;
+            weight = blend(weight, true, frame.dt, FADE);
+            if (weight == 0f) {
+                release();
+                return;
+            }
+            target.set(animated.x, (float) (targetY - frame.root.y), animated.z);
+        } else {
+            evaluate = false;
+            endWorldRotation.rotation(frame.rotation).mul(baseEnd);
+            float tipAboveSole = Math.max(radius, animated.y - shape.lowestY(endWorldRotation));
+            var cycle = frame.walkCycle();
+            var foot = cycle == null ? null : cycle.foot(hip.attr.locatorName);
+            boolean locked = walkLock.update(cycle, foot, frame.walkPhase(), frame.yaw,
+                    frame.root.x + animated.x, frame.root.y + animated.y, frame.root.z + animated.z,
+                    frame.root.x + pivot.x, frame.root.y + pivot.y, frame.root.z + pivot.z,
+                    chain.length(), tipAboveSole, frame.ground, surfaceSampler);
+            if (locked) {
+                weight = blend(weight, true, frame.dt, WalkFootLock.FADE_IN);
+                if (weight == 0f) {
+                    releaseFade();
+                    return;
+                }
+                double goalY = walkLock.lockGroundY() + tipAboveSole;
+                targetY = (float) goalY;
+                target.set((float) (walkLock.lockX() - frame.root.x),
+                        (float) (goalY - frame.root.y),
+                        (float) (walkLock.lockZ() - frame.root.z));
+            } else if (walkLock.hasAnchor()) {
+                weight = blend(weight, false, frame.dt, WalkFootLock.FADE_OUT);
+                if (weight == 0f) {
+                    releaseFade();
+                    return;
+                }
+                double goalY = walkLock.lockGroundY() + tipAboveSole;
+                targetY = (float) goalY;
+                target.set((float) (walkLock.lockX() - frame.root.x),
+                        (float) (goalY - frame.root.y),
+                        (float) (walkLock.lockZ() - frame.root.z));
+            } else {
+                weight = blend(weight, false, frame.dt, FADE);
+                if (weight == 0f) {
+                    releaseFade();
+                    return;
+                }
+                // 站立退出且未进入行走锁脚时，只淡出竖直修正，水平动画由作者控制。
+                target.set(animated.x, (float) (targetY - frame.root.y), animated.z);
+            }
         }
-        // 退出时只淡出本腿的竖直修正，摆腿的水平动画始终由作者控制。
-        target.set(animated.x, (float) (targetY - frame.root.y), animated.z);
+        if (weight < 1f || !evaluate) contact.clear();
         frame.rotation.transformInverse(target);
         // DRIVE 的屈膝动画提供了弯曲初值，允许求解器复用上一物理步的修正。
         var goal = weight == 1f ? (rolling ? rollingTarget : standingTarget)

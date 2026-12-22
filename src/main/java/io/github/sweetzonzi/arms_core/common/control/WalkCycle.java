@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
 import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis.Stance;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Vector2f;
 
 import java.util.List;
@@ -32,6 +33,15 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
 
     /** 按自然速度前进时，同一脚两次落地之间的行程（m）。 */
     public float stride() { return period * naturalSpeed; }
+
+    /** 按髋部挂点名查单脚轨迹，未匹配时返回空。 */
+    public @Nullable Foot foot(String hip) {
+        for (int i = 0; i < feet.size(); i++) {
+            var foot = feet.get(i);
+            if (foot.hip().equals(hip)) return foot;
+        }
+        return null;
+    }
 
     /**
      * 按剩余步相预测直线行走的落点。步频跟随速度时，根的剩余行程约等于整周期行程乘剩余相位。

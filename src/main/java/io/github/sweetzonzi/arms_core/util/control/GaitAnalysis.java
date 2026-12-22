@@ -24,6 +24,19 @@ public final class GaitAnalysis {
         public float fraction() {
             return liftOffPhase >= landingPhase ? liftOffPhase - landingPhase : 1f + liftOffPhase - landingPhase;
         }
+
+        /**
+         * 归一化步相在候选支撑期内的进度，范围 {@code [0, 1]}。
+         * 处于摆动期或步相无效时返回 {@link Float#NaN}。
+         */
+        public float progress(float phase) {
+            if (!(phase >= 0f && phase < 1f)) return Float.NaN;
+            float elapsed = phase - landingPhase;
+            if (elapsed < 0f) elapsed += 1f;
+            float span = fraction();
+            if (elapsed > span) return Float.NaN;
+            return span > 0f ? elapsed / span : 0f;
+        }
     }
 
     /**

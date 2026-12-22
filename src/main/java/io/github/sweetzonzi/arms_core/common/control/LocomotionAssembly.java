@@ -93,10 +93,12 @@ public final class LocomotionAssembly {
 
     private record Support(Node node, int modes, SupportShape shape, long hitBoxId) {}
 
-    /** 物理线程按需采集。基础、目标、解算和物理末端均为世界 Y，轮足使用轮心。 */
+    /** 物理线程按需采集。基础、目标、解算和物理末端均为世界坐标，轮足使用轮心。 */
     public record FootSample(String name, float weight, float jointWeight,
                              IKStatus status,
-                             float baseY, float targetY, float solvedY, float physicalY, float radius) {}
+                             float baseY, float targetY, float solvedY,
+                             float physicalX, float physicalY, float physicalZ,
+                             float radius, boolean locked) {}
 
     public List<FootSample> footSamples() {
         return feet.stream().map(foot -> foot.ik.sample()).toList();
@@ -245,7 +247,7 @@ public final class LocomotionAssembly {
         for (var point : points) tip.add(point.x, point.y, point.z);
         tip.div(points.length);
         if (points.length > 1) tip.y = lowest.shape.lowestY(initialPose);
-        var ik = new LegIk(thigh.incoming.drive(), part, tip, lowest.shape.radius);
+        var ik = new LegIk(thigh.incoming.drive(), part, tip, lowest.shape);
         feet.add(new Foot(knee, lowest, wheel, ik));
     }
 

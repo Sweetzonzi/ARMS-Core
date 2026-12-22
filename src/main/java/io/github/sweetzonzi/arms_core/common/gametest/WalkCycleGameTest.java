@@ -3,20 +3,29 @@ package io.github.sweetzonzi.arms_core.common.gametest;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.util.PPhase;
 import com.jme3.math.Transform;
+import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimGroups;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -89,6 +98,159 @@ public final class WalkCycleGameTest {
                 .thenCompose(released -> released).thenApply(ignored -> result.join());
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待实际步行片段变速和卸载"))
                 .thenExecute(done::join).thenSucceed();
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void walkLocksStanceFootOnFlatGround(GameTestHelper helper) {
+        runWalkLock(helper, "regular", 133);
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void wheelWalkLocksStanceFootOnFlatGround(GameTestHelper helper) {
+        runWalkLock(helper, "regular_wheel", 165);
+    }
+
+    private static void runWalkLock(GameTestHelper helper, String frame, int startX) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frame), new Transform());
+        var start = new BlockPos(startX, 180, 67);
+        var saved = new HashMap<BlockPos, BlockState>();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 12; z++) {
+                var floor = start.offset(x, -1, z);
+                saved.put(floor, level.getBlockState(floor));
+                level.setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
+            }
+        }
+        var host = helper.makeMockPlayer(GameType.CREATIVE);
+        var spawn = new Vector3f(start.getX() + 0.5f,
+                start.getY() + core.getControlAttr().height() / 2f,
+                start.getZ() + 0.5f);
+        var terrain = physics.getTerrainManager();
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+        var finished = new CompletableFuture<String>();
+        var walk = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).tryWalk(true).build();
+        var idle = MechaConditionSnapshot.builder().build();
+        class Trace {
+            int step;
+            final int[] lockSteps = new int[2];
+            final int[] swingSteps = new int[2];
+            final int[] lockedWindows = new int[2];
+            final int[] currentRun = new int[2];
+            float peakSolvedYError, peakPhysicalYError, peakFootSpanZ;
+            final float[] minZ = new float[2];
+            final float[] maxZ = new float[2];
+            int stopPlanted;
+
+            void schedule() {
+                physics.submitDelayedTask(PPhase.POST, 1, () -> {
+                    try {
+                        sample();
+                        if (!finished.isDone()) schedule();
+                    } catch (RuntimeException | Error error) {
+                        finished.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            }
+
+            void sample() {
+                step++;
+                if (step == 60) core.writeConditionSnapshot(walk);
+                if (step == 420) core.writeConditionSnapshot(idle);
+                var body = core.getBody();
+                var feet = core.getMechaControl().getLocomotion().footSamples();
+                if (feet.size() != 2) {
+                    finished.complete(frame + " 支撑腿绑定异常 " + feet);
+                    return;
+                }
+                if (step >= 100 && step < 420) {
+                    if (!body.isSupported()) {
+                        finished.complete(frame + " 平地慢走意外离地 step=" + step);
+                        return;
+                    }
+                    if (body.getPlantedLegCount() != 0) {
+                        finished.complete(frame + " 平地步行阶段不应提交站高约束 step=" + step);
+                        return;
+                    }
+                    for (int i = 0; i < 2; i++) {
+                        var foot = feet.get(i);
+                        if (foot.locked() && foot.weight() == 1f) {
+                            lockSteps[i]++;
+                            currentRun[i]++;
+                            peakSolvedYError = Math.max(peakSolvedYError, Math.abs(foot.solvedY() - foot.targetY()));
+                            peakPhysicalYError = Math.max(peakPhysicalYError, Math.abs(foot.physicalY() - foot.targetY()));
+                            float z = foot.physicalZ();
+                            if (currentRun[i] == 1) {
+                                minZ[i] = maxZ[i] = z;
+                            } else {
+                                minZ[i] = Math.min(minZ[i], z);
+                                maxZ[i] = Math.max(maxZ[i], z);
+                            }
+                        } else {
+                            if (currentRun[i] >= 10) {
+                                lockedWindows[i]++;
+                                peakFootSpanZ = Math.max(peakFootSpanZ, maxZ[i] - minZ[i]);
+                            }
+                            currentRun[i] = 0;
+                            if (foot.weight() == 0f) swingSteps[i]++;
+                        }
+                    }
+                } else if (step >= 480 && body.getPlantedLegCount() == 2) {
+                    stopPlanted++;
+                }
+                if (step == 540) {
+                    for (int i = 0; i < 2; i++) {
+                        if (currentRun[i] >= 10) {
+                            lockedWindows[i]++;
+                            peakFootSpanZ = Math.max(peakFootSpanZ, maxZ[i] - minZ[i]);
+                        }
+                    }
+                    var report = "frame=" + frame + " locks=" + lockSteps[0] + "/" + lockSteps[1]
+                            + " swings=" + swingSteps[0] + "/" + swingSteps[1]
+                            + " windows=" + lockedWindows[0] + "/" + lockedWindows[1]
+                            + " peakSolvedY=" + peakSolvedYError
+                            + " peakPhysY=" + peakPhysicalYError
+                            + " peakFootSpanZ=" + peakFootSpanZ
+                            + " stopPlanted=" + stopPlanted
+                            + " z=" + core.getRootSubPart().body.getPhysicsLocation(null).z;
+                    ARMS.LOGGER.info("[WalkIK] {}", report);
+                    boolean ok = lockedWindows[0] >= 2 && lockedWindows[1] >= 2
+                            && swingSteps[0] >= 20 && swingSteps[1] >= 20
+                            && peakSolvedYError < 0.015f
+                            && peakPhysicalYError < 0.025f
+                            && peakFootSpanZ < 0.03f
+                            && stopPlanted >= 20;
+                    finished.complete(ok ? "" : report);
+                }
+            }
+        }
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(start.below());
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待平地路面更新");
+                })
+                .thenExecute(() -> {
+                    host.setPos(spawn.x, start.getY(), spawn.z);
+                    ArmsCore.bindHostOf(host, core);
+                    MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+                    MechaCoreRegistry.enterPhysicsSpace(core, spawn);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
+                .thenExecute(new Trace()::schedule)
+                .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待平地行走锁脚完成"))
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(finished.join().isEmpty(), finished.join());
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                        saved.forEach(level::setBlockAndUpdate);
+                    }
+                }).thenSucceed();
     }
 
     private static void check(GameTestHelper helper, String frame) {

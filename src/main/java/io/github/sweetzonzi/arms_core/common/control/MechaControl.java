@@ -554,8 +554,8 @@ public class MechaControl {
 
     /** 服务端物理线程，在部件动画开始混合前登记腿部任务。 */
     public void prepareLegs(float dt, boolean active) {
-        if (hasBody()) body.prepareLegs(locomotion, dt, getCurrentLocomotionMode(),
-                active && !resetLocomotion(), variables.get(POSTURE) == Posture.STAND);
+        if (hasBody()) body.prepareLegs(locomotion, dt, getCurrentLocomotionMode(), getCurrentGait(),
+                active && !resetLocomotion(), variables.get(POSTURE) == Posture.STAND, presentation);
     }
 
     /**

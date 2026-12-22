@@ -153,9 +153,8 @@ public final class StepProfileGameTest {
                 if (step == 90) core.writeConditionSnapshot(forward);
                 if (step < 90) return;
                 var body = core.getBody();
-                if (!driving && step == 115 && core.getMechaControl().getLocomotion().footSamples()
-                        .stream().anyMatch(foot -> foot.weight() != 0f)) {
-                    finished.complete("步行后未归还动画");
+                if (!driving && step == 115 && body.getPlantedLegCount() != 0) {
+                    finished.complete("步行后仍由静止站高控制");
                     return;
                 }
                 var root = core.getRootSubPart().body.getPhysicsLocation(null);

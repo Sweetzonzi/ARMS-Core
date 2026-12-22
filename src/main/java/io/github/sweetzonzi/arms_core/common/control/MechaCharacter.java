@@ -17,6 +17,8 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaJumpAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.util.control.GroundDrive;
 import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
@@ -559,7 +561,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         setPhysicsRotation(facing.set(0f, (float) Math.sin(half), 0f, (float) Math.cos(half)));
     }
 
-    void prepareLegs(LocomotionAssembly assembly, float dt, LocomotionMode mode, boolean active, boolean standing) {
+    void prepareLegs(LocomotionAssembly assembly, float dt, LocomotionMode mode, Gait gait,
+                     boolean active, boolean standing, @Nullable MechaAnimPresenter presenter) {
         if (!assembly.hasFeet()) {
             legFrame.height.begin();
             idleFeet = false;
@@ -567,10 +570,14 @@ public class MechaCharacter extends PhysicsRigidBody {
         }
         boolean driving = mode == LocomotionMode.DRIVE;
         boolean enabled = active && supported && deckSupport == null && Float.isFinite(smoothGroundY)
-                && mode != LocomotionMode.HOVER && !jumpHeld && !isBoosting();
+                && mode != LocomotionMode.HOVER && gait != Gait.DODGE && !jumpHeld && !isBoosting();
         idleFeet = enabled && !driving && standing && !inputHasMove && getHSpeed() < (idleFeet ? 0.20f : 0.10f);
+        boolean walkGait = gait == Gait.CREEP || gait == Gait.JOG || gait == Gait.SPRINT;
+        boolean walking = enabled && !driving && standing && !idleFeet && walkGait
+                && presenter != null && presenter.hasActiveWalk();
         legFrame.begin(enabled ? assembly.reference() : null, space, groundProbe, mode, dt, smoothGroundY,
-                controlAttr.stepHeight(driving), driving || idleFeet, !followingSteps && !trackingDriveStep(), bodyYaw);
+                controlAttr.stepHeight(driving), driving || idleFeet, walking, presenter,
+                !followingSteps && !trackingDriveStep(), bodyYaw);
         assembly.prepareFeet(legFrame, enabled);
     }
 

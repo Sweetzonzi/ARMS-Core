@@ -51,6 +51,22 @@ class GaitAnalysisTest {
     }
 
     @Test
+    void stanceProgressHandlesNormalWrappedAndSwingPhases() {
+        var wrapped = new GaitAnalysis.Stance(0.75f, 0.25f, 2f);
+        assertEquals(0f, wrapped.progress(0.75f), 1e-6f);
+        assertEquals(0.5f, wrapped.progress(0f), 1e-6f);
+        assertEquals(1f, wrapped.progress(0.25f), 1e-6f);
+        assertTrue(Float.isNaN(wrapped.progress(0.5f)));
+        assertTrue(Float.isNaN(wrapped.progress(-0.1f)));
+        assertTrue(Float.isNaN(wrapped.progress(1f)));
+
+        var normal = new GaitAnalysis.Stance(0.2f, 0.6f, 3f);
+        assertEquals(0.5f, normal.progress(0.4f), 1e-6f);
+        assertTrue(Float.isNaN(normal.progress(0.1f)));
+        assertTrue(Float.isNaN(normal.progress(0.8f)));
+    }
+
+    @Test
     void rejectsStillPoseIsolatedContactAndMalformedInputs() {
         assertNull(GaitAnalysis.findStance(new float[8], new float[8], 1f));
         assertNull(GaitAnalysis.findStance(ALONG, new float[]{0, 1, 0, 0, 0, 0, 0, 1}, 1f));

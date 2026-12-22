@@ -82,6 +82,11 @@ public final class MechaAnimPresenter {
     private @Nullable WalkCycle sampledCycle;
     private @Nullable AnimInstance activeWalk;
 
+    /** 物理线程在部件采样前预检本步是否可能进入稳定 WALK 片段。 */
+    public boolean hasActiveWalk() {
+        return activeWalk != null && sampledCycle != null;
+    }
+
     /** 物理线程在部件采样后读取。混入时 Spark 只推进权重，此时放弃预测。 */
     public @Nullable WalkCycle activeWalkCycle() {
         return activeWalk != null && activeWalk.getState() == AnimState.WORK ? sampledCycle : null;
