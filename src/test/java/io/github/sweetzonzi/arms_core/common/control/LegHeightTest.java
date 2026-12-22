@@ -60,4 +60,32 @@ class LegHeightTest {
         height.begin();
         assertEquals(0f, height.offset(1.2f));
     }
+
+    @Test
+    void alignsStandingBaselineWhenAllFeetRestAboveOrBelowTransitionSurface() {
+        // 楼梯上沿站定：过渡参考面停在 1.86，但双脚都在 2.00 上踏面，应抬升骨盆 +0.14 使双腿站直。
+        height.begin();
+        low.clear();
+        high.clear();
+        low.observe(3.128f, 0f, false, false, 0.65f, 2.075f, 0, 0, 0);
+        high.observe(3.128f, 0f, false, false, 0.65f, 2.075f, 0, 0, 0);
+        height.add(low, 0.65f, 2.00f);
+        height.add(high, 0.65f, 2.00f);
+        assertEquals(0.14f, height.offset(1.86f, 1.268f), EPS);
+
+        // 即使停得更靠近棱边（差 0.22 m > 0.2 * 0.65），回归双脚共同踏面基准也不受 20% 蹲伏限幅截断。
+        assertEquals(0.22f, height.offset(1.78f, 1.268f), EPS);
+
+        // 楼梯下沿站定：过渡参考面在 1.64，双脚都在 1.50 下踏面，应降低骨盆 -0.14 避免双脚悬空。
+        height.begin();
+        height.add(low, 0.65f, 1.50f);
+        height.add(high, 0.65f, 1.50f);
+        assertEquals(-0.14f, height.offset(1.64f, 1.268f), EPS);
+
+        // 跨阶高低脚站定：一脚 2.00、一脚 1.50，过渡面 1.75 位于两脚区间内，不强行平移基准。
+        height.begin();
+        height.add(low, 0.65f, 1.50f);
+        height.add(high, 0.65f, 2.00f);
+        assertEquals(0f, height.offset(1.75f, 1.268f), EPS);
+    }
 }

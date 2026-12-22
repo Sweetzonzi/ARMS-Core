@@ -52,7 +52,7 @@ WALK 站立、无移动输入且水平速度低于 0.10 m/s 时进入贴地，�
 
 例如根高 1.20，脚还差 0.20 才能够到地，得到上界 1.00。根下降 0.03 后余差为 −0.17，上界同为 1.00。到达时差值归零，保持上界可避免反复起身。踏面、髋相对根高度或水平伸距分量变化超过 0.01 L 时重新测量。权重不足、丢地、任务失效或模式切换释放该腿记录。见 `common/control/LegHeight.java#observe`。
 
-`common/control/LegHeight.java#offset` 合并所有有效腿的最大下界、最小上界。取可行区间内距 R₀ 最近的值，冲突时优先减轻高侧穿插，升降幅度限制为最短参与链长的 20%。整机按躯干净空筛选，交给 `common/control/SupportHeight.java#advance` 一次限速。没有建议时平滑回到自然站高。根约束只能向上托举，下降依靠重力。
+`common/control/LegHeight.java#offset` 合并所有有效腿的最大下界、最小上界。WALK 静止站定时，若所有有效站立脚的实际踏面整体高于或低于 `StepProfile` 的过渡参考面 `smoothGroundY`（例如停在台阶边沿过渡区内但双脚已同在上下任一踏面），先把参考基准对齐至实测踏面区间 `[minSurface, maxSurface]`，避免双腿一起屈膝或悬空；再取可行区间内距自然站高最近的值，高低脚冲突时优先减轻高侧穿插，额外升降幅度限制为最短参与链长的 20%。整机按躯干净空筛选，交给 `common/control/SupportHeight.java#advance` 一次限速。没有建议时平滑回到自然站高。根约束只能向上托举，下降依靠重力。
 
 DRIVE 进入连续台阶时固定入口已经施加的站姿偏移，暂停采信新的高度建议。悬挂行程按 H₀ 计算，轮腿伸缩不直接产生上冲冲量。离地后解除承重，落地时由实际站高接管。见 `common/control/MechaCharacter.java#driveSteps` 和 `common/control/MechaCharacter.java#updateDriveContact`。
 

@@ -387,6 +387,8 @@ final class LegIk {
         float deltaY = (float) (targetY - frame.root.y - solved.y);
         contact.observe((float) frame.root.y, deltaY, extended, folded, length, targetY,
                 pivot.y, animated.x - pivot.x, animated.z - pivot.z);
-        frame.height.add(contact, length);
+        boolean rolling = mode == LocomotionMode.DRIVE && radius > 0f;
+        if (rolling) frame.height.add(contact, length);
+        else frame.height.add(contact, length, targetY - radius);
     }
 }

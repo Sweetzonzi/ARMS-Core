@@ -576,9 +576,10 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean walking = enabled && !driving && standing && !idleFeet && walkGait
                 && presenter != null && presenter.hasActiveWalk();
         boolean hasWalkPrediction = walking && walkPredictionVelocity(legFrame.walkVelocity);
+        boolean acceptHeight = idleFeet || (!followingSteps && !trackingDriveStep());
         legFrame.begin(enabled ? assembly.reference() : null, space, groundProbe, mode, dt, smoothGroundY,
                 controlAttr.stepHeight(driving), driving || idleFeet, walking, presenter, hasWalkPrediction,
-                !followingSteps && !trackingDriveStep(), bodyYaw);
+                acceptHeight, bodyYaw);
         assembly.prepareFeet(legFrame, enabled);
     }
 
@@ -682,7 +683,8 @@ public class MechaCharacter extends PhysicsRigidBody {
 
         float minRootY = Float.NaN;
         legHeightOffset = 0f;
-        if (!active || !supported || !adapt || deckSupport != null || followingSteps || trackingDriveStep()) {
+        if (!active || !supported || !adapt || deckSupport != null
+                || (!idleFeet && followingSteps) || trackingDriveStep()) {
             legFrame.height.begin();
         }
         if (active && supported) {
@@ -692,7 +694,7 @@ public class MechaCharacter extends PhysicsRigidBody {
             if (trackingDriveStep()) {
                 legHeightOffset = driveStanceOffset;
             } else {
-                legHeightOffset = legFrame.height.offset(smoothGroundY + natural);
+                legHeightOffset = legFrame.height.offset(smoothGroundY, natural);
                 if (legHeightOffset != 0f) {
                     float delta = natural + legHeightOffset - actualRootHeight;
                     if (Math.abs(delta) > GroundProbe.EPSILON && bodyBlocked(motion, delta, 0f, 0f)) {

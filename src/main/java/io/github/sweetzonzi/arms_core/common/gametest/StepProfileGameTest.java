@@ -49,6 +49,144 @@ public final class StepProfileGameTest {
         run(helper, true, true);
     }
 
+    /** 步行跨上半砖后停在棱边过渡区内，双脚均已上踏面时应自动起身站直而非双腿屈膝。 */
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void standAtSlabEdgeStraightensLegs(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.parse("arms_core:regular_wheel"), new Transform());
+        var start = new BlockPos(101, 180, 67);
+        var saved = new HashMap<BlockPos, BlockState>();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 5; z++) {
+                var floor = start.offset(x, -1, z);
+                saved.put(floor, level.getBlockState(floor));
+                level.setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
+                if (z >= 2) {
+                    saved.put(floor.above(), level.getBlockState(floor.above()));
+                    level.setBlockAndUpdate(floor.above(), Blocks.STONE_SLAB.defaultBlockState());
+                }
+            }
+        }
+        var host = helper.makeMockPlayer(GameType.CREATIVE);
+        var spawn = new Vector3f(start.getX() + 0.5f,
+                start.getY() + core.getControlAttr().height() / 2f,
+                start.getZ() + 0.5f);
+        var terrain = physics.getTerrainManager();
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+        var finished = new CompletableFuture<String>();
+        var walk = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).tryWalk(true).build();
+        var idle = MechaConditionSnapshot.builder().build();
+        class Trace {
+            int step, phase, phaseStart = -1, lowStraight, highStraight;
+            float lowGap, highGap, peakBend, peakError;
+
+            void schedule() {
+                physics.submitDelayedTask(PPhase.POST, 1, () -> {
+                    try {
+                        sample();
+                        if (!finished.isDone()) schedule();
+                    } catch (RuntimeException | Error error) {
+                        finished.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            }
+
+            void sample() {
+                step++;
+                if (step == 40) core.writeConditionSnapshot(walk);
+                var body = core.getBody();
+                float ground = body.getGroundY() - start.getY();
+                float smooth = body.getSmoothGroundY() - start.getY();
+                var feet = core.getMechaControl().getLocomotion().footSamples();
+                // 阶段 0 → 1：刚进入半砖下沿预抬区停住（smooth > 0.04，双脚均在低踏面 0.0），应降骨盆不悬空。
+                if (phase == 0 && step > 60 && ground > 0.49f && smooth > 0.04f && smooth < 0.20f) {
+                    core.writeConditionSnapshot(idle);
+                    phase = 1;
+                    phaseStart = step;
+                } else if (phase == 1) {
+                    if (step >= phaseStart + 60 && feet.size() == 2 && body.getPlantedLegCount() == 2) {
+                        float footGround = feet.getFirst().targetY() - feet.getFirst().radius() - start.getY();
+                        boolean bothLow = feet.stream().allMatch(f -> Math.abs((f.targetY() - f.radius()) - start.getY()) < 0.01f);
+                        if (bothLow && smooth > 0.03f) {
+                            lowGap = smooth - footGround;
+                            float bend = Math.max(Math.abs(feet.getFirst().targetY() - feet.getFirst().baseY()),
+                                    Math.abs(feet.getLast().targetY() - feet.getLast().baseY()));
+                            float err = Math.max(Math.abs(feet.getFirst().physicalY() - feet.getFirst().targetY()),
+                                    Math.abs(feet.getLast().physicalY() - feet.getLast().targetY()));
+                            peakBend = Math.max(peakBend, bend);
+                            peakError = Math.max(peakError, err);
+                            if (bend < 0.015f && err < 0.01f && Math.abs(body.getLegHeightOffset() + lowGap) < 0.015f) {
+                                lowStraight++;
+                            }
+                        }
+                    }
+                    if (step >= phaseStart + 100) {
+                        core.writeConditionSnapshot(walk);
+                        phase = 2;
+                    }
+                // 阶段 2 → 3：继续走过棱边停在上沿过渡区（smooth ∈ (0.28, 0.43)，双脚均已上高踏面 0.5），应抬骨盆不屈膝。
+                } else if (phase == 2 && ground > 0.49f && smooth > 0.28f && smooth < 0.43f) {
+                    core.writeConditionSnapshot(idle);
+                    phase = 3;
+                    phaseStart = step;
+                } else if (phase == 3) {
+                    if (step >= phaseStart + 60 && feet.size() == 2 && body.getPlantedLegCount() == 2) {
+                        boolean bothHigh = feet.stream().allMatch(f -> Math.abs((f.targetY() - f.radius()) - (start.getY() + 0.5f)) < 0.01f);
+                        float gap = 0.5f - smooth;
+                        if (bothHigh && gap > 0.03f) {
+                            highGap = gap;
+                            float bend = Math.max(Math.abs(feet.getFirst().targetY() - feet.getFirst().baseY()),
+                                    Math.abs(feet.getLast().targetY() - feet.getLast().baseY()));
+                            float err = Math.max(Math.abs(feet.getFirst().physicalY() - feet.getFirst().targetY()),
+                                    Math.abs(feet.getLast().physicalY() - feet.getLast().targetY()));
+                            peakBend = Math.max(peakBend, bend);
+                            peakError = Math.max(peakError, err);
+                            if (bend < 0.015f && err < 0.01f && Math.abs(body.getLegHeightOffset() - gap) < 0.015f) {
+                                highStraight++;
+                            }
+                        }
+                    }
+                }
+                if ((phase == 3 && step >= phaseStart + 120) || step >= 600) {
+                    var report = "phase=" + phase + " ground=" + ground + " smooth=" + smooth
+                            + " offset=" + body.getLegHeightOffset() + " planted=" + body.getPlantedLegCount()
+                            + " lowStraight=" + lowStraight + " (gap=" + lowGap + ")"
+                            + " highStraight=" + highStraight + " (gap=" + highGap + ")"
+                            + " peakBend=" + peakBend + " peakError=" + peakError + " " + feet;
+                    ARMS.LOGGER.info("[LegIK-Edge] {}", report);
+                    finished.complete(lowStraight >= 25 && highStraight >= 40 ? "" : report);
+                }
+            }
+        }
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(start.below());
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待半砖边沿路面更新");
+                })
+                .thenExecute(() -> {
+                    host.setPos(spawn.x, start.getY(), spawn.z);
+                    ArmsCore.bindHostOf(host, core);
+                    MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+                    MechaCoreRegistry.enterPhysicsSpace(core, spawn);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
+                .thenExecute(new Trace()::schedule)
+                .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待半砖边沿站定回正"))
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(finished.join().isEmpty(), finished.join());
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                        saved.forEach(level::setBlockAndUpdate);
+                    }
+                }).thenSucceed();
+    }
+
     private static void run(GameTestHelper helper, boolean driving, boolean split) {
         var level = helper.getLevel();
         var physics = SparkLevel.getPhysicsLevel(level);
