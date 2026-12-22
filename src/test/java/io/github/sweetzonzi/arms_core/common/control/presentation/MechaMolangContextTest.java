@@ -325,11 +325,12 @@ class MechaMolangContextTest {
     }
 
     /**
-     * regular 的 head_look 把右手系左正的 raw 写入 Bedrock 动画 Y 通道；Spark 读取该通道时会取反，
-     * 所以文件表达式必须先取负，向左观察时求值结果应为负、向右观察时为正。
+     * regular 的 head_look 把右手系原始观察角写入 Bedrock 动画通道；Spark 读取 X、Y 通道时都会取反，
+     * 所以文件表达式必须先取负：俯仰向上为正、偏航向左为正。上躯干按 0.3 的比例分担后各自限幅，
+     * 两侧求和得到总姿态，X 与 Y 互不串轴。
      */
     @Test
-    void regularHeadLookWritesNegatedGazeToSparkYChannel() throws IOException {
+    void regularHeadLookWritesNegatedGazeToSparkRotationChannels() throws IOException {
         String path = "spark_modules/arms_core.builtin/arms_core/animations/part/regular/parallel.animation.json";
         JsonObject bones;
         ClassLoader loader = MechaMolangContextTest.class.getClassLoader();
@@ -339,21 +340,49 @@ class MechaMolangContextTest {
                     .getAsJsonObject().getAsJsonObject("animations").getAsJsonObject("head_look")
                     .getAsJsonObject("bones");
         }
-        String upperBody = bones.getAsJsonObject("UpperBody").getAsJsonArray("rotation").get(1).getAsString();
-        String head = bones.getAsJsonObject("Head").getAsJsonArray("rotation").get(1).getAsString();
+        var upperBodyRotation = bones.getAsJsonObject("UpperBody").getAsJsonArray("rotation");
+        var headRotation = bones.getAsJsonObject("Head").getAsJsonArray("rotation");
+        String upperBodyYaw = upperBodyRotation.get(1).getAsString();
+        String headYaw = headRotation.get(1).getAsString();
+        String upperBodyPitch = upperBodyRotation.get(0).getAsString();
+        String headPitch = headRotation.get(0).getAsString();
         MechaMolangContext context = new MechaMolangContext();
 
         context.setLookRotation(0f, 30f);
-        assertEquals(-9.0, eval(context, upperBody), 1e-6, "向左观察时躯干通道值为负");
-        assertEquals(-21.0, eval(context, head), 1e-6, "向左观察时头部通道值为负");
+        assertEquals(-9.0, eval(context, upperBodyYaw), 1e-6, "向左观察时躯干通道值为负");
+        assertEquals(-21.0, eval(context, headYaw), 1e-6, "向左观察时头部通道值为负");
+        assertEquals(0.0, eval(context, upperBodyPitch), 1e-6, "偏航不驱动俯仰通道");
+        assertEquals(0.0, eval(context, headPitch), 1e-6, "偏航不驱动俯仰通道");
 
         context.setLookRotation(0f, -30f);
-        assertEquals(9.0, eval(context, upperBody), 1e-6, "向右观察时躯干通道值为正");
-        assertEquals(21.0, eval(context, head), 1e-6, "向右观察时头部通道值为正");
+        assertEquals(9.0, eval(context, upperBodyYaw), 1e-6, "向右观察时躯干通道值为正");
+        assertEquals(21.0, eval(context, headYaw), 1e-6, "向右观察时头部通道值为正");
+        assertEquals(0.0, eval(context, upperBodyPitch), 1e-6, "偏航不驱动俯仰通道");
+        assertEquals(0.0, eval(context, headPitch), 1e-6, "偏航不驱动俯仰通道");
 
         context.setLookRotation(0f, 180f);
-        assertEquals(-25.0, eval(context, upperBody), 1e-6);
-        assertEquals(-50.0, eval(context, head), 1e-6);
+        assertEquals(-25.0, eval(context, upperBodyYaw), 1e-6);
+        assertEquals(-50.0, eval(context, headYaw), 1e-6);
+
+        context.setLookRotation(30f, 0f);
+        assertEquals(-9.0, eval(context, upperBodyPitch), 1e-6, "抬头 30° 时上躯干导出 -9°");
+        assertEquals(-21.0, eval(context, headPitch), 1e-6, "头部导出剩余的 -21°");
+
+        context.setLookRotation(-30f, 0f);
+        assertEquals(9.0, eval(context, upperBodyPitch), 1e-6, "低头 30° 时上躯干导出 +9°");
+        assertEquals(21.0, eval(context, headPitch), 1e-6, "头部导出剩余的 +21°");
+
+        context.setLookRotation(72.5f, -30f);
+        assertEquals(-15.0, eval(context, upperBodyPitch), 1e-6, "上躯干抬头限幅到 15°");
+        assertEquals(-30.0, eval(context, headPitch), 1e-6, "头部抬头限幅到 30°，合计 45°");
+        assertEquals(9.0, eval(context, upperBodyYaw), 1e-6, "俯仰不改变偏航通道");
+        assertEquals(21.0, eval(context, headYaw), 1e-6, "俯仰不改变偏航通道");
+
+        context.setLookRotation(-105f, 30f);
+        assertEquals(15.0, eval(context, upperBodyPitch), 1e-6, "上躯干低头限幅到 15°");
+        assertEquals(35.0, eval(context, headPitch), 1e-6, "头部低头限幅到 35°，合计 50°");
+        assertEquals(-9.0, eval(context, upperBodyYaw), 1e-6, "俯仰不改变偏航通道");
+        assertEquals(-21.0, eval(context, headYaw), 1e-6, "俯仰不改变偏航通道");
     }
 
     // ==========================================

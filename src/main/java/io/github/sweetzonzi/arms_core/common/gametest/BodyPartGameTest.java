@@ -429,8 +429,9 @@ public final class BodyPartGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(stepError.isDone(), "等待探针采样身体平移" + physicsWaitDetail(level, physics)))
                 .thenExecute(() -> {
                     host.setPos(64, 180, 12);
-                    physics.submitImmediateTask(PPhase.PRE, () -> {
-                        // 角色在步初消费传送，随后检查 PRE 阶段的逻辑脚底和实际根位置。
+                    // 主线程可能在角色已读完传送请求、但本步 PRE 队列尚未运行时写入。
+                    // 等下一物理步的 PRE，保证角色至少有一次消费机会。
+                    physics.submitDelayedTask(PPhase.PRE, 1, () -> {
                         var controller = core.getBody().getPhysicsLocation(null);
                         var position = root.getPhysicsLocation(null);
                         float error = Math.max(Math.abs(core.getBody().getBottomY() - 180f),

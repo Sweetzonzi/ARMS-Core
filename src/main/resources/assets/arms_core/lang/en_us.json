@@ -13,5 +13,8 @@
   "key.arms_core.toggle_prone": "Toggle Prone",
   "key.arms_core.cycle_locomotion": "Cycle Locomotion Mode",
   "key.arms_core.toggle_operator_mode": "Toggle Combat Mode",
+  "key.arms_core.fire_main": "Fire Main Weapon",
+  "key.arms_core.fire_secondary_left": "Fire Left Secondary",
+  "key.arms_core.fire_secondary_right": "Fire Right Secondary",
   "subsystem.arms_core.motion_control": "Motion Control Core"
 }

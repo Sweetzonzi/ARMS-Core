@@ -5,6 +5,7 @@ import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreRemovePayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsEntityMirrorReadyPayload;
+import io.github.sweetzonzi.arms_core.network.payload.MechaAcceptedInputPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -20,7 +21,7 @@ public final class ARMSNetwork {
     }
 
     /** 当前载荷版本。 */
-    public static final String PROTOCOL_VERSION = "arms_core:18";
+    public static final String PROTOCOL_VERSION = "arms_core:19";
 
     @SubscribeEvent
     public static void register(final RegisterPayloadHandlersEvent event) {
@@ -39,6 +40,10 @@ public final class ARMSNetwork {
                 ArmsAssemblySyncPayload.TYPE,
                 ArmsAssemblySyncPayload.STREAM_CODEC,
                 new MainThreadPayloadHandler<>(ArmsAssemblySyncPayload::handle));
+        registrar.playToClient(
+                MechaAcceptedInputPayload.TYPE,
+                MechaAcceptedInputPayload.STREAM_CODEC,
+                new MainThreadPayloadHandler<>(MechaAcceptedInputPayload::handle));
 
         // 上行：客户端 → 服务端。处理器写入的是 volatile 快照与原子事件闩锁，
         // 与 MechaConditionSnapshot 现有的跨线程纪律一致。

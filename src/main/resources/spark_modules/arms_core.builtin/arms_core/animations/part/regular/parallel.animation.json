@@ -5,10 +5,10 @@
       "loop": true,
       "bones": {
         "UpperBody": {
-          "rotation": [0, "-math.clamp(0.3 * arms.look_yaw, -25, 25)", 0]
+          "rotation": ["-math.clamp(0.3 * arms.look_pitch, -15, 15)", "-math.clamp(0.3 * arms.look_yaw, -25, 25)", 0]
         },
         "Head": {
-          "rotation": [0, "-math.clamp(arms.look_yaw - math.clamp(0.3 * arms.look_yaw, -25, 25), -50, 50)", 0]
+          "rotation": ["-math.clamp(arms.look_pitch - math.clamp(0.3 * arms.look_pitch, -15, 15), -35, 30)", "-math.clamp(arms.look_yaw - math.clamp(0.3 * arms.look_yaw, -25, 25), -50, 50)", 0]
         }
       }
     }

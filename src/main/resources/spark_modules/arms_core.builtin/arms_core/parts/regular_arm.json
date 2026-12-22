@@ -122,6 +122,56 @@
               "definition": "arms_core:regular_plug",
               "internal": true
             }
+          },
+          "subsystems": {
+            "subsystem.arms_core.right_shotgun_controller": {
+              "type": "machine_max:weapon_controller",
+              "definition": "arms_core:right_arm_shotgun_controller",
+              "control_outputs": {
+                "weapon.shotgun": [
+                  "global"
+                ]
+              }
+            },
+            "subsystem.arms_core.right_shotgun_launcher": {
+              "type": "machine_max:launcher",
+              "definition": "arms_core:right_arm_shotgun_launcher",
+              "locator": "shotgun",
+              "ammo_discovery_targets": {
+                "ammo_shotgun": [
+                  "subsystem.arms_core.right_shotgun_loader"
+                ]
+              }
+            },
+            "subsystem.arms_core.right_shotgun_loader": {
+              "type": "machine_max:ammo_loader",
+              "definition": "arms_core:right_arm_shotgun_ammo_loader",
+              "ammo_discovery_inputs": [
+                "ammo_shotgun"
+              ],
+              "ammo_discovery_targets": {
+                "ammo_shotgun": [
+                  "subsystem.arms_core.right_shotgun_rack"
+                ]
+              }
+            },
+            "subsystem.arms_core.right_shotgun_rack": {
+              "type": "machine_max:regen_ammo_rack",
+              "definition": "arms_core:right_arm_shotgun_ammo_rack",
+              "belt_definition": {
+                "label": "12G 00",
+                "pattern": [
+                  {
+                    "ammo": "arms_core:12g_00_buckshot",
+                    "count": 1
+                  }
+                ],
+                "length": 1
+              },
+              "ammo_discovery_inputs": [
+                "ammo_shotgun"
+              ]
+            }
           }
         }
       }

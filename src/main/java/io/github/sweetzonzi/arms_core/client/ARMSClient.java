@@ -479,6 +479,12 @@ public final class ARMSClient {
         if (interacting) keyFlags |= MechaInputPayload.BIT_INTERACT;
         if (aiming) keyFlags |= MechaInputPayload.BIT_AIM;
         if (jumpDown) keyFlags |= MechaInputPayload.BIT_JUMP;
+        if (isCombatInputActive(mc)) {
+            if (ARMSKeyMappings.FIRE_MAIN.isDown()) keyFlags |= MechaInputPayload.BIT_MAIN_WEAPON_FIRE;
+            if (ARMSKeyMappings.FIRE_SECONDARY_LEFT.isDown() || ARMSKeyMappings.FIRE_SECONDARY_RIGHT.isDown()) {
+                keyFlags |= MechaInputPayload.BIT_SECONDARY_WEAPON_FIRE;
+            }
+        }
 
         boolean changed = !hasSentOnce || !move.equals(lastMove) || !facing.equals(lastFacing)
                 || look.distanceToSqr(lastLook) > 1e-6 || glance.distanceToSqr(lastGlance) > 1e-6

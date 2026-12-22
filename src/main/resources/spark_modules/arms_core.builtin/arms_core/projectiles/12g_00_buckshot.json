@@ -1,0 +1,24 @@
+{
+  "type": "ballistic",
+  "tags": [
+    "arms_core:cartridge/12g_00_buckshot",
+    "arms_core:caliber/8_4mm",
+    "arms_core:ammo/buckshot"
+  ],
+  "max_lifetime": 2.0,
+  "bullet_num": 9,
+  "external": {
+    "mass": 0.0034,
+    "gravity_factor": 1.0,
+    "drag_factor": 0.30,
+    "caliber": 8.4,
+    "base_velocity": 400.0,
+    "base_accuracy_mil": 32.0
+  },
+  "terminal": {
+    "base_penetration": 2.0,
+    "base_damage": 5.0,
+    "penetration_velocity_coefficient": 0.5,
+    "damage_velocity_coefficient": 0.5
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "type": "machine_max:launcher",
+  "basic_durability": 30,
+  "pass_damage": false,
+  "single_round_loading": true,
+  "control_inputs": [
+    "weapon.shotgun"
+  ],
+  "fire_correction_max_angle": 90.0,
+  "fire_correction_max_angular_velocity": 180.0,
+  "barrel": {
+    "velocity_multiplier": 1.0,
+    "horizontal_accuracy_multiplier": 1.0,
+    "vertical_accuracy_multiplier": 1.0,
+    "recoil_multiplier": 1.8
+  },
+  "breech": {
+    "fire_rate": 75.0,
+    "required_tags": [
+      "arms_core:cartridge/12g_00_buckshot"
+    ]
+  }
+}

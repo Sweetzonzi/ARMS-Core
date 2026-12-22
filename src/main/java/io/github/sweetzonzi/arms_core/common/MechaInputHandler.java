@@ -2,10 +2,14 @@ package io.github.sweetzonzi.arms_core.common;
 
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
+import io.github.sweetzonzi.arms_core.network.payload.MechaAcceptedInputPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
+import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
@@ -65,6 +69,8 @@ public final class MechaInputHandler {
     public static void resetInput(ArmsCore core) {
         core.writeConditionSnapshot(MechaConditionSnapshot.EMPTY);
         LAST_EVENT_SEQ.remove(core.getAssemblyId());
+        var controller = core.getControllerSubsystem();
+        if (controller != null) controller.revokeServerWeaponInput();
     }
 
     /**
@@ -106,10 +112,36 @@ public final class MechaInputHandler {
         if (!isController(core, playerId)) {
             return;
         }
+        applyWeaponInput(payload, core, playerId);
         core.writeConditionSnapshot(merge(payload, core, playerId));
         if (payload.eventBits() != 0) {
             dispatchEvents(payload, core);
         }
+    }
+
+    /**
+     * 服务端先校验并把接受的原始武器输入写到本地中枢；只有被接受的输入才转发给同维度客户端。
+     * 无效来源或非战斗输入撤销服务端本地状态并广播清除。
+     */
+    private static void applyWeaponInput(MechaInputPayload payload, ArmsCore core, UUID playerId) {
+        var controller = core.getControllerSubsystem();
+        if (controller == null) return;
+        ServerPlayer player = resolveServerPlayer(playerId);
+        if (player == null || core.getOperatorMode()
+                != io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode.COMBAT) {
+            controller.revokeServerWeaponInput();
+            return;
+        }
+        boolean main = (payload.keyFlags() & MechaInputPayload.BIT_MAIN_WEAPON_FIRE) != 0;
+        boolean secondary = (payload.keyFlags() & MechaInputPayload.BIT_SECONDARY_WEAPON_FIRE) != 0;
+        Vec3 look = payload.lookWorld();
+        if (!controller.acceptServerWeaponInput(player, main, secondary, look)) {
+            controller.revokeServerWeaponInput();
+            return;
+        }
+        PacketDistributor.sendToPlayersInDimension((ServerLevel) player.level(),
+                new MechaAcceptedInputPayload(core.getAssemblyId(), player.getId(),
+                        main, secondary, look.normalize()));
     }
 
     /**

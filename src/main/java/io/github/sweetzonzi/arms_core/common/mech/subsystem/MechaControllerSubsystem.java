@@ -1,18 +1,27 @@
 package io.github.sweetzonzi.arms_core.common.mech.subsystem;
 
 import cn.solarmoon.spark_core.pack.diagnostic.PackContentException;
+import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.ArmAim;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
+import io.github.sweetzonzi.arms_core.network.payload.MechaAcceptedInputPayload;
+import io.github.sweetzonzi.machine_max.common.mech.signal.AimInputSignal;
+import io.github.sweetzonzi.machine_max.common.mech.signal.EmptySignal;
+import io.github.sweetzonzi.machine_max.common.mech.signal.ISignalReceiver;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AbstractSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AbstractViewpointSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.BasicSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.ISubsystemHost;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.ITargetLockHost;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.TargetLock;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.static_attr.ViewpointTargeting;
+import io.github.sweetzonzi.machine_max.common.control.aim.AimTargetState;
 import io.github.sweetzonzi.machine_max.common.mech.target.EntityTarget;
 import io.github.sweetzonzi.machine_max.common.mech.target.Target;
 import io.github.sweetzonzi.machine_max.common.mech.target.TargetIdentity;
@@ -21,18 +30,24 @@ import io.github.sweetzonzi.machine_max.common.mech.part.interact.HitBox;
 import io.github.sweetzonzi.machine_max.common.registry.MMEntityDataSerializers;
 import io.github.sweetzonzi.machine_max.mixin_interface.IEntityMixin;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 机娘的运动控制中枢。作为 MM 子系统提供安装身份、损伤与启停状态，并在被装配体选中后持有唯一的
@@ -50,6 +65,23 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     private final MechaControllerSubsystemAttr mechaAttr;
     /** 被选中的装配体发布的唯一运行时；主线程绑定与解绑，物理线程只读。 */
     private volatile @Nullable MechaControl runtime;
+    /** 主/副武器通道的发现结果；只在主线程整体替换。 */
+    private volatile List<DiscoveredWeapon> mainWeapons = List.of();
+    private volatile List<DiscoveredWeapon> secondaryWeapons = List.of();
+    /** 本端接受的原始武器输入状态；主线程独占。 */
+    private boolean weaponInputActive;
+    private boolean weaponMainHeld;
+    private boolean weaponSecondaryHeld;
+    private Vec3 weaponLook = Vec3.ZERO;
+    private int weaponExecutorId = -1;
+    /** 本端信号源的来源代次，供武器控制器作废旧快照。 */
+    private long weaponSourceRevision;
+    /** 是否已向武器频道投过值，用于失权时只清一次。 */
+    private boolean weaponSignalsPublished;
+
+    /** 已发现武器控制器及到达它的输出频道。 */
+    public record DiscoveredWeapon(String channel, WeaponControllerSubsystem controller) {
+    }
 
     public MechaControllerSubsystem(ISubsystemHost owner, String name, MechaControllerSubsystemAttr attr) {
         super(owner, name, attr);
@@ -84,6 +116,7 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     public synchronized void unbindRuntime(@Nullable MechaControl expected) {
         if (runtime == null || expected != null && runtime != expected) return;
         runtime = null;
+        deactivateWeaponInput(true);
         releaseTargeting();
     }
 
@@ -91,6 +124,18 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     public void onDetach() {
         unbindRuntime(null);
         super.onDetach();
+    }
+
+    @Override
+    public void onAttach() {
+        super.onAttach();
+        resolveWeaponControllers();
+    }
+
+    @Override
+    public void onVehicleStructureChanged() {
+        super.onVehicleStructureChanged();
+        resolveWeaponControllers();
     }
 
     @Override
@@ -110,23 +155,28 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     @Override
     public void onTargetLockChanged(@Nullable TargetIdentity identity) {
         synchedData.set(DATA_TARGET_LOCK_ID, Optional.ofNullable(identity));
+        // 换锁或清锁使旧火控解失效；两端都在本地同步回调里换代，不经过原始输入广播。
+        weaponSourceRevision++;
     }
 
     @Override
     public void onTick() {
         super.onTick();
         targetLock.tick();
+        tickWeaponInput();
     }
 
     @Override
     public void onDisabled() {
         super.onDisabled();
+        deactivateWeaponInput(true);
         stopObservation();
     }
 
     @Override
     public void onDestroyed() {
         super.onDestroyed();
+        deactivateWeaponInput(true);
         stopObservation();
     }
 
@@ -206,10 +256,229 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         return owner == null && targeting != null && targeting.canLock();
     }
 
+    /**
+     * 在主线程发现同装配体的主/副武器控制器。发现沿中枢声明的输出频道和首跳表进行；
+     * 同一控制器同时进入两档属于接线错误，被记录并从两侧都排除。
+     */
+    public void resolveWeaponControllers() {
+        List<DiscoveredWeapon> main = discoverWeapons(mechaAttr.getMainWeaponOutputs());
+        List<DiscoveredWeapon> secondary = discoverWeapons(mechaAttr.getSecondaryWeaponOutputs());
+        Set<WeaponControllerSubsystem> secondarySet =
+                Collections.newSetFromMap(new IdentityHashMap<>());
+        for (DiscoveredWeapon entry : secondary) secondarySet.add(entry.controller());
+        List<DiscoveredWeapon> keptMain = new ArrayList<>(main.size());
+        Set<WeaponControllerSubsystem> duplicateSet =
+                Collections.newSetFromMap(new IdentityHashMap<>());
+        for (DiscoveredWeapon entry : main) {
+            if (secondarySet.contains(entry.controller())) {
+                duplicateSet.add(entry.controller());
+                warnDuplicateWeapon(entry.controller());
+            } else {
+                keptMain.add(entry);
+            }
+        }
+        List<DiscoveredWeapon> keptSecondary = new ArrayList<>(secondary.size());
+        for (DiscoveredWeapon entry : secondary) {
+            if (!duplicateSet.contains(entry.controller())) keptSecondary.add(entry);
+        }
+        this.mainWeapons = List.copyOf(keptMain);
+        this.secondaryWeapons = List.copyOf(keptSecondary);
+    }
+
+    private static void warnDuplicateWeapon(WeaponControllerSubsystem controller) {
+        ARMS.LOGGER.warn(
+                "武器控制器 {} 同时出现在主、副武器发现结果中，已拒绝该控制器的两档归属",
+                controller.getName());
+    }
+
+    private List<DiscoveredWeapon> discoverWeapons(Map<String, List<String>> outputs) {
+        List<DiscoveredWeapon> found = new ArrayList<>();
+        Set<WeaponControllerSubsystem> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Map.Entry<String, List<String>> entry : outputs.entrySet()) {
+            String channel = entry.getKey();
+            if (channel.isEmpty()) continue;
+            for (List<ISignalReceiver> terminals : resolveTargets(channel, entry.getValue()).values()) {
+                for (ISignalReceiver terminal : terminals) {
+                    if (terminal instanceof WeaponControllerSubsystem controller
+                            && controller.getOwner().getSubPart().getPart().assembly
+                            == this.getOwner().getSubPart().getPart().assembly
+                            && seen.add(controller)) {
+                        found.add(new DiscoveredWeapon(channel, controller));
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    /** 当前已发现的主武器控制器与到达频道；列表不可变。 */
+    public List<DiscoveredWeapon> getMainWeapons() {
+        return mainWeapons;
+    }
+
+    /** 当前已发现的副武器控制器与到达频道；列表不可变。 */
+    public List<DiscoveredWeapon> getSecondaryWeapons() {
+        return secondaryWeapons;
+    }
+
+    /** 本端接受的原始武器输入状态是否有效。 */
+    public boolean hasWeaponInput() {
+        return weaponInputActive;
+    }
+
+    public boolean isMainWeaponHeld() {
+        return weaponMainHeld;
+    }
+
+    public boolean isSecondaryWeaponHeld() {
+        return weaponSecondaryHeld;
+    }
+
+    public long getWeaponSourceRevision() {
+        return weaponSourceRevision;
+    }
+
+    /**
+     * 服务端主线程接受一份上行原始输入。控制权、战斗模式或中枢状态不满足时不写状态。
+     *
+     * @return 是否接受
+     */
+    public boolean acceptServerWeaponInput(Player executor, boolean main, boolean secondary,
+                                           Vec3 lookWorld) {
+        if (!canOperateWeaponInput(executor) || !finiteDirection(lookWorld)) return false;
+        applyWeaponInput(executor.getId(), main, secondary, lookWorld.normalize());
+        return true;
+    }
+
+    /** 客户端主线程应用广播来的原始输入。 */
+    public void applyWeaponInputFromSync(int executorId, boolean main, boolean secondary, Vec3 lookWorld) {
+        if (!finiteDirection(lookWorld)) {
+            clearWeaponInputFromSync();
+            return;
+        }
+        applyWeaponInput(executorId, main, secondary, lookWorld.normalize());
+    }
+
+    private static boolean finiteDirection(Vec3 look) {
+        return look != null && look.lengthSqr() > 1e-12
+                && Double.isFinite(look.x) && Double.isFinite(look.y) && Double.isFinite(look.z);
+    }
+
+    private void applyWeaponInput(int executorId, boolean main, boolean secondary, Vec3 look) {
+        boolean sourceChanged = !weaponInputActive || weaponExecutorId != executorId;
+        if (sourceChanged) weaponSourceRevision++;
+        weaponInputActive = true;
+        weaponExecutorId = executorId;
+        weaponMainHeld = main;
+        weaponSecondaryHeld = secondary;
+        weaponLook = look;
+    }
+
+    /** 客户端主线程处理服务端的清除样本；不向网络转发。 */
+    public void clearWeaponInputFromSync() {
+        deactivateWeaponInput(false);
+    }
+
+    /** 主线程收回服务端武器输入并清除已发布的频道槽位。 */
+    public void revokeServerWeaponInput() {
+        deactivateWeaponInput(true);
+    }
+
+    private void deactivateWeaponInput(boolean notifyClients) {
+        int previousExecutor = weaponExecutorId;
+        boolean wasActive = weaponInputActive || weaponSignalsPublished;
+        weaponInputActive = false;
+        weaponMainHeld = false;
+        weaponSecondaryHeld = false;
+        weaponLook = Vec3.ZERO;
+        weaponExecutorId = -1;
+        if (!wasActive) return;
+        weaponSourceRevision++;
+        clearPublishedWeaponSignals();
+        if (notifyClients && !getLevel().isClientSide && previousExecutor >= 0
+                && getLevel() instanceof ServerLevel serverLevel) {
+            PacketDistributor.sendToPlayersInDimension(serverLevel, new MechaAcceptedInputPayload(
+                    ((ArmsCore) getSubPart().part.assembly).getAssemblyId(), previousExecutor,
+                    false, false, Vec3.ZERO));
+        }
+    }
+
+    private void tickWeaponInput() {
+        if (!(getSubPart().part.assembly instanceof ArmsCore)) return;
+        if (!weaponInputActive) {
+            clearPublishedWeaponSignals();
+            return;
+        }
+        Player executor = resolveWeaponExecutor();
+        if (executor == null || !canOperateWeaponInput(executor)) {
+            // 服务端失权时把清除样本广播到客户端；客户端只清本地状态，不反向广播。
+            deactivateWeaponInput(!getLevel().isClientSide);
+            return;
+        }
+        publishWeaponSignals(executor);
+    }
+
+    private @Nullable Player resolveWeaponExecutor() {
+        if (weaponExecutorId < 0) return null;
+        return getLevel().getEntity(weaponExecutorId) instanceof Player player ? player : null;
+    }
+
+    /**
+     * 输入执行关系与装配体绑定是否仍允许使用武器输入。服务端为权 Authoritative，客户端只用于本地模拟与表现。
+     */
+    private boolean canOperateWeaponInput(Player player) {
+        if (runtime == null || !isActive() || isDestroyed()) return false;
+        if (!(getSubPart().part.assembly instanceof ArmsCore core)) return false;
+        if (core.getControllerSubsystem() != this || core.getMechaControl() != runtime
+                || MechaCoreRegistry.get(getLevel(), core.getAssemblyId()) != core
+                || !getLevel().isClientSide && !core.isInLevel()) return false;
+        if (core.getOperatorMode() != OperatorMode.COMBAT) {
+            return false;
+        }
+        IArmsHost host = core.getHost();
+        return host != null && host.getControlledArmsCore() == core && host.getHostEntity() == player
+                && player.level() == getLevel() && player.isAlive() && !player.isSpectator()
+                && (!getLevel().isClientSide || player.isLocalPlayer())
+                && player instanceof IEntityMixin binding
+                && !(binding.machine_Max$getControllingSubsystem() instanceof ITargetLockHost);
+    }
+
+    /**
+     * 本端信号源：由本机原始输入状态、本端目标锁定与本端世界求值构造 AimInputSignal，
+     * 按主/副档直接投给已发现的控制器。只在主线程调用。
+     */
+    private void publishWeaponSignals(Player executor) {
+        Vec3 eye = executor.getEyePosition();
+        Vec3 aimPoint = ArmAim.trace(executor, eye, eye.add(weaponLook.scale(ArmAim.VIEW_RANGE)))
+                .getLocation();
+        Target target = targetLock.target();
+        AimInputSignal.Origin origin = new AimInputSignal.Origin(
+                weaponSourceRevision, executor, null, true, false);
+        AimInputSignal base = new AimInputSignal(aimPoint, Vec2.ZERO, AimTargetState.Mode.WORLD,
+                false, 0, target, origin);
+        for (DiscoveredWeapon entry : mainWeapons) {
+            sendSignalToTarget(entry.channel(), entry.controller(), base.withFiring(weaponMainHeld));
+        }
+        for (DiscoveredWeapon entry : secondaryWeapons) {
+            sendSignalToTarget(entry.channel(), entry.controller(), base.withFiring(weaponSecondaryHeld));
+        }
+        weaponSignalsPublished = true;
+    }
+
+    private void clearPublishedWeaponSignals() {
+        if (!weaponSignalsPublished) return;
+        for (DiscoveredWeapon entry : mainWeapons) {
+            sendSignalToTarget(entry.channel(), entry.controller(), EmptySignal.INSTANCE);
+        }
+        for (DiscoveredWeapon entry : secondaryWeapons) {
+            sendSignalToTarget(entry.channel(), entry.controller(), EmptySignal.INSTANCE);
+        }
+        weaponSignalsPublished = false;
+    }
+
     @Override
     public Map<String, List<String>> getTargetNames() {
-        // 路由声明已解析并保存在安装属性中；本轮不把任何频道接入信号拓扑。
-        return Map.of();
+        return mechaAttr.getAllOutputs();
     }
 
     /**

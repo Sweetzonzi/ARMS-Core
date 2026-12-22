@@ -55,6 +55,21 @@ public final class ARMSKeyMappings {
             "key." + ARMS.MOD_ID + ".toggle_operator_mode", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_TAB, CATEGORY);
 
+    /** 战斗模式主武器持续扳机，默认鼠标左键。 */
+    public static final KeyMapping FIRE_MAIN = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".fire_main", KeyConflictContext.IN_GAME,
+            InputConstants.Type.MOUSE, GLFW.GLFW_MOUSE_BUTTON_LEFT, CATEGORY);
+
+    /** 战斗模式副武器左肩持续扳机，默认 Q。 */
+    public static final KeyMapping FIRE_SECONDARY_LEFT = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".fire_secondary_left", KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_Q, CATEGORY);
+
+    /** 战斗模式副武器右肩持续扳机，默认 E。 */
+    public static final KeyMapping FIRE_SECONDARY_RIGHT = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".fire_secondary_right", KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_E, CATEGORY);
+
     /** @param event 客户端按键注册事件 */
     @SubscribeEvent
     public static void register(RegisterKeyMappingsEvent event) {
@@ -64,5 +79,8 @@ public final class ARMSKeyMappings {
         event.register(TOGGLE_WALK);
         event.register(CYCLE_LOCOMOTION);
         event.register(TOGGLE_OPERATOR_MODE);
+        event.register(FIRE_MAIN);
+        event.register(FIRE_SECONDARY_LEFT);
+        event.register(FIRE_SECONDARY_RIGHT);
     }
 }

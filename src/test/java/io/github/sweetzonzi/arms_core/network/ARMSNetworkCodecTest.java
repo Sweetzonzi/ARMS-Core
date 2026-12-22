@@ -13,6 +13,7 @@ import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsEntityMirrorReadyPayload;
 import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
+import io.github.sweetzonzi.arms_core.network.payload.MechaAcceptedInputPayload;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.Rotations;
@@ -90,6 +91,25 @@ class ARMSNetworkCodecTest {
         assertTrue(payload.hasEvent(MechaEvent.DODGE));
         assertTrue(payload.hasEvent(MechaEvent.JUMP_RELEASE));
         assertFalse(payload.hasEvent(MechaEvent.STUN));
+    }
+
+    @Test
+    void acceptedInputPayloadRoundTripsRawInputOnly() {
+        MechaAcceptedInputPayload original = new MechaAcceptedInputPayload(
+                UUID.randomUUID(), 42, true, false, new Vec3(0.25, -0.5, 0.75));
+        RegistryFriendlyByteBuf buffer = newBuffer();
+        MechaAcceptedInputPayload.STREAM_CODEC.encode(buffer, original);
+        MechaAcceptedInputPayload decoded = MechaAcceptedInputPayload.STREAM_CODEC.decode(buffer);
+        assertEquals(original, decoded);
+        assertTrue(decoded.hasObservation());
+
+        MechaAcceptedInputPayload cleared = new MechaAcceptedInputPayload(
+                original.coreId(), 42, false, false, Vec3.ZERO);
+        RegistryFriendlyByteBuf clearBuffer = newBuffer();
+        MechaAcceptedInputPayload.STREAM_CODEC.encode(clearBuffer, cleared);
+        MechaAcceptedInputPayload decodedClear = MechaAcceptedInputPayload.STREAM_CODEC.decode(clearBuffer);
+        assertEquals(cleared, decodedClear);
+        assertFalse(decodedClear.hasObservation());
     }
 
     @Test

@@ -8716,7 +8716,10 @@
 								"down": {"uv": [271, 215], "uv_size": [1, -1]}
 							}
 						}
-					]
+					],
+					"locators": {
+						"shotgun": [-3.25, 18, 3]
+					}
 				},
 				{
 					"name": "GunArmorDown",

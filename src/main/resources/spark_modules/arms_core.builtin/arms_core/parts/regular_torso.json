@@ -65,7 +65,13 @@
           },
           "subsystem.arms_core.motion_control": {
             "type": "arms_core:mecha_controller",
-            "definition": "arms_core:regular_control"
+            "definition": "arms_core:regular_control",
+            "main_weapon_outputs": {
+              "main_weapon_control": ["global"]
+            },
+            "secondary_weapon_outputs": {
+              "secondary_weapon_control": ["global"]
+            }
           }
         }
       },

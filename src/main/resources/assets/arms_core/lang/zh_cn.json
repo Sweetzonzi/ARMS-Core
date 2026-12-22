@@ -7,5 +7,8 @@
   "key.arms_core.swap_shoulder": "切换机体镜头肩侧",
   "key.arms_core.cycle_locomotion": "切换运动模式",
   "key.arms_core.toggle_operator_mode": "切换战斗模式",
+  "key.arms_core.fire_main": "主武器开火",
+  "key.arms_core.fire_secondary_left": "左肩副武器开火",
+  "key.arms_core.fire_secondary_right": "右肩副武器开火",
   "subsystem.arms_core.motion_control": "运动控制中枢"
 }
