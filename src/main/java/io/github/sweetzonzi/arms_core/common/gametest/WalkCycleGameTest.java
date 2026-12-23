@@ -127,6 +127,11 @@ public final class WalkCycleGameTest {
         runStairStop(helper, 261);
     }
 
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void walkCurvesSmoothlyWhileTurning(GameTestHelper helper) {
+        runCurvedWalk(helper, "regular", 293);
+    }
+
     private static void runStairTraversal(GameTestHelper helper, int startX, boolean slowWalk, boolean sprint) {
         var level = helper.getLevel();
         var physics = SparkLevel.getPhysicsLevel(level);
@@ -537,6 +542,251 @@ public final class WalkCycleGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
                 .thenExecute(new Trace()::schedule)
                 .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待平地行走锁脚完成"))
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(finished.join().isEmpty(), finished.join());
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                        saved.forEach(level::setBlockAndUpdate);
+                    }
+                }).thenSucceed();
+    }
+
+    private static void runCurvedWalk(GameTestHelper helper, String frame, int startX) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frame), new Transform());
+        var start = new BlockPos(startX, 180, 67);
+        var saved = new HashMap<BlockPos, BlockState>();
+        for (int x = -8; x <= 8; x++) {
+            for (int z = -8; z <= 8; z++) {
+                var floor = start.offset(x, -1, z);
+                saved.put(floor, level.getBlockState(floor));
+                level.setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
+            }
+        }
+        var host = helper.makeMockPlayer(GameType.CREATIVE);
+        var spawn = new Vector3f(start.getX() + 0.5f,
+                start.getY() + core.getControlAttr().height() / 2f,
+                start.getZ() + 0.5f);
+        var terrain = physics.getTerrainManager();
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+        var finished = new CompletableFuture<String>();
+        var idle = MechaConditionSnapshot.builder().build();
+        float dt = 1f / physics.getTps();
+        float turnRate = -1.2f; // rad/s (~-69°/s 左转急弯)，检验外侧右腿绕过承重左腿不穿插
+        class Trace {
+            int step;
+            final int[] lockSteps = new int[2];
+            final int[] curvedSwingSteps = new int[2];
+            final int[] lockedWindows = new int[2];
+            final int[] currentRun = new int[2];
+            float peakSolvedYError, peakPhysicalYError, peakFootSpanXZ, settledFootSpanXZ, solvedFootSpanXZ;
+            float minInterFootXZ = Float.POSITIVE_INFINITY;
+            float minSwingSideLat = Float.POSITIVE_INFINITY;
+            final float[] footSide = new float[2];
+            final float[] minX = new float[2];
+            final float[] maxX = new float[2];
+            final float[] minZ = new float[2];
+            final float[] maxZ = new float[2];
+            final float[] settledMinX = new float[2];
+            final float[] settledMaxX = new float[2];
+            final float[] settledMinZ = new float[2];
+            final float[] settledMaxZ = new float[2];
+            final float[] solvedMinX = new float[2];
+            final float[] solvedMaxX = new float[2];
+            final float[] solvedMinZ = new float[2];
+            final float[] solvedMaxZ = new float[2];
+            float lastYaw = Float.NaN;
+            float totalYawTurn;
+            int stopPlanted;
+
+            void schedule() {
+                physics.submitDelayedTask(PPhase.POST, 1, () -> {
+                    try {
+                        sample();
+                        if (!finished.isDone()) schedule();
+                    } catch (RuntimeException | Error error) {
+                        finished.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            }
+
+            void sample() {
+                step++;
+                if (step >= 60 && step < 420) {
+                    float angle = (step - 60) * dt * turnRate;
+                    var dir = new WorldDirection((float) -Math.sin(angle), (float) Math.cos(angle));
+                    core.writeConditionSnapshot(MechaConditionSnapshot.builder()
+                            .moveWorld(dir)
+                            .tryWalk(true)
+                            .build());
+                } else if (step == 420) {
+                    core.writeConditionSnapshot(idle);
+                }
+                var body = core.getBody();
+                var feet = core.getMechaControl().getLocomotion().footSamples();
+                if (feet.size() != 2) {
+                    finished.complete(frame + " 弯道行走腿部绑定异常 " + feet);
+                    return;
+                }
+                if (step == 55) {
+                    var rootPos = core.getRootSubPart().body.getPhysicsLocation(null);
+                    float yaw0 = body.getCurrentYaw();
+                    float sin0 = (float) Math.sin(yaw0), cos0 = (float) Math.cos(yaw0);
+                    for (int i = 0; i < 2; i++) {
+                        float wx = feet.get(i).physicalX() - rootPos.x;
+                        float wz = feet.get(i).physicalZ() - rootPos.z;
+                        float bx = -cos0 * wx - sin0 * wz;
+                        footSide[i] = Math.signum(bx);
+                    }
+                }
+                if (step >= 100 && step < 420) {
+                    if (!body.isSupported()) {
+                        finished.complete(frame + " 弯道慢走意外离地 step=" + step);
+                        return;
+                    }
+                    if (body.getPlantedLegCount() != 0) {
+                        finished.complete(frame + " 弯道步行阶段不应提交站高约束 step=" + step);
+                        return;
+                    }
+                    float yaw = body.getCurrentYaw();
+                    if (Float.isFinite(lastYaw)) {
+                        float delta = yaw - lastYaw;
+                        while (delta > Math.PI) delta -= (float) (2.0 * Math.PI);
+                        while (delta < -Math.PI) delta += (float) (2.0 * Math.PI);
+                        totalYawTurn += Math.abs(delta);
+                    }
+                    lastYaw = yaw;
+                    var rootPos = core.getRootSubPart().body.getPhysicsLocation(null);
+                    float sinY = (float) Math.sin(yaw), cosY = (float) Math.cos(yaw);
+                    var f0 = feet.get(0);
+                    var f1 = feet.get(1);
+                    if (Float.isFinite(f0.solvedX()) && Float.isFinite(f1.solvedX())) {
+                        float interDist = (float) Math.hypot(f0.solvedX() - f1.solvedX(), f0.solvedZ() - f1.solvedZ());
+                        minInterFootXZ = Math.min(minInterFootXZ, interDist);
+                    }
+                    for (int i = 0; i < 2; i++) {
+                        var foot = feet.get(i);
+                        if (foot.locked() && foot.weight() == 1f) {
+                            lockSteps[i]++;
+                            currentRun[i]++;
+                            peakSolvedYError = Math.max(peakSolvedYError, Math.abs(foot.solvedY() - foot.targetY()));
+                            peakPhysicalYError = Math.max(peakPhysicalYError, Math.abs(foot.physicalY() - foot.targetY()));
+                            float x = foot.physicalX();
+                            float z = foot.physicalZ();
+                            float sx = foot.solvedX();
+                            float sz = foot.solvedZ();
+                            if (currentRun[i] == 1) {
+                                minX[i] = maxX[i] = x;
+                                minZ[i] = maxZ[i] = z;
+                                solvedMinX[i] = solvedMaxX[i] = sx;
+                                solvedMinZ[i] = solvedMaxZ[i] = sz;
+                            } else {
+                                minX[i] = Math.min(minX[i], x);
+                                maxX[i] = Math.max(maxX[i], x);
+                                minZ[i] = Math.min(minZ[i], z);
+                                maxZ[i] = Math.max(maxZ[i], z);
+                                solvedMinX[i] = Math.min(solvedMinX[i], sx);
+                                solvedMaxX[i] = Math.max(solvedMaxX[i], sx);
+                                solvedMinZ[i] = Math.min(solvedMinZ[i], sz);
+                                solvedMaxZ[i] = Math.max(solvedMaxZ[i], sz);
+                            }
+                            if (currentRun[i] == 5) {
+                                settledMinX[i] = settledMaxX[i] = x;
+                                settledMinZ[i] = settledMaxZ[i] = z;
+                            } else if (currentRun[i] > 5) {
+                                settledMinX[i] = Math.min(settledMinX[i], x);
+                                settledMaxX[i] = Math.max(settledMaxX[i], x);
+                                settledMinZ[i] = Math.min(settledMinZ[i], z);
+                                settledMaxZ[i] = Math.max(settledMaxZ[i], z);
+                            }
+                        } else {
+                            if (currentRun[i] >= 10) {
+                                lockedWindows[i]++;
+                                peakFootSpanXZ = Math.max(peakFootSpanXZ,
+                                        (float) Math.hypot(maxX[i] - minX[i], maxZ[i] - minZ[i]));
+                                settledFootSpanXZ = Math.max(settledFootSpanXZ,
+                                        (float) Math.hypot(settledMaxX[i] - settledMinX[i],
+                                                settledMaxZ[i] - settledMinZ[i]));
+                                solvedFootSpanXZ = Math.max(solvedFootSpanXZ,
+                                        (float) Math.hypot(solvedMaxX[i] - solvedMinX[i],
+                                                solvedMaxZ[i] - solvedMinZ[i]));
+                            }
+                            currentRun[i] = 0;
+                            if (foot.weight() > 0.5f) {
+                                curvedSwingSteps[i]++;
+                                if (Float.isFinite(foot.solvedX()) && footSide[i] != 0f) {
+                                    float swx = foot.solvedX() - rootPos.x;
+                                    float swz = foot.solvedZ() - rootPos.z;
+                                    float sbx = -cosY * swx - sinY * swz;
+                                    minSwingSideLat = Math.min(minSwingSideLat, sbx * footSide[i]);
+                                }
+                            }
+                        }
+                    }
+                } else if (step >= 480 && body.getPlantedLegCount() == 2) {
+                    stopPlanted++;
+                }
+                if (step == 540) {
+                    for (int i = 0; i < 2; i++) {
+                        if (currentRun[i] >= 10) {
+                            lockedWindows[i]++;
+                            peakFootSpanXZ = Math.max(peakFootSpanXZ,
+                                    (float) Math.hypot(maxX[i] - minX[i], maxZ[i] - minZ[i]));
+                            settledFootSpanXZ = Math.max(settledFootSpanXZ,
+                                    (float) Math.hypot(settledMaxX[i] - settledMinX[i],
+                                            settledMaxZ[i] - settledMinZ[i]));
+                            solvedFootSpanXZ = Math.max(solvedFootSpanXZ,
+                                    (float) Math.hypot(solvedMaxX[i] - solvedMinX[i],
+                                            solvedMaxZ[i] - solvedMinZ[i]));
+                        }
+                    }
+                    var report = "frame=" + frame + " yawTurn=" + String.format("%.2f", totalYawTurn)
+                            + " locks=" + lockSteps[0] + "/" + lockSteps[1]
+                            + " curvedSwings=" + curvedSwingSteps[0] + "/" + curvedSwingSteps[1]
+                            + " windows=" + lockedWindows[0] + "/" + lockedWindows[1]
+                            + " peakSolvedY=" + peakSolvedYError
+                            + " peakPhysY=" + peakPhysicalYError
+                            + " solvedFootSpanXZ=" + solvedFootSpanXZ
+                            + " peakFootSpanXZ=" + peakFootSpanXZ
+                            + " settledFootSpanXZ=" + settledFootSpanXZ
+                            + " minInterFootXZ=" + minInterFootXZ
+                            + " minSwingSideLat=" + minSwingSideLat
+                            + " stopPlanted=" + stopPlanted;
+                    ARMS.LOGGER.info("[WalkCurve] {}", report);
+                    boolean ok = totalYawTurn > 3.2f
+                            && lockedWindows[0] >= 2 && lockedWindows[1] >= 2
+                            && curvedSwingSteps[0] >= 15 && curvedSwingSteps[1] >= 15
+                            && peakSolvedYError < 0.02f
+                            && peakPhysicalYError < 0.03f
+                            && solvedFootSpanXZ < 0.03f
+                            && peakFootSpanXZ < 0.12f
+                            && minInterFootXZ > 0.12f
+                            && minSwingSideLat > 0.03f
+                            && stopPlanted >= 20;
+                    finished.complete(ok ? "" : report);
+                }
+            }
+        }
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(start.below());
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待弯道平台路面更新");
+                })
+                .thenExecute(() -> {
+                    host.setPos(spawn.x, start.getY(), spawn.z);
+                    ArmsCore.bindHostOf(host, core);
+                    MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+                    MechaCoreRegistry.enterPhysicsSpace(core, spawn);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
+                .thenExecute(new Trace()::schedule)
+                .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待弯道行走完成"))
                 .thenExecute(() -> {
                     try {
                         helper.assertTrue(finished.join().isEmpty(), finished.join());

@@ -110,7 +110,8 @@ public final class LocomotionAssembly {
     /** 物理线程按需采集。基础、目标、解算和物理末端均为世界坐标，轮足使用轮心。 */
     public record FootSample(String name, float weight, float jointWeight,
                              IKStatus status,
-                             float baseY, float targetY, float solvedY,
+                             float baseY, float targetY,
+                             float solvedX, float solvedY, float solvedZ,
                              float physicalX, float physicalY, float physicalZ,
                              float radius, boolean locked) {}
 

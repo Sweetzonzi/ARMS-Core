@@ -101,6 +101,12 @@ public final class MechaAnimPresenter {
         return activeWalk != null && sampledCycle != null ? walkStrideScale : 1f;
     }
 
+    /** 物理线程读取根刚体平滑偏航角速度（rad/s，右转为正、左转为负，与 bodyYaw 增向一致）。 */
+    public float yawSpeedRadians() {
+        return molangContext instanceof MechaMolangContext context
+                ? (float) Math.toRadians(context.queryYawSpeed()) : 0f;
+    }
+
     /** 物理线程在部件采样前查询本步是否正在播放原地转向片段，供站立贴地 IK 让出抬脚控制权。 */
     public boolean isTurningInPlace() {
         return turningInPlace;

@@ -24,6 +24,8 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
     static final float DRIFT_STRIDE_REFERENCE = 0.75f;
     /** 超速达到步频上限后允许的步幅微扩上限，防止腿链拉直穿帮。 */
     static final float MAX_STRIDE_SCALE = 1.15f;
+    /** 单次摆动预测允许外推的最大偏航转角（rad），避免瞬间角冲击外推多圈。 */
+    static final float MAX_PREDICT_TURN = (float) (Math.PI * 0.5);
 
     /**
      * @param groundSpeed 相对支撑面的平滑水平速率（m/s）
@@ -118,6 +120,20 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
     public float predictLanding(Foot foot, float phase, float rate, float pathScale,
                                 float strideScale, float restX, float restZ,
                                 float yaw, float vx, float vz, Vector2f offset) {
+        return predictLanding(foot, phase, rate, pathScale, strideScale, restX, restZ,
+                yaw, 0f, vx, vz, offset);
+    }
+
+    /**
+     * 按剩余步相、沿坡弧长倍率、步幅缩放与绕 Y 轴角速度预测平面刚体运动的落点。
+     * <p>
+     * {@code yawRate}（rad/s，右转为正、左转为负，与 {@code yaw} 增向一致）非零时，
+     * 根位移按恒曲率圆弧积分外推，落地局部偏移按预计落地偏航 {@code yaw + yawRate × seconds} 旋转，
+     * 使弯道行走时外侧腿自然展长步幅、内侧腿自然收短步幅；{@code yawRate = 0} 时退化为直线预测。
+     */
+    public float predictLanding(Foot foot, float phase, float rate, float pathScale,
+                                float strideScale, float restX, float restZ,
+                                float yaw, float yawRate, float vx, float vz, Vector2f offset) {
         if (!(phase >= 0f && phase < 1f && rate > 0f && pathScale >= 1f)
                 || !Float.isFinite(rate) || !Float.isFinite(pathScale) || !Float.isFinite(yaw)) {
             return Float.NaN;
@@ -127,19 +143,37 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
         if (remaining < 0f) remaining += 1f;
         if (remaining == 0f || remaining > 1f - stance.fraction()) return Float.NaN;
         float speed = (float) Math.hypot(vx, vz);
-        if (!(speed > 0f) || !Float.isFinite(speed)) return Float.NaN;
+        float omega = Float.isFinite(yawRate) ? yawRate : 0f;
+        boolean hasLinear = speed > 0f && Float.isFinite(speed);
+        boolean hasTurn = Math.abs(omega) > 1e-4f;
+        if (!hasLinear && !hasTurn) return Float.NaN;
 
         float seconds = remaining * period / rate;
-        float scale = rate <= MIN_RATE || rate >= MAX_RATE ? seconds : remaining * stride() / (speed * pathScale);
+        float turnAngle = Math.clamp(omega * seconds, -MAX_PREDICT_TURN, MAX_PREDICT_TURN);
+        float rootDx = 0f;
+        float rootDz = 0f;
+        if (hasLinear) {
+            float scale = rate <= MIN_RATE || rate >= MAX_RATE ? seconds : remaining * stride() / (speed * pathScale);
+            if (Math.abs(turnAngle) < 1e-4f) {
+                rootDx = vx * scale;
+                rootDz = vz * scale;
+            } else {
+                float sinc = (float) (Math.sin(turnAngle) / turnAngle);
+                float cosc = (float) ((1.0 - Math.cos(turnAngle)) / turnAngle);
+                rootDx = scale * (vx * sinc - vz * cosc);
+                rootDz = scale * (vx * cosc + vz * sinc);
+            }
+        }
         var track = foot.samples();
         var landing = track.get(Math.round(stance.landingPhase() * track.size()));
         float s = Float.isFinite(strideScale) ? Math.clamp(strideScale, 0f, MAX_STRIDE_SCALE) : 1f;
         float lx = Float.isFinite(restX) ? restX + s * (landing.x() - restX) : landing.x();
         float lz = Float.isFinite(restZ) ? restZ + s * (landing.z() - restZ) : landing.z();
         // 根目标把模型 -Z 对准控制器前方，样本已包含根动画本身的旋转。
-        float sin = (float) Math.sin(yaw), cos = (float) Math.cos(yaw);
-        offset.set(vx * scale - cos * lx + sin * lz,
-                vz * scale - sin * lx - cos * lz);
+        float futureYaw = yaw + turnAngle;
+        float sin = (float) Math.sin(futureYaw), cos = (float) Math.cos(futureYaw);
+        offset.set(rootDx - cos * lx + sin * lz,
+                rootDz - sin * lx - cos * lz);
         return seconds;
     }
 
