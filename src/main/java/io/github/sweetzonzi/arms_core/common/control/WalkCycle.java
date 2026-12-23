@@ -20,15 +20,56 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
 
     private static final float MIN_RATE = 0.35f;
     private static final float MAX_RATE = 2f;
+    /** 惯性减速（DRIFT）时开始收缩步幅的速度比阈值（相对自然速度），高于该值保持满步幅平滑衔接。 */
+    static final float DRIFT_STRIDE_REFERENCE = 0.75f;
+    /** 超速达到步频上限后允许的步幅微扩上限，防止腿链拉直穿帮。 */
+    static final float MAX_STRIDE_SCALE = 1.15f;
 
     /**
      * @param groundSpeed 相对支撑面的平滑水平速率（m/s）
      * @return 原片播放倍率。低速顶墙时保持踏步，短步幅片段和外力冲击限制最高步频。
      */
     public float playbackRate(double groundSpeed) {
+        return playbackRate(groundSpeed, true);
+    }
+
+    /**
+     * @param groundSpeed 相对支撑面的平滑水平速率（m/s）
+     * @param activeMove  是否有主动移动输入；有输入低速保留 {@link #MIN_RATE} 踏步，
+     *                    松键减速（{@code DRIFT}）允许倍率随实速降至 0 定格步相
+     */
+    public float playbackRate(double groundSpeed, boolean activeMove) {
         if (!Double.isFinite(groundSpeed) || groundSpeed < 0 || !Float.isFinite(naturalSpeed)
                 || naturalSpeed <= 0f) return 1f;
-        return (float) Math.clamp(groundSpeed / naturalSpeed, MIN_RATE, MAX_RATE);
+        float minRate = activeMove ? MIN_RATE : 0f;
+        return (float) Math.clamp(groundSpeed / naturalSpeed, minRate, MAX_RATE);
+    }
+
+    /**
+     * 与 {@link #playbackRate(double, boolean)} 配套的摆动步幅缩放系数（以静立 {@code restOffset} 为中心）。
+     * <ul>
+     *   <li>主动移动常规速度段（{@code 0.35 ~ 2.0 × naturalSpeed}）恒为 {@code 1.0}，完整保留美术原片步幅；</li>
+     *   <li>主动低速起步或顶墙（{@code < 0.35 × naturalSpeed}）按 {@code ratio / MIN_RATE} 收缩向 0，
+     *       满足 {@code walkRate × strideScale = ratio}，消除原地大步空蹬；</li>
+     *   <li>松键减速（{@code DRIFT}）随速度低于 {@link #DRIFT_STRIDE_REFERENCE} 平滑收缩向 0，
+     *       让半空摆动脚顺势收短落回身下；</li>
+     *   <li>超速超过 {@link #MAX_RATE} 时在安全余量内温和微扩至多 {@link #MAX_STRIDE_SCALE}。</li>
+     * </ul>
+     */
+    public float strideScale(double groundSpeed, boolean activeMove) {
+        if (!Double.isFinite(groundSpeed) || groundSpeed < 0 || !Float.isFinite(naturalSpeed)
+                || naturalSpeed <= 0f) return 1f;
+        double ratio = groundSpeed / naturalSpeed;
+        if (!activeMove) {
+            return (float) Math.clamp(ratio / DRIFT_STRIDE_REFERENCE, 0.0, 1.0);
+        }
+        if (ratio < MIN_RATE) {
+            return (float) Math.clamp(ratio / MIN_RATE, 0.0, 1.0);
+        }
+        if (ratio > MAX_RATE) {
+            return (float) Math.clamp(ratio / MAX_RATE, 1.0, MAX_STRIDE_SCALE);
+        }
+        return 1f;
     }
 
     /** 按自然速度前进时，同一脚两次落地之间的行程（m）。 */
@@ -66,6 +107,17 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
      */
     public float predictLanding(Foot foot, float phase, float rate, float pathScale, float yaw,
                                 float vx, float vz, Vector2f offset) {
+        return predictLanding(foot, phase, rate, pathScale, 1f, 0f, 0f, yaw, vx, vz, offset);
+    }
+
+    /**
+     * 按剩余步相、沿坡弧长倍率与步幅缩放预测直线行走的落点。
+     * 落地局部偏移以静立站位 {@code (restX, restZ)} 为中心按 {@code strideScale} 缩放，
+     * 保证步幅缩放时楼梯预测落点与实际脚落点一致。
+     */
+    public float predictLanding(Foot foot, float phase, float rate, float pathScale,
+                                float strideScale, float restX, float restZ,
+                                float yaw, float vx, float vz, Vector2f offset) {
         if (!(phase >= 0f && phase < 1f && rate > 0f && pathScale >= 1f)
                 || !Float.isFinite(rate) || !Float.isFinite(pathScale) || !Float.isFinite(yaw)) {
             return Float.NaN;
@@ -81,10 +133,13 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
         float scale = rate <= MIN_RATE || rate >= MAX_RATE ? seconds : remaining * stride() / (speed * pathScale);
         var track = foot.samples();
         var landing = track.get(Math.round(stance.landingPhase() * track.size()));
+        float s = Float.isFinite(strideScale) ? Math.clamp(strideScale, 0f, MAX_STRIDE_SCALE) : 1f;
+        float lx = Float.isFinite(restX) ? restX + s * (landing.x() - restX) : landing.x();
+        float lz = Float.isFinite(restZ) ? restZ + s * (landing.z() - restZ) : landing.z();
         // 根目标把模型 -Z 对准控制器前方，样本已包含根动画本身的旋转。
         float sin = (float) Math.sin(yaw), cos = (float) Math.cos(yaw);
-        offset.set(vx * scale - cos * landing.x() + sin * landing.z(),
-                vz * scale - sin * landing.x() - cos * landing.z());
+        offset.set(vx * scale - cos * lx + sin * lz,
+                vz * scale - sin * lx - cos * lz);
         return seconds;
     }
 

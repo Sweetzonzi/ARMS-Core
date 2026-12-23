@@ -33,6 +33,7 @@ import io.github.sweetzonzi.arms_core.common.control.LocomotionAssembly;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.WalkCycle;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -73,20 +74,36 @@ public final class MechaAnimPresenter {
 
     private static final List<String> MACHINE_NAMES = List.of("stand", "air", "water", "crouch", "hold_gun", "dodge");
 
+    private static final float STRIDE_FILTER_SECONDS = 0.06f;
+
     /** 服务端按实际播放的运动参考根片段取步态，客户端使用随呈现位姿到达的倍率。 */
     private final @Nullable LocomotionAssembly locomotion;
     @Getter
     private float walkRate = 1f;
+    /** 服务端当前 WALK 摆动步幅缩放系数，与 {@link #walkRate} 协同平滑推进。 */
+    private float walkStrideScale = 1f;
+    private boolean strideInitialized;
     /** 沿斜坡/楼梯的 3D 弧长相对水平投影的倍率（1 / cos θ），平地为 1。 */
     private float walkSpeedScale = 1f;
     private Map<String, WalkCycle> sampledCycles = Map.of();
     private @Nullable OAnimation sampledClip;
     private @Nullable WalkCycle sampledCycle;
     private @Nullable AnimInstance activeWalk;
+    private boolean turningInPlace;
 
     /** 物理线程在部件采样前预检本步是否可能进入稳定 WALK 片段。 */
     public boolean hasActiveWalk() {
         return activeWalk != null && sampledCycle != null;
+    }
+
+    /** 物理线程在部件采样后读取当前 WALK 摆动步幅缩放系数，非步行时为 1。 */
+    public float walkStrideScale() {
+        return activeWalk != null && sampledCycle != null ? walkStrideScale : 1f;
+    }
+
+    /** 物理线程在部件采样前查询本步是否正在播放原地转向片段，供站立贴地 IK 让出抬脚控制权。 */
+    public boolean isTurningInPlace() {
+        return turningInPlace;
     }
 
     /** 物理线程在部件采样后读取。混入时 Spark 只推进权重，此时放弃预测。 */
@@ -213,6 +230,7 @@ public final class MechaAnimPresenter {
 
     public void progress(float dt, List<MotionEvent> events, boolean reset) {
         activeWalk = null;
+        turningInPlace = false;
         if (locomotion != null) walkRate = 1f;
         List<IAnimatable<?>> current = targets;
         if (current.isEmpty()) return;
@@ -240,14 +258,30 @@ public final class MechaAnimPresenter {
         OperatorMode mode = variables.get(MechaStateVariableKeys.OPERATOR_MODE);
         for (MultiAnimStateMachine machine : machines) {
             var previous = machine.getCurrentNode();
+            TurnInPlace previousTurn = TurnInPlace.NONE;
+            TurnInPlace nextTurn = TurnInPlace.NONE;
             if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND
                     && molangContext instanceof MechaMolangContext context) {
+                previousTurn = TurnInPlace.current(machine);
+                nextTurn = TurnInPlace.update(machine, context, dt, reset || entering);
                 WalkDirection.advance(machine, context, reset);
+                prepareResumePhase(machine, reset || entering);
             }
             machine.progress(dt);
             if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND) {
-                if (mode != previousMode && previous == machine.getCurrentNode()) MechaPlayAnimAction.refreshGround(machine);
-                applyWalkRate(machine);
+                if (!machine.getCurrentNode().getName().equals("idle")) {
+                    variables.set(MechaPlayAnimAction.RESUME_PHASE, 0f);
+                }
+                boolean stayed = previous == machine.getCurrentNode();
+                if (stayed && TurnInPlace.supportsNode(previous.getName())
+                        && (nextTurn != previousTurn
+                        || (mode != previousMode && (previous.getName().equals("idle") || nextTurn != TurnInPlace.NONE)))) {
+                    MechaPlayAnimAction.changeTurn(machine, previousTurn, nextTurn);
+                } else if (mode != previousMode && stayed) {
+                    MechaPlayAnimAction.refreshGround(machine);
+                }
+                applyWalkRate(machine, dt, reset || entering);
+                applyTurnRate(machine);
             } else if (machine.getStateMachineGraph() == MechaPresentationGraphs.HOLD_GUN) {
                 weapons.advance(machine, events, entering || reset);
             }
@@ -260,9 +294,13 @@ public final class MechaAnimPresenter {
     }
 
     /** 切档或换向后、Spark 采样前更新本节点实例。保留当前步相，其他层和退场片段各自推进。 */
-    private void applyWalkRate(MultiAnimStateMachine stand) {
+    private void applyWalkRate(MultiAnimStateMachine stand, float dt, boolean reset) {
         String node = stand.getCurrentNode().getName();
-        if (!node.equals("creep") && !node.equals("move") && !node.equals("sprint")) return;
+        if (!node.equals("creep") && !node.equals("move") && !node.equals("sprint")) {
+            walkStrideScale = 1f;
+            strideInitialized = false;
+            return;
+        }
         var active = stand.getActiveAnimInstances();
         if (locomotion != null && molangContext instanceof MechaMolangContext context) {
             var root = locomotion.reference();
@@ -274,14 +312,81 @@ public final class MechaAnimPresenter {
                     var cycle = resolveCycle(anim, cycles);
                     if (cycle != null) {
                         activeWalk = anim;
-                        walkRate = cycle.playbackRate(context.queryGroundSpeed() * walkSpeedScale);
+                        boolean activeMove = !Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_DRIFTING));
+                        double speed = context.queryGroundSpeed() * walkSpeedScale;
+                        walkRate = cycle.playbackRate(speed, activeMove);
+                        float targetStride = cycle.strideScale(speed, activeMove);
+                        if (reset || !strideInitialized || !Float.isFinite(dt) || dt <= 0f) {
+                            walkStrideScale = targetStride;
+                            strideInitialized = true;
+                        } else {
+                            float alpha = (float) -Math.expm1(-dt / STRIDE_FILTER_SECONDS);
+                            walkStrideScale += (targetStride - walkStrideScale) * alpha;
+                            if (Math.abs(targetStride - walkStrideScale) < 1e-4f) walkStrideScale = targetStride;
+                        }
                     }
                     break;
                 }
             }
         }
+        if (activeWalk == null) {
+            walkStrideScale = 1f;
+            strideInitialized = false;
+        }
         // 同一姿态广播给整机，防止腿、腰和摆臂各自以不同倍率推进。
         for (int i = 0; i < active.size(); i++) active.get(i).setSpeed(walkRate);
+    }
+
+    /** 待机重新起步前，按上次摆动落稳腿在该片段中的落地相位起播，使另一条腿先迈出。 */
+    private void prepareResumePhase(MultiAnimStateMachine stand, boolean reset) {
+        if (reset || locomotion == null || !stand.getCurrentNode().getName().equals("idle")
+                || variables.get(MechaStateVariableKeys.LOCOMOTION_MODE) != LocomotionMode.WALK
+                || !Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_STANDING))) {
+            variables.set(MechaPlayAnimAction.RESUME_PHASE, 0f);
+            return;
+        }
+        String clip = pendingWalkClip(stand);
+        String lastSwung = locomotion.lastSwungHip();
+        var cycles = locomotion.walkCycles();
+        if (clip == null || lastSwung == null || cycles.isEmpty()) {
+            variables.set(MechaPlayAnimAction.RESUME_PHASE, 0f);
+            return;
+        }
+        WalkCycle cycle = cycles.get(clip);
+        if (cycle == null && clip.startsWith("combat_")) cycle = cycles.get(clip.substring(7));
+        WalkCycle.Foot foot = cycle == null ? null : cycle.foot(lastSwung);
+        variables.set(MechaPlayAnimAction.RESUME_PHASE, foot != null ? foot.stance().landingPhase() : 0f);
+    }
+
+    private @Nullable String pendingWalkClip(MultiAnimStateMachine stand) {
+        String base;
+        if (Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_SPRINTING_G))) base = MechaAnimPreset.SPRINT;
+        else if (Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_JOGGING))) base = MechaAnimPreset.RUN;
+        else if (Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_CREEPING))) base = MechaAnimPreset.WALK;
+        else return null;
+        if (!base.equals(MechaAnimPreset.SPRINT)) {
+            var dir = WalkDirection.current(stand);
+            if (dir != WalkDirection.FORWARD) base = dir.clip;
+        }
+        return variables.get(MechaStateVariableKeys.OPERATOR_MODE) == OperatorMode.COMBAT
+                ? MechaPlayAnimAction.combatName(base) : base;
+    }
+
+    /** 仅对实际播放转向片段的部件按角速度温和调制步频，回退到待机/步态的部件保持各自原速。 */
+    private void applyTurnRate(MultiAnimStateMachine stand) {
+        if (!TurnInPlace.supportsNode(stand.getCurrentNode().getName())) return;
+        TurnInPlace turn = TurnInPlace.current(stand);
+        if (turn == TurnInPlace.NONE) return;
+        float rate = molangContext instanceof MechaMolangContext context
+                ? TurnInPlace.playbackRate(context.queryYawSpeed()) : 1f;
+        var active = stand.getActiveAnimInstances();
+        for (int i = 0; i < active.size(); i++) {
+            var anim = active.get(i);
+            if (TurnInPlace.isTurnClip(stand, anim, turn)) {
+                anim.setSpeed(rate);
+                turningInPlace = true;
+            }
+        }
     }
 
     /** Spark 原片没有名字。只在换片或重载后匹配对象身份，兼容方向片段与缺档回退。 */
@@ -514,6 +619,9 @@ public final class MechaAnimPresenter {
     private void stopLayers() {
         weapons.clear();
         activeWalk = null;
+        turningInPlace = false;
+        walkStrideScale = 1f;
+        strideInitialized = false;
         sampledCycles = Map.of();
         sampledCycle = null;
         sampledClip = null;

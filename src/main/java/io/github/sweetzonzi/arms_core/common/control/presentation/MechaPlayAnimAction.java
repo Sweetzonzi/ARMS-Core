@@ -7,11 +7,13 @@ import cn.solarmoon.spark_core.animation.anim.origin.OAnimation;
 import cn.solarmoon.spark_core.animation.state.MultiAnimStateMachine;
 import cn.solarmoon.spark_core.state_machine.graph.StateAction;
 import cn.solarmoon.spark_core.state_machine.graph.StateGraphController;
+import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import com.mojang.serialization.MapCodec;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import kotlin.Unit;
 import kotlin.jvm.JvmClassMappingKt;
+import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
@@ -40,6 +42,11 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  */
 public final class MechaPlayAnimAction implements StateAction {
 
+    /** 从待机重新起步时注入的归一化起始相位 {@code [0, 1)}，使上次承重/落稳腿进入支撑段、另一条腿先迈出。 */
+    static final StateVariableKey<Float> RESUME_PHASE = new StateVariableKey<>(
+            ResourceLocation.fromNamespaceAndPath("arms_core", "walk_resume_phase"),
+            JvmClassMappingKt.getKotlinClass(Float.class), 0f);
+
     /** 默认片段。步行状态按局部速度选择方向片段，缺片的目标使用默认片段。 */
     private final String animationName;
 
@@ -66,14 +73,26 @@ public final class MechaPlayAnimAction implements StateAction {
             return;
         }
 
-        boolean directional = machine.getStateMachineGraph() == MechaPresentationGraphs.STAND
+        boolean standGraph = machine.getStateMachineGraph() == MechaPresentationGraphs.STAND;
+        boolean directional = standGraph
                 && (animationName.equals(MechaAnimPreset.WALK) || animationName.equals(MechaAnimPreset.RUN));
+        boolean walkMove = standGraph
+                && (animationName.equals(MechaAnimPreset.WALK)
+                || animationName.equals(MechaAnimPreset.RUN)
+                || animationName.equals(MechaAnimPreset.SPRINT));
+        boolean turnable = standGraph
+                && (animationName.equals(MechaAnimPreset.IDLE) || walkMove);
+        var turn = turnable ? TurnInPlace.current(machine) : TurnInPlace.NONE;
         var direction = directional ? WalkDirection.current(machine) : WalkDirection.FORWARD;
+        float resumePhase = walkMove && turn == TurnInPlace.NONE ? machine.getVariables().get(RESUME_PHASE) : 0f;
         for (IAnimatable<?> target : machine.getAnimTargets()) {
-            OAnimation animation = direction == WalkDirection.FORWARD ? null : movement(machine, target, direction.clip);
+            OAnimation animation = turn != TurnInPlace.NONE ? movement(machine, target, turn.clip) : null;
+            if (animation == null && direction != WalkDirection.FORWARD) animation = movement(machine, target, direction.clip);
             if (animation == null) animation = resolveClip(machine, target, animationName);
             if (animation == null) continue;
-            machine.getActiveAnimInstances().add(play(machine, target, animation, blendIn, blendOut, 0));
+            float startTime = resumePhase > 0f && animation.getAnimationLength() > 0f
+                    ? (resumePhase - (float) Math.floor(resumePhase)) * animation.getAnimationLength() : 0f;
+            machine.getActiveAnimInstances().add(play(machine, target, animation, blendIn, blendOut, startTime));
         }
     }
 
@@ -150,9 +169,46 @@ public final class MechaPlayAnimAction implements StateAction {
         String node = stand.getCurrentNode().getName();
         var name = MechaAnimPreset.animationOf(Posture.STAND, node);
         if (name == null || node.equals("drive_jump_end")) return;
+        if (TurnInPlace.supportsNode(node) && (node.equals("idle") || TurnInPlace.current(stand) != TurnInPlace.NONE)) {
+            var turn = TurnInPlace.current(stand);
+            changeTurn(stand, turn, turn);
+            return;
+        }
         var direction = node.equals("move") || node.equals("creep")
                 ? WalkDirection.current(stand) : WalkDirection.FORWARD;
         changeWalk(stand, direction, direction, name);
+    }
+
+    /** 每个部件独立回退到当前步态/方向片段。缺转向片段的部件保留原实例，左右互切时对齐支撑脚相位。 */
+    static void changeTurn(MultiAnimStateMachine machine, TurnInPlace from, TurnInPlace to) {
+        String node = machine.getCurrentNode().getName();
+        String baseName = MechaAnimPreset.animationOf(Posture.STAND, node);
+        if (baseName == null) return;
+        boolean directional = node.equals("creep") || node.equals("move");
+        WalkDirection direction = directional ? WalkDirection.current(machine) : WalkDirection.FORWARD;
+        var active = machine.getActiveAnimInstances();
+        for (int i = 0; i < active.size(); i++) {
+            AnimInstance old = active.get(i);
+            var target = old.getHolder();
+            OAnimation fallback = direction == WalkDirection.FORWARD ? null : movement(machine, target, direction.clip);
+            if (fallback == null) fallback = resolveClip(machine, target, baseName);
+            OAnimation clip = to == TurnInPlace.NONE ? fallback : movement(machine, target, to.clip);
+            if (clip == null) clip = fallback;
+            if (clip == null || clip == old.getOrigin()) continue;
+
+            float time = 0f;
+            if (from == to || (from != TurnInPlace.NONE && to != TurnInPlace.NONE)) {
+                float length = old.getOrigin().getAnimationLength();
+                float phase = length > 0 ? old.getTime() / length : 0f;
+                if (from != to) phase += 0.5f;
+                time = (phase - (float) Math.floor(phase)) * clip.getAnimationLength();
+            }
+            float blend = 0.12f;
+            old.setWeight(old.getCurrentWeight());
+            old.setOutTransitionTime(blend);
+            old.exit();
+            active.set(i, play(machine, target, clip, blend, MechaAnimPreset.POSTURE_BLEND_SECONDS, time));
+        }
     }
 
     /** 每个部件独立回退到正走。相同片段保留原实例，换片时对齐摆动脚和归一化步相。 */

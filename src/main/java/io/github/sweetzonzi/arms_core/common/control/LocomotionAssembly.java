@@ -119,35 +119,50 @@ public final class LocomotionAssembly {
     }
 
     private record Foot(Node knee, Support support, boolean wheel, LegIk ik) {}
+    private record FrameGaitData(Map<String, WalkCycle> cycles, Map<String, org.joml.Vector2f> restOffsets) {
+        static final FrameGaitData EMPTY = new FrameGaitData(Map.of(), Map.of());
+    }
     private final List<Foot> feet = new ArrayList<>();
+    private final FootGaitCoordinator footGait = new FootGaitCoordinator();
+    private final List<FootGaitCoordinator.FootInput> standingInputs = new ArrayList<>();
+    /** 最近一次在步行或停步收步中处于摆动/落稳的腿挂点名，供下次从 idle 起步对齐起始半周期。 */
+    private @Nullable String lastSwungHip;
     // 仅保留已发布素体的共享数据，值中没有部件、世界或物理对象。
-    private static final Map<ArmsFrame, Map<String, WalkCycle>> FRAME_CYCLES =
+    private static final Map<ArmsFrame, FrameGaitData> FRAME_GAIT_DATA =
             Collections.synchronizedMap(new IdentityHashMap<>());
     private volatile Map<String, WalkCycle> walkCycles = Map.of();
 
-    public static void clearFrameCycles() { FRAME_CYCLES.clear(); }
+    public static void clearFrameCycles() { FRAME_GAIT_DATA.clear(); }
 
     /** 按实际播放片段名查询，缺片或无法推断时没有条目。 */
     public Map<String, WalkCycle> walkCycles() { return walkCycles; }
 
+    /** 最近一次在步行或停步收步中摆动落稳的腿挂点名，供起步时选择另一条腿先迈出。 */
+    public @Nullable String lastSwungHip() { return lastSwungHip; }
+
     /** 装配加载完成时调用，已入场的身体仅在物理线程重载。一次发布整份结果。 */
     public void loadWalkCycles(@Nullable ArmsFrame template) {
         try {
-            walkCycles = template == null ? buildWalkCycles()
-                    : FRAME_CYCLES.computeIfAbsent(template, ignored -> buildWalkCycles());
+            var data = template == null ? buildGaitData()
+                    : FRAME_GAIT_DATA.computeIfAbsent(template, ignored -> buildGaitData());
+            walkCycles = data.cycles();
+            for (var foot : feet) {
+                var rest = data.restOffsets().get(foot.ik.hipName());
+                if (rest != null) foot.ik.setRestOffset(rest.x, rest.y);
+            }
         } catch (RuntimeException error) {
             walkCycles = Map.of();
             ARMS.LOGGER.warn("无法绑定步态分析所需的腿部关节", error);
         }
     }
 
-    private Map<String, WalkCycle> buildWalkCycles() {
-        if (root == null || feet.isEmpty()) return Map.of();
+    private FrameGaitData buildGaitData() {
+        if (root == null || feet.isEmpty()) return FrameGaitData.EMPTY;
         var legs = new ArrayList<WalkCycleLoader.Leg>();
         for (var foot : feet) {
             if (!LocomotionMode.WALK.availableIn(foot.support.modes)) continue;
             var chain = foot.ik.bindChain(false);
-            if (chain == null) return Map.of();
+            if (chain == null) return FrameGaitData.EMPTY;
             var shapes = new ArrayList<SupportShape>();
             for (var support : supports) {
                 if (support.node == foot.support.node && LocomotionMode.WALK.availableIn(support.modes)) {
@@ -156,7 +171,10 @@ public final class LocomotionAssembly {
             }
             legs.add(new WalkCycleLoader.Leg(foot.ik, chain, foot.knee.subPart, shapes));
         }
-        return legs.isEmpty() ? Map.of() : WalkCycleLoader.load(root.subPart, legs);
+        if (legs.isEmpty()) return FrameGaitData.EMPTY;
+        return new FrameGaitData(
+                WalkCycleLoader.load(root.subPart, legs),
+                WalkCycleLoader.sampleRestOffsets(root.subPart, legs));
     }
 
     /** 按部件归组，多个支持轮分摊同一条腿的出力，力臂取有效轮心的平均值。 */
@@ -207,6 +225,9 @@ public final class LocomotionAssembly {
         supports.clear();
         wheelLegs.clear();
         feet.clear();
+        footGait.clear();
+        standingInputs.clear();
+        lastSwungHip = null;
         walkCycles = Map.of();
         order = new Node[tree.order().size()];
         for (var source : tree.order()) {
@@ -283,6 +304,12 @@ public final class LocomotionAssembly {
     boolean hasFeet() { return !feet.isEmpty(); }
 
     void prepareFeet(LegIk.Frame frame, boolean enabled) {
+        if (!enabled || frame.mode != LocomotionMode.WALK) {
+            footGait.clear();
+            lastSwungHip = null;
+        } else if (!frame.plant) {
+            footGait.onMoving();
+        }
         for (int i = 0; i < feet.size(); i++) {
             var foot = feet.get(i);
             var support = foot.support;
@@ -294,7 +321,37 @@ public final class LocomotionAssembly {
     }
 
     public void submitFootTargets(SkeletonInstance rig) {
+        LegIk.Frame standingFrame = null;
+        for (int i = 0; i < feet.size(); i++) {
+            var ik = feet.get(i).ik;
+            if (ik.isWalkStandingRequested()) {
+                standingFrame = ik.currentFrame();
+                break;
+            }
+        }
+        if (standingFrame != null) {
+            while (standingInputs.size() < feet.size()) standingInputs.add(new FootGaitCoordinator.FootInput());
+            if (standingInputs.size() > feet.size()) standingInputs.subList(feet.size(), standingInputs.size()).clear();
+            for (int i = 0; i < feet.size(); i++) {
+                feet.get(i).ik.prepareStandingInput(rig, standingInputs.get(i));
+            }
+            footGait.advanceStanding(standingInputs, standingFrame.dt, standingFrame.ground);
+            int settled = footGait.lastSwungIndex();
+            if (settled >= 0 && settled < feet.size()) {
+                lastSwungHip = feet.get(settled).ik.hipName();
+            }
+            for (int i = 0; i < feet.size(); i++) {
+                feet.get(i).ik.applyStandingState(rig, footGait.state(i));
+            }
+            return;
+        }
         for (int i = 0; i < feet.size(); i++) feet.get(i).ik.submitTarget(rig);
+        if (feet.size() == 2) {
+            boolean locked0 = feet.get(0).ik.isWalkLocked();
+            boolean locked1 = feet.get(1).ik.isWalkLocked();
+            if (locked0 && !locked1) lastSwungHip = feet.get(1).ik.hipName();
+            else if (locked1 && !locked0) lastSwungHip = feet.get(0).ik.hipName();
+        }
     }
 
     public void evaluateFeet(SkeletonInstance rig) {

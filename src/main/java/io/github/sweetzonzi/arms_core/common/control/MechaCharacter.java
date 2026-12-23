@@ -705,7 +705,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean turningInPlace = presenter != null && presenter.isTurningInPlace();
         idleFeet = enabled && !driving && standing && !inputHasMove && !turningInPlace
                 && getHSpeed() < (idleFeet ? 0.20f : 0.10f);
-        boolean walkGait = gait == Gait.CREEP || gait == Gait.JOG || gait == Gait.SPRINT;
+        boolean walkGait = gait == Gait.CREEP || gait == Gait.JOG || gait == Gait.SPRINT || gait == Gait.DRIFT;
         boolean walking = enabled && !driving && standing && !idleFeet && walkGait
                 && presenter != null && presenter.hasActiveWalk();
         boolean hasWalkPrediction = walking && walkPredictionVelocity(legFrame.walkVelocity);

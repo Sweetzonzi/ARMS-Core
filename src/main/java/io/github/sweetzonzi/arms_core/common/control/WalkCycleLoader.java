@@ -17,6 +17,7 @@ import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
+import org.joml.Vector2f;
 import org.joml.Vector3f;
 
 import java.util.ArrayList;
@@ -57,21 +58,91 @@ final class WalkCycleLoader {
         return Map.copyOf(result);
     }
 
+    /**
+     * 提取各腿在静立姿态（优先 {@code idle} 第 0 帧，缺失或含动态表达式时回退绑定零姿态）下
+     * 相对根质心的水平偏移（模型局部系：+X 向右、+Z 向后，与 {@link WalkCycle.Sample} 一致）。
+     */
+    static Map<String, Vector2f> sampleRestOffsets(SubPart root, List<Leg> legs) {
+        var idle = new WalkCycleLoader().sampleStaticPose(root, legs, IDLE);
+        if (idle != null) return idle;
+        return new WalkCycleLoader().sampleBindPose(legs);
+    }
+
     private final Map<AbstractPart<?>, AnimInstance> clips = new IdentityHashMap<>();
     private final Map<OAnimation, Map<String, KeyAnimData[]>> tracks = new IdentityHashMap<>();
     private int index;
     private boolean dynamic;
 
     private boolean bind(SubPart node, String name, float period) {
+        return bind(node, name, period, true);
+    }
+
+    private boolean bind(SubPart node, String name, float period, boolean requireLoop) {
         var part = node.part;
         if (clips.containsKey(part)) return true;
         var set = OAnimationSet.getOrNull(part.getAnimationSetKey());
         var clip = set == null ? null : set.getAnimation(name);
-        if (clip == null || clip.getLoop() != Loop.TRUE || !Float.isFinite(clip.getAnimationLength())
-                || clip.getAnimationLength() <= 0 || (period > 0 && clip.getAnimationLength() != period)) return false;
+        if (clip == null) return false;
+        if (requireLoop && (clip.getLoop() != Loop.TRUE || !Float.isFinite(clip.getAnimationLength())
+                || clip.getAnimationLength() <= 0 || (period > 0 && clip.getAnimationLength() != period))) {
+            return false;
+        }
         clips.put(part, new AnimInstance(part, clip));
         tracks.computeIfAbsent(clip, ignored -> new HashMap<>());
         return true;
+    }
+
+    @Nullable
+    private Map<String, Vector2f> sampleStaticPose(SubPart root, List<Leg> legs, String name) {
+        if (!bind(root, name, 0f, false)) return null;
+        for (var leg : legs) if (!bind(leg.knee, name, 0f, false)) return null;
+        index = 0;
+        var rootPose = new RootBonePose();
+        var r = rootPose.sample(root, bone -> localAtZero(root, bone)).getRotation();
+        var transform = new Matrix4f();
+        var rotation = new org.joml.Quaternionf(r.getX(), r.getY(), r.getZ(), r.getW());
+        var tip = new Vector3f();
+        BiFunction<SubPart, String, KeyAnimData> pose = this::localAtZero;
+        var result = new HashMap<String, Vector2f>();
+        for (var leg : legs) {
+            transform.rotation(rotation);
+            leg.chain.composeAnimation(transform, pose);
+            if (dynamic || !transform.isFinite()) return null;
+            leg.ik.transformTip(transform, tip);
+            if (!tip.isFinite()) return null;
+            result.put(leg.ik.hipName(), new Vector2f(tip.x, tip.z));
+        }
+        return Map.copyOf(result);
+    }
+
+    private Map<String, Vector2f> sampleBindPose(List<Leg> legs) {
+        var transform = new Matrix4f();
+        var tip = new Vector3f();
+        BiFunction<SubPart, String, KeyAnimData> neutral = (n, b) -> null;
+        var result = new HashMap<String, Vector2f>();
+        for (var leg : legs) {
+            transform.identity();
+            leg.chain.composeAnimation(transform, neutral);
+            if (!transform.isFinite()) continue;
+            leg.ik.transformTip(transform, tip);
+            if (tip.isFinite()) result.put(leg.ik.hipName(), new Vector2f(tip.x, tip.z));
+        }
+        return Map.copyOf(result);
+    }
+
+    @Nullable
+    private KeyAnimData localAtZero(SubPart node, String bone) {
+        var instance = clips.get(node.part);
+        if (instance == null) return null;
+        var clip = instance.getOrigin();
+        var track = clip.getBoneAnimation(bone);
+        if (track == null || !track.getHasTransform()) return null;
+        if (!constant(track.getRotation()) || !constant(track.getPosition()) || !constant(track.getScale())) {
+            dynamic = true;
+            return null;
+        }
+        return new KeyAnimData(vec(track.getAnimPosAt(0f, instance)), vec(track.getAnimRotAt(0f, instance)),
+                vec(track.getAnimScaleAt(0f, instance)));
     }
 
     /** 只展开根、髋、膝挂点用到的轨道。静态动画集可由不同部件共享。 */

@@ -122,6 +122,11 @@ public final class WalkCycleGameTest {
         runStairTraversal(helper, 229, false, true);
     }
 
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void walkStopsOnStairsWithSettlingStep(GameTestHelper helper) {
+        runStairStop(helper, 261);
+    }
+
     private static void runStairTraversal(GameTestHelper helper, int startX, boolean slowWalk, boolean sprint) {
         var level = helper.getLevel();
         var physics = SparkLevel.getPhysicsLevel(level);
@@ -260,6 +265,135 @@ public final class WalkCycleGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
                 .thenExecute(new Trace()::schedule)
                 .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待上下楼梯行走完成"))
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(finished.join().isEmpty(), finished.join());
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                        saved.forEach(level::setBlockAndUpdate);
+                    }
+                }).thenSucceed();
+    }
+
+    private static void runStairStop(GameTestHelper helper, int startX) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular"), new Transform());
+        var start = new BlockPos(startX, 180, 67);
+        var saved = new HashMap<BlockPos, BlockState>();
+        int[] halfLevels = {0, 0, 1, 2, 3, 4, 4, 4};
+        for (int x = -1; x <= 1; x++) {
+            for (int i = 0; i < halfLevels.length; i++) {
+                int z = i - 1;
+                int h = halfLevels[i];
+                int fullBlocks = h / 2;
+                boolean topSlab = (h & 1) == 1;
+                for (int y = -1; y <= 2; y++) {
+                    var pos = start.offset(x, y, z);
+                    saved.putIfAbsent(pos, level.getBlockState(pos));
+                    BlockState state;
+                    if (y < fullBlocks) state = Blocks.STONE.defaultBlockState();
+                    else if (y == fullBlocks && topSlab) {
+                        state = Blocks.STONE_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.BOTTOM);
+                    } else state = Blocks.AIR.defaultBlockState();
+                    level.setBlockAndUpdate(pos, state);
+                }
+            }
+        }
+        var host = helper.makeMockPlayer(GameType.CREATIVE);
+        var spawn = new Vector3f(start.getX() + 0.5f,
+                start.getY() + core.getControlAttr().height() / 2f,
+                start.getZ() + 0.5f);
+        var terrain = physics.getTerrainManager();
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+        var finished = new CompletableFuture<String>();
+        var walk = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).tryWalk(true).build();
+        var idle = MechaConditionSnapshot.builder().build();
+        class Trace {
+            int step, stopStep = -1, steadyBothPlanted, settlingSwings, doubleFloating;
+            float peakPhysicalYError, lastRootY = Float.NaN;
+
+            void schedule() {
+                physics.submitDelayedTask(PPhase.POST, 1, () -> {
+                    try {
+                        sample();
+                        if (!finished.isDone()) schedule();
+                    } catch (RuntimeException | Error error) {
+                        finished.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            }
+
+            void sample() {
+                step++;
+                if (step == 50) core.writeConditionSnapshot(walk);
+                if (step < 50) return;
+                var body = core.getBody();
+                var root = core.getRootSubPart().body.getPhysicsLocation(null);
+                if (!Float.isFinite(root.y) || (Float.isFinite(lastRootY) && Math.abs(root.y - lastRootY) > 0.15f)) {
+                    finished.complete("楼梯停步身体突跳 step=" + step + " root=" + root + " prevY=" + lastRootY);
+                    return;
+                }
+                lastRootY = root.y;
+                if (!body.isSupported()) {
+                    finished.complete("楼梯停步意外离地 step=" + step + " root=" + root);
+                    return;
+                }
+                float ground = body.getGroundY() - start.getY();
+                if (stopStep < 0 && ground >= 0.99f && root.z > spawn.z + 2.6f) {
+                    core.writeConditionSnapshot(idle);
+                    stopStep = step;
+                }
+                if (stopStep >= 0) {
+                    var feet = core.getMechaControl().getLocomotion().footSamples();
+                    int sinceStop = step - stopStep;
+                    if (sinceStop >= 15 && sinceStop <= 80) {
+                        long lockedCount = feet.stream().filter(f -> f.locked() && f.weight() > 0.5f).count();
+                        long swingCount = feet.stream().filter(f -> !f.locked() && f.weight() > 0.5f).count();
+                        if (swingCount >= 1) settlingSwings++;
+                        if (lockedCount == 0 && swingCount >= 2) doubleFloating++;
+                    }
+                    if (sinceStop >= 80 && body.getPlantedLegCount() == 2) {
+                        steadyBothPlanted++;
+                        for (var f : feet) {
+                            if (Float.isFinite(f.targetY())) {
+                                peakPhysicalYError = Math.max(peakPhysicalYError, Math.abs(f.physicalY() - f.targetY()));
+                            }
+                        }
+                    }
+                    if (sinceStop >= 140) {
+                        var report = "stopStep=" + stopStep + " ground=" + ground
+                                + " settlingSwings=" + settlingSwings
+                                + " doubleFloating=" + doubleFloating
+                                + " steadyBothPlanted=" + steadyBothPlanted
+                                + " peakPhysY=" + peakPhysicalYError + " " + feet;
+                        ARMS.LOGGER.info("[StairStop] {}", report);
+                        boolean ok = doubleFloating == 0 && steadyBothPlanted >= 40 && peakPhysicalYError < 0.025f;
+                        finished.complete(ok ? "" : report);
+                    }
+                } else if (step >= 600) {
+                    finished.complete("未在规定步数内走到楼梯中段 z=" + (root.z - spawn.z) + " ground=" + ground);
+                }
+            }
+        }
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(start.below());
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待楼梯路面更新");
+                })
+                .thenExecute(() -> {
+                    host.setPos(spawn.x, start.getY(), spawn.z);
+                    ArmsCore.bindHostOf(host, core);
+                    MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+                    MechaCoreRegistry.enterPhysicsSpace(core, spawn);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
+                .thenExecute(new Trace()::schedule)
+                .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待楼梯中途停步收步完成"))
                 .thenExecute(() -> {
                     try {
                         helper.assertTrue(finished.join().isEmpty(), finished.join());

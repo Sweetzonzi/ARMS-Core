@@ -31,6 +31,9 @@ public final class MechaAnimPreset {
 
     /** STAND 静止 */
     public static final String IDLE = "idle";
+    /** STAND 步行原地转向 */
+    public static final String TURN_LEFT = "turn_left";
+    public static final String TURN_RIGHT = "turn_right";
     /** STAND 慢速 */
     public static final String WALK = "walk";
     public static final String WALK_BACK = "walk_back";

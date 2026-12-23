@@ -56,7 +56,7 @@ enum WalkDirection {
         WalkDirection next = select(velocity.x(), velocity.z(), moving && !reset ? previous : null);
         if (next == previous) return;
         v.set(DIRECTION, next);
-        if (moving) MechaPlayAnimAction.changeWalk(stand, previous, next,
+        if (moving && TurnInPlace.current(stand) == TurnInPlace.NONE) MechaPlayAnimAction.changeWalk(stand, previous, next,
                 v.get(IS_JOGGING) ? MechaAnimPreset.RUN : MechaAnimPreset.WALK);
     }
 }

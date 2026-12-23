@@ -34,6 +34,8 @@ class MechaPresentationPresetTest {
             "spark_modules/arms_core.builtin/arms_core/animations/frame/bmpt/bmpt_main.animation.json";
     private static final String REGULAR_DRIVE_ANIMATIONS =
             "spark_modules/arms_core.builtin/arms_core/animations/part/regular/drive.animation.json";
+    private static final String REGULAR_DIRECTIONAL_ANIMATIONS =
+            "spark_modules/arms_core.builtin/arms_core/animations/part/regular/directional.animation.json";
 
     // ==========================================
     // 枚举 ↔ MoLang 名
@@ -130,6 +132,12 @@ class MechaPresentationPresetTest {
         for (String name : List.of(MechaAnimPreset.DRIVE_JUMP_START,
                 MechaAnimPreset.DRIVE_JUMP_LOOP, MechaAnimPreset.DRIVE_JUMP_END)) {
             assertTrue(driveKeys.contains(name), "Regular 的 DRIVE 动画集中没有片段 " + name);
+        }
+
+        Set<String> directionalKeys = readAnimationKeys(REGULAR_DIRECTIONAL_ANIMATIONS);
+        for (String name : List.of(MechaAnimPreset.WALK_BACK, MechaAnimPreset.WALK_LEFT, MechaAnimPreset.WALK_RIGHT,
+                MechaAnimPreset.TURN_LEFT, MechaAnimPreset.TURN_RIGHT)) {
+            assertTrue(directionalKeys.contains(name), "Regular 的方向动画集中没有片段 " + name);
         }
     }
 

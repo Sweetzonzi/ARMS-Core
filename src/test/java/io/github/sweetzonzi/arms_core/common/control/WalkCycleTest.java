@@ -58,4 +58,40 @@ class WalkCycleTest {
         assertTrue(Float.isNaN(CYCLE.predictLanding(FOOT, 0.5f, 1, 0, 0, 0, out)));
         assertEquals(new Vector2f(4, 5), out);
     }
+
+    @Test
+    void playbackRateRetainsMinFloorWhileDrivingAndCoastsToZeroWhileDrifting() {
+        assertEquals(0.35f, CYCLE.playbackRate(0.1, true), 1e-6f);
+        assertEquals(0.35f, CYCLE.playbackRate(0.0, true), 1e-6f);
+        assertEquals(0.05f, CYCLE.playbackRate(0.1, false), 1e-6f);
+        assertEquals(0.0f, CYCLE.playbackRate(0.0, false), 1e-6f);
+        assertEquals(2.0f, CYCLE.playbackRate(10.0, false), 1e-6f);
+    }
+
+    @Test
+    void strideScalePreservesCruisingShrinksOnLowSpeedAndDriftAndCapsOverspeed() {
+        // 主动常规速度段 [0.35, 2.0] * 2.0 m/s 保持 1.0 原片步幅
+        assertEquals(1.0f, CYCLE.strideScale(0.7, true), 1e-6f);
+        assertEquals(1.0f, CYCLE.strideScale(2.0, true), 1e-6f);
+        assertEquals(1.0f, CYCLE.strideScale(4.0, true), 1e-6f);
+        // 主动低速/顶墙：walkRate(0.35) * strideScale == speed / naturalSpeed
+        assertEquals(0.5f, CYCLE.strideScale(0.35, true), 1e-6f);
+        assertEquals(0.0f, CYCLE.strideScale(0.0, true), 1e-6f);
+        // 超速：温和微扩且上限 1.15
+        assertEquals(1.1f, CYCLE.strideScale(4.4, true), 1e-6f);
+        assertEquals(WalkCycle.MAX_STRIDE_SCALE, CYCLE.strideScale(10.0, true), 1e-6f);
+        // DRIFT 减速：低于 0.75 * naturalSpeed 平滑收缩向 0
+        assertEquals(1.0f, CYCLE.strideScale(1.5, false), 1e-6f);
+        assertEquals(0.5f, CYCLE.strideScale(0.75, false), 1e-6f);
+        assertEquals(0.0f, CYCLE.strideScale(0.0, false), 1e-6f);
+    }
+
+    @Test
+    void predictLandingScalesLandingOffsetAroundRestPosition() {
+        // TIP = (0.1, -1, -0.2), rest = (0.1, 0.0), strideScale = 0.5 -> lx = 0.1, lz = -0.1
+        var out = new Vector2f();
+        assertEquals(0.25f, CYCLE.predictLanding(FOOT, 0.5f, 1f, 1f, 0.5f, 0.1f, 0f, 0f, 0, 2, out), 1e-6f);
+        assertEquals(-0.1f, out.x, 1e-6f);
+        assertEquals(0.6f, out.y, 1e-6f);
+    }
 }

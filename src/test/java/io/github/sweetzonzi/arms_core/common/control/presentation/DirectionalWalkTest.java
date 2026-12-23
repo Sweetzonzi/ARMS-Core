@@ -53,7 +53,8 @@ class DirectionalWalkTest {
             }
         }
         for (var direction : values()) assertNotNull(clips.get(direction.clip), direction.clip);
-        for (String name : List.of("run", "sprint", "drive_walk", "drive_run", "drive_sprint")) {
+        for (String name : List.of("run", "sprint", "turn_left", "turn_right",
+                "drive_walk", "drive_run", "drive_sprint")) {
             assertNotNull(clips.get(name), name);
         }
     }
@@ -90,7 +91,8 @@ class DirectionalWalkTest {
     private final MultiAnimStateMachine stand = new MultiAnimStateMachine(MechaPresentationGraphs.STAND,
             List.of(regular, forwardOnly), () -> context, null, null, MechaAnimGroups.LOCOMOTION, Map.of(), vars, null) {
         @Override public OAnimation findAnimation(IAnimatable<?> target, String name) {
-            if (target == forwardOnly && (name.startsWith("walk_") || name.contains("combat_") || name.endsWith("sprint"))) return null;
+            if (target == forwardOnly && (name.startsWith("walk_") || name.startsWith("turn_")
+                    || name.contains("combat_") || name.endsWith("sprint"))) return null;
             return clips.get(name);
         }
     };
@@ -108,14 +110,38 @@ class DirectionalWalkTest {
     private OperatorMode mode = OperatorMode.EXPLORE;
 
     private void step(float x, float z, MotionEvent... events) {
+        step(x, z, 0f, false, events);
+    }
+
+    private void stepTurn(float yawSpeed, boolean reset) {
+        step(0, 0, yawSpeed, reset);
+    }
+
+    private void step(float x, float z, float yawSpeed, boolean reset, MotionEvent... events) {
         var previous = stand.getCurrentNode();
         context.setWorldVelocity(x, 0, z, 0);
-        WalkDirection.advance(stand, context, false);
+        context.setMotion((float) Math.hypot(x, z), 0f);
+        context.setFacing(0, yawSpeed);
+        TurnInPlace previousTurn = TurnInPlace.current(stand);
+        TurnInPlace nextTurn = TurnInPlace.update(stand, context, 1f / 60, reset);
+        WalkDirection.advance(stand, context, reset);
         stand.progress(1f / 60);
-        if (previous == stand.getCurrentNode() && mode != vars.get(OPERATOR_MODE)) {
+        boolean stayed = previous == stand.getCurrentNode();
+        OperatorMode currentMode = vars.get(OPERATOR_MODE);
+        if (stayed && TurnInPlace.supportsNode(previous.getName())
+                && (nextTurn != previousTurn
+                || (currentMode != mode && (previous.getName().equals("idle") || nextTurn != TurnInPlace.NONE)))) {
+            MechaPlayAnimAction.changeTurn(stand, previousTurn, nextTurn);
+        } else if (stayed && mode != currentMode) {
             MechaPlayAnimAction.refreshGround(stand);
         }
-        mode = vars.get(OPERATOR_MODE);
+        if (TurnInPlace.supportsNode(stand.getCurrentNode().getName()) && nextTurn != TurnInPlace.NONE) {
+            float rate = TurnInPlace.playbackRate(yawSpeed);
+            for (var anim : stand.getActiveAnimInstances()) {
+                if (TurnInPlace.isTurnClip(stand, anim, nextTurn)) anim.setSpeed(rate);
+            }
+        }
+        mode = currentMode;
         hold.progress(1f / 60);
         weapons.advance(hold, List.of(events), false);
         dodge.progress(1f / 60);
@@ -459,5 +485,177 @@ class DirectionalWalkTest {
         vars.set(LOCOMOTION_MODE, LocomotionMode.WALK);
         step(0, 0);
         active("run");
+    }
+
+    @Test
+    void idleTurnInPlaceUsesHysteresisPhaseAlignmentRateAndFallback() {
+        start(Gait.IDLE);
+        stepTurn(0f, false);
+        assertEquals("idle", stand.getCurrentNode().getName());
+        var initialIdle = stand.getActiveAnimInstances().getFirst();
+        var fallbackIdle = stand.getActiveAnimInstances().getLast();
+        assertSame(clips.get("idle"), initialIdle.getOrigin());
+        assertSame(clips.get("idle"), fallbackIdle.getOrigin());
+
+        // 低于进入阈值不触发转向。
+        stepTurn(-30f, false);
+        assertSame(initialIdle, stand.getActiveAnimInstances().getFirst());
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
+
+        // 左转（负角速度）切入 turn_left，缺片目标保留原 idle 实例且不改速度。
+        stepTurn(-90f, false);
+        var left = stand.getActiveAnimInstances().getFirst();
+        assertSame(clips.get("turn_left"), left.getOrigin());
+        assertSame(fallbackIdle, stand.getActiveAnimInstances().getLast());
+        assertEquals(TurnInPlace.playbackRate(-90f), left.getSpeed(), 1e-5f);
+        assertEquals(1f, fallbackIdle.getSpeed(), 1e-5f);
+        assertTrue(TurnInPlace.isTurnClip(stand, left, TurnInPlace.LEFT));
+        assertFalse(TurnInPlace.isTurnClip(stand, fallbackIdle, TurnInPlace.LEFT));
+
+        // 保持时间过后，角速度仍在迟滞区 [-35, -12] 内继续保持左转。
+        for (int i = 0; i < 15; i++) stepTurn(-20f, false);
+        assertSame(left, stand.getActiveAnimInstances().getFirst());
+        assertEquals(TurnInPlace.MIN_PLAYBACK_RATE, left.getSpeed(), 1e-5f);
+
+        // 直接反打右转：对齐另一侧支撑脚（偏移 0.5 周期），速度按上限钳位。
+        float phase = left.getTypedTime() / left.getOrigin().getAnimationLength();
+        stepTurn(360f, false);
+        var right = stand.getActiveAnimInstances().getFirst();
+        assertSame(clips.get("turn_right"), right.getOrigin());
+        assertEquals(AnimState.EXIT, left.getState());
+        assertEquals((phase + 0.5f) % 1f, right.getTypedTime() / right.getOrigin().getAnimationLength(), 1e-5f);
+        assertEquals(TurnInPlace.MAX_PLAYBACK_RATE, right.getSpeed(), 1e-5f);
+
+        // 刚换向后角速度立即归零：在最小保持期内继续维持，结束后切回 idle。
+        stepTurn(0f, false);
+        assertSame(right, stand.getActiveAnimInstances().getFirst());
+        for (int i = 0; i < 12; i++) stepTurn(0f, false);
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
+        assertSame(clips.get("idle"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        assertSame(fallbackIdle, stand.getActiveAnimInstances().getLast());
+    }
+
+    @Test
+    void turnInPlaceRespectsEntryExitUnconfirmedAirDriveStunAndCombat() {
+        // 移动停下进入 idle 时若已在转向，首帧直接播 turn_left 而不闪 idle。
+        start(Gait.JOG);
+        step(0, 2);
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.IDLE);
+        stepTurn(-120f, false);
+        assertEquals("idle", stand.getCurrentNode().getName());
+        var left = stand.getActiveAnimInstances().getFirst();
+        assertSame(clips.get("turn_left"), left.getOrigin());
+
+        // 战斗模式叠加持枪层，下肢保持 turn_left 不重启。
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        stepTurn(-120f, false);
+        assertSame(left, stand.getActiveAnimInstances().getFirst());
+        assertSame(clips.get("combat_ready"), hold.getActiveAnimInstances().getFirst().getOrigin());
+        vars.set(OPERATOR_MODE, OperatorMode.EXPLORE);
+
+        // 失地确认窗口内保持 turn_left，不跳回 idle。
+        MechaStateActions.writePostureFlags(vars, Posture.AIR);
+        vars.set(AIR_CONFIRMED, false);
+        stepTurn(0f, false);
+        assertSame(left, stand.getActiveAnimInstances().getFirst());
+
+        // 确认腾空后立即退出并清零转向状态。
+        vars.set(AIR_CONFIRMED, true);
+        stepTurn(-120f, false);
+        assertEquals("inactive", stand.getCurrentNode().getName());
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
+
+        // 回到地面转向中，低速大角度起步先延续 turn_left，提速超过退出门槛后立刻切回 run。
+        MechaStateActions.writePostureFlags(vars, Posture.STAND);
+        vars.set(AIR_CONFIRMED, false);
+        stepTurn(-120f, false);
+        assertSame(clips.get("turn_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.JOG);
+        step(0, 1.0f, -120f, false);
+        assertEquals("move", stand.getCurrentNode().getName());
+        assertSame(clips.get("turn_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        step(0, 3.0f, -120f, false);
+        assertEquals("move", stand.getCurrentNode().getName());
+        assertSame(clips.get("run"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
+
+        // 硬直期间 STAND 留在 idle 节点，但原地转向应退回 idle。
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.IDLE);
+        stepTurn(120f, false);
+        assertSame(clips.get("turn_right"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.STUN);
+        stepTurn(120f, false);
+        assertEquals("idle", stand.getCurrentNode().getName());
+        assertSame(clips.get("idle"), stand.getActiveAnimInstances().getFirst().getOrigin());
+
+        // DRIVE 轮履原地差速转向不播放步行转向动画。
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.IDLE);
+        vars.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        stepTurn(-180f, false);
+        assertEquals("drive_idle", stand.getCurrentNode().getName());
+        assertSame(clips.get("drive_idle"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
+    }
+
+    @Test
+    void lowSpeedStartTurnBlendsIntoWalkRunAndRespectsSpeedAndDurationCaps() {
+        // 静止按 WASD 起步（初速低、转向大）：move 节点在起步窗口先播 turn_right，缺片部件保留 run/walk。
+        start(Gait.IDLE);
+        stepTurn(0f, false);
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.JOG);
+        step(0, 0.2f, 0f, false);
+        var initialRun = stand.getActiveAnimInstances().getFirst();
+        var fallbackWalk = stand.getActiveAnimInstances().getLast();
+        assertSame(clips.get("run"), initialRun.getOrigin());
+        assertSame(clips.get("walk"), fallbackWalk.getOrigin());
+
+        // 随后偏航角速度跨过起步转向阈值，立刻切入 turn_right，缺片部件不受影响。
+        step(0, 0.8f, 180f, false);
+        var startTurn = stand.getActiveAnimInstances().getFirst();
+        assertSame(clips.get("turn_right"), startTurn.getOrigin());
+        assertSame(fallbackWalk, stand.getActiveAnimInstances().getLast());
+
+        // 持续旋转超过起步转向时长上限（0.42s）后退出到对应的方向片段，不再反复重入。
+        for (int i = 0; i < 30; i++) step(1.0f, 0f, 180f, false);
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
+        assertSame(clips.get("walk_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        step(1.0f, 0f, 180f, false);
+        assertSame(clips.get("walk_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
+
+        // 回正直线跑一段时间后再急刹减速过门槛并大角度转向，可再次借用转向片段。
+        step(0, 4.0f, 0f, false);
+        assertSame(clips.get("run"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        step(0, 4.0f, -180f, false);
+        assertSame(clips.get("run"), stand.getActiveAnimInstances().getFirst().getOrigin(), "高速跑动弯道不触发原地转向");
+        step(0, 1.5f, -180f, false);
+        assertSame(clips.get("turn_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
+
+        // 慢走稳态（1.6 m/s）绕圈不触发起步转向。
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.CREEP);
+        step(0, 1.6f, 0f, false);
+        step(0, 1.6f, 180f, false);
+        assertSame(clips.get("walk"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
+
+        // 静止按住冲刺大角度起步同样先借用转向片段，加速后自动切回 sprint。
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.IDLE);
+        stepTurn(0f, false);
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.SPRINT);
+        step(0, 0.6f, -200f, false);
+        assertEquals("sprint", stand.getCurrentNode().getName());
+        assertSame(clips.get("turn_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        step(0, 3.0f, -200f, false);
+        assertSame(clips.get("sprint"), stand.getActiveAnimInstances().getFirst().getOrigin());
+    }
+
+    @Test
+    void resumePhaseStartsWalkAtRequestedHalfCycleOffset() {
+        start(Gait.IDLE);
+        step(0, 0);
+        vars.set(MechaPlayAnimAction.RESUME_PHASE, 0.54f);
+        MechaStateActions.writeGaitPreservingFlags(vars, Gait.CREEP);
+        step(0, 1.0f);
+        var walk = active("walk");
+        assertEquals(0.54f, walk.getTypedTime() / walk.getOrigin().getAnimationLength(), 1e-4f);
     }
 }
