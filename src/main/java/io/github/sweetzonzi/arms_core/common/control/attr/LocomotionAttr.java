@@ -13,11 +13,17 @@ import java.util.Map;
 import java.util.Optional;
 
 /** 单个身体变体授予的运动能力。支撑点名称只在该变体内有效。 */
-public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk, Optional<Drive> drive) {
-    public static final LocomotionAttr NONE = new LocomotionAttr(Map.of(), Optional.empty(), Optional.empty());
+public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk, Optional<Drive> drive,
+                             Optional<Skim> skim, Optional<Hover> hover) {
+    public static final LocomotionAttr NONE = new LocomotionAttr(
+            Map.of(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
     public static final LegDriveAttr DEFAULT_LEG = new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f, 350f, 300f);
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "支撑点引用不能为空") : DataResult.success(name));
+
+    public LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk, Optional<Drive> drive) {
+        this(supports, walk, drive, Optional.empty(), Optional.empty());
+    }
 
     /** 指定同一子部件内的命中框，包含该名称下的全部支撑形状。 */
     public record Support(String subPart, String hitBox) {
@@ -71,15 +77,120 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
         ).apply(i, Drive::new));
     }
 
+    /** 悬浮模式（skim 与 hover）共用的平铺水平字段。 */
+    private static MapCodec<HoverHorizontalAttr> horizontalFields(HoverHorizontalAttr defaults) {
+        return RecordCodecBuilder.mapCodec(i -> i.group(
+                FORCE.optionalFieldOf("max_force", defaults.maxForce()).forGetter(HoverHorizontalAttr::maxForce),
+                FORCE.optionalFieldOf("drag_limit", defaults.dragLimit()).forGetter(HoverHorizontalAttr::dragLimit),
+                SPEED.optionalFieldOf("walk_speed", defaults.walkSpeed()).forGetter(HoverHorizontalAttr::walkSpeed),
+                SPEED.optionalFieldOf("jog_speed", defaults.jogSpeed()).forGetter(HoverHorizontalAttr::jogSpeed),
+                SPEED.optionalFieldOf("sprint_speed", defaults.sprintSpeed()).forGetter(HoverHorizontalAttr::sprintSpeed),
+                FORCE.optionalFieldOf("brake_force").forGetter(h -> Float.isNaN(h.brakeForce())
+                        ? Optional.empty() : Optional.of(h.brakeForce())),
+                Codec.floatRange(0f, 1f).optionalFieldOf("brake_assist", defaults.brakeAssist())
+                        .forGetter(HoverHorizontalAttr::brakeAssist),
+                Codec.floatRange(0f, HoverHorizontalAttr.MAX_ALLOWED_TILT_DEGREES)
+                        .optionalFieldOf("max_tilt_angle", defaults.maxTiltAngle())
+                        .forGetter(HoverHorizontalAttr::maxTiltAngle)
+        ).apply(i, (force, drag, walk, jog, sprint, brake, assist, tilt) ->
+                new HoverHorizontalAttr(force, drag, walk, jog, sprint, brake.orElse(Float.NaN), assist, tilt)));
+    }
+
+    /** 单个部件的地效悬浮配置，平铺水平驱动字段。 */
+    public record Skim(List<String> supports, SkimDriveAttr skim) {}
+
+    /** 单个部件的自由悬浮（VTOL）配置，平铺水平驱动字段。 */
+    public record Hover(HoverDriveAttr hover) {}
+
+    private static Codec<Skim> skimCodec() {
+        return RecordCodecBuilder.<RawSkim>create(i -> i.group(
+                NAME.listOf().optionalFieldOf("supports", List.of()).forGetter(RawSkim::supports),
+                FORCE.optionalFieldOf("lift_force", 0f).forGetter(RawSkim::lift),
+                SPEED.optionalFieldOf("hover_height", SkimDriveAttr.DEFAULT_HOVER_HEIGHT).forGetter(RawSkim::hoverH),
+                SPEED.optionalFieldOf("max_height").forGetter(RawSkim::maxH),
+                Codec.BOOL.optionalFieldOf("over_water", SkimDriveAttr.DEFAULT_OVER_WATER).forGetter(RawSkim::water),
+                Codec.floatRange(0f, 1f).optionalFieldOf("underwater_efficiency", SkimDriveAttr.DEFAULT_UNDERWATER_EFFICIENCY)
+                        .forGetter(RawSkim::underwaterEff),
+                horizontalFields(HoverHorizontalAttr.DEFAULT_SKIM).forGetter(RawSkim::horiz)
+        ).apply(i, RawSkim::new)).flatXmap(raw -> {
+            float maxH = raw.maxH().orElse(2f * raw.hoverH());
+            if (maxH < raw.hoverH()) return DataResult.error(() -> "skim 的 max_height 不能小于 hover_height");
+            if (raw.lift() <= 0f && raw.horiz().maxForce() <= 0f) {
+                return DataResult.error(() -> "skim 的 lift_force 与 max_force 不能同时为 0");
+            }
+            return DataResult.success(new Skim(raw.supports(),
+                    new SkimDriveAttr(raw.lift(), raw.hoverH(), maxH, raw.water(), raw.underwaterEff(), raw.horiz())));
+        }, skim -> {
+            var s = skim.skim();
+            return DataResult.success(new RawSkim(skim.supports(), s.liftForce(), s.hoverHeight(),
+                    s.maxHeight() == 2f * s.hoverHeight() ? Optional.empty() : Optional.of(s.maxHeight()),
+                    s.overWater(), s.underwaterEfficiency(), s.horizontal()));
+        });
+    }
+
+    private record RawSkim(List<String> supports, float lift, float hoverH, Optional<Float> maxH,
+                           boolean water, float underwaterEff, HoverHorizontalAttr horiz) {}
+
+    private static Codec<Hover> hoverCodec() {
+        return RecordCodecBuilder.<RawHover>create(i -> i.group(
+                FORCE.optionalFieldOf("lift_force", 0f).forGetter(RawHover::lift),
+                FORCE.optionalFieldOf("down_force", 0f).forGetter(RawHover::down),
+                SPEED.optionalFieldOf("climb_speed", HoverDriveAttr.DEFAULT_CLIMB_SPEED).forGetter(RawHover::climb),
+                SPEED.optionalFieldOf("descent_speed").forGetter(RawHover::descent),
+                Codec.FLOAT.optionalFieldOf("ceiling").forGetter(RawHover::ceiling),
+                HoverDriveAttr.CeilingMode.CODEC.optionalFieldOf("ceiling_mode", HoverDriveAttr.CeilingMode.ALTITUDE)
+                        .forGetter(RawHover::ceilingMode),
+                FORCE.optionalFieldOf("ground_effect_force", 0f).forGetter(RawHover::geForce),
+                FORCE.optionalFieldOf("ground_effect_height", 0f).forGetter(RawHover::geHeight),
+                Codec.floatRange(0f, 1f).optionalFieldOf("underwater_efficiency", HoverDriveAttr.DEFAULT_UNDERWATER_EFFICIENCY)
+                        .forGetter(RawHover::underwaterEff),
+                horizontalFields(HoverHorizontalAttr.DEFAULT_HOVER).forGetter(RawHover::horiz)
+        ).apply(i, RawHover::new)).flatXmap(raw -> {
+            if (raw.lift() <= 0f && raw.horiz().maxForce() <= 0f) {
+                return DataResult.error(() -> "hover 的 lift_force 与 max_force 不能同时为 0");
+            }
+            if (raw.geForce() > 0f && raw.geHeight() <= 0f) {
+                return DataResult.error(() -> "hover 配置 ground_effect_force 时 ground_effect_height 必须为正");
+            }
+            float ceil = raw.ceiling().orElse(Float.POSITIVE_INFINITY);
+            if (Float.isNaN(ceil) || ceil == Float.NEGATIVE_INFINITY) {
+                return DataResult.error(() -> "hover 的 ceiling 必须是有限数值");
+            }
+            if (raw.ceilingMode() == HoverDriveAttr.CeilingMode.AGL && Float.isFinite(ceil) && ceil <= 0f) {
+                return DataResult.error(() -> "hover 在 agl 模式下的 ceiling 必须为正数");
+            }
+            return DataResult.success(new Hover(new HoverDriveAttr(raw.lift(), raw.down(), raw.climb(),
+                    raw.descent().orElse(raw.climb()), ceil, raw.ceilingMode(), raw.geForce(), raw.geHeight(),
+                    raw.underwaterEff(), raw.horiz())));
+        }, hover -> {
+            var h = hover.hover();
+            return DataResult.success(new RawHover(h.liftForce(), h.downForce(), h.climbSpeed(),
+                    h.descentSpeed() == h.climbSpeed() ? Optional.empty() : Optional.of(h.descentSpeed()),
+                    h.hasCeiling() ? Optional.of(h.ceiling()) : Optional.empty(),
+                    h.ceilingMode(), h.groundEffectForce(), h.groundEffectHeight(),
+                    h.underwaterEfficiency(), h.horizontal()));
+        });
+    }
+
+    private record RawHover(float lift, float down, float climb, Optional<Float> descent,
+                            Optional<Float> ceiling, HoverDriveAttr.CeilingMode ceilingMode,
+                            float geForce, float geHeight, float underwaterEff, HoverHorizontalAttr horiz) {}
+
+    private static final Codec<Skim> SKIM_CODEC = skimCodec();
+    private static final Codec<Hover> HOVER_CODEC = hoverCodec();
+
     private static final Codec<LocomotionAttr> CODEC = RecordCodecBuilder.<LocomotionAttr>create(i -> i.group(
             Codec.unboundedMap(NAME, Support.CODEC).optionalFieldOf("supports", Map.of())
                     .forGetter(LocomotionAttr::supports),
             Walk.CODEC.optionalFieldOf("walk").forGetter(LocomotionAttr::walk),
-            Drive.CODEC.optionalFieldOf("drive").forGetter(LocomotionAttr::drive)
+            Drive.CODEC.optionalFieldOf("drive").forGetter(LocomotionAttr::drive),
+            SKIM_CODEC.optionalFieldOf("skim").forGetter(LocomotionAttr::skim),
+            HOVER_CODEC.optionalFieldOf("hover").forGetter(LocomotionAttr::hover)
     ).apply(i, LocomotionAttr::new)).validate(attr -> {
-        if (attr.mask() == 0) return DataResult.error(() -> "locomotion 缺少 walk 或 drive");
+        if (attr.isEmpty()) return DataResult.error(() -> "locomotion 缺少 walk、drive、skim 或 hover");
         for (var refs : List.of(attr.walk.map(Walk::supports).orElse(List.of()),
-                attr.drive.map(Drive::supports).orElse(List.of()))) {
+                attr.drive.map(Drive::supports).orElse(List.of()),
+                attr.skim.map(Skim::supports).orElse(List.of()))) {
             for (var name : refs) {
                 if (!attr.supports.containsKey(name)) return DataResult.error(() -> "未定义支撑点 " + name);
             }
@@ -93,15 +204,23 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
         var legacy = pair.getSecond();
         if (legacy.isEmpty()) return DataResult.success(pair.getFirst().orElse(NONE));
         if (pair.getFirst().isPresent()) return DataResult.error(() -> "不能同时声明 locomotion 和 locomotion_modes");
-        if (legacy.get().contains(LocomotionMode.HOVER)) return DataResult.error(() -> "部件不能通过 locomotion_modes 授予悬浮能力");
+        if (legacy.get().contains(LocomotionMode.HOVER) || legacy.get().contains(LocomotionMode.SKIM)) {
+            return DataResult.error(() -> "部件不能通过 locomotion_modes 授予悬浮能力");
+        }
         return DataResult.success(new LocomotionAttr(Map.of(),
                 legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG)),
                 legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of()))));
-    }, attr -> DataResult.success(Pair.of(attr.mask() == 0 ? Optional.empty() : Optional.of(attr), Optional.empty())));
+    }, attr -> DataResult.success(Pair.of(attr.isEmpty() ? Optional.empty() : Optional.of(attr), Optional.empty())));
+
+    public boolean isEmpty() {
+        return walk.isEmpty() && drive.isEmpty() && skim.isEmpty() && hover.isEmpty();
+    }
 
     public int mask() {
         return (walk.isPresent() ? LocomotionMode.WALK.bit() : 0)
-                | (drive.isPresent() ? LocomotionMode.DRIVE.bit() : 0);
+                | (drive.isPresent() ? LocomotionMode.DRIVE.bit() : 0)
+                | (skim.filter(s -> s.skim().providesLift()).isPresent() ? LocomotionMode.SKIM.bit() : 0)
+                | (hover.filter(h -> h.hover().providesLift()).isPresent() ? LocomotionMode.HOVER.bit() : 0);
     }
 
     public void validate(String variantName, VariantAttr variant) {

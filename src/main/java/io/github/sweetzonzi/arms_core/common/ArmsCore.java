@@ -457,9 +457,11 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         this.controllerSubsystem = MechaControllerSubsystem.requireUnique(corePart);
         this.motionReference = controllerSubsystem.getSubPart();
         if (authoritative) {
+            var physicsLevel = SparkLevel.getPhysicsLevel(level);
             MechaCharacter body = new MechaCharacter(
                     controlAttr,
-                    SparkLevel.getPhysicsLevel(level).getWorld());
+                    physicsLevel.getWorld(),
+                    physicsLevel);
             this.mechaControl = new MechaControl(controlAttr, body);
         } else {
             // 客户端也建编排器，但不给身体：表现层编排（常驻并行动画层、姿态状态机）住在它里面，
@@ -858,7 +860,15 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
                     ? ControllerState.ACTIVE : ControllerState.DISABLED;
             boolean warped = authoritative && positionIntake.applyPendingWarp();
             control.beginPhysicsStep(dt, warped, controllerState);
-            if (authoritative) animationMotion.updateServerInputs(control.getBody(), getRootSubPart().body, dt, warped);
+            if (authoritative) {
+                var body = control.getBody();
+                animationMotion.updateServerInputs(body, getRootSubPart().body, dt, warped);
+                var vel = body.getLinearVelocity(new Vector3f());
+                var loc = body.getPhysicsLocation(new Vector3f());
+                animationMotion.updateHoverPresentation(this, vel.x, vel.y, vel.z,
+                        (float) Math.toDegrees(body.getCurrentYaw()), loc.y,
+                        body.getHoverClearance(), body.isHoverOnWater(), dt);
+            }
             if (bodyAnimation != null) {
                 bodyAnimation.ensureModel();
                 if (authoritative) bodyAnimation.updateServerPosition(control);
@@ -1547,7 +1557,9 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         if (!authoritative) {
             mechaControl.setSyncedHeadRotation(syncedData.get(DATA_HEAD));
             var sample = presentationMotion == null ? null : presentationMotion.presentedMotion();
-            animationMotion.updateClientInputs(sample != null ? sample : MechaMotionInputs.Sample.read(this));
+            var resolved = sample != null ? sample : MechaMotionInputs.Sample.read(this);
+            animationMotion.updateClientInputs(resolved);
+            animationMotion.updateClientHoverPresentation(this, resolved);
         }
         if (bodyAnimation != null) {
             if (!authoritative) bodyAnimation.updateClientPosition();

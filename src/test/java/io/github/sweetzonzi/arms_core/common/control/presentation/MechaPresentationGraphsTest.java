@@ -523,6 +523,34 @@ class MechaPresentationGraphsTest {
      * 这条挡住的是「节点名与映射表的键写岔了」——那种错不会报任何异常，只是该姿态没有动画。
      */
     @Test
+    void skimSelectsGroundStatesCoastAndAirborneFall() {
+        MultiAnimStateMachine stand = start(MechaPresentationGraphs.STAND);
+        MultiAnimStateMachine air = newMachine(MechaPresentationGraphs.AIR);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.SKIM);
+
+        setPosture(Posture.STAND);
+        setGait(Gait.IDLE);
+        stand.progress(DT);
+        assertEquals("skim_idle", nodeOf(stand));
+
+        setGait(Gait.SPRINT);
+        stand.progress(DT);
+        assertEquals("skim_sprint", nodeOf(stand));
+
+        setGait(Gait.DRIFT);
+        stand.progress(DT);
+        assertEquals("skim_coast", nodeOf(stand));
+        assertEquals("skim_idle", MechaAnimPreset.animationOf(Posture.STAND, "skim_coast"));
+
+        setPosture(Posture.AIR);
+        setVertical(Vertical.FALL);
+        stand.progress(DT);
+        air.progress(DT);
+        assertEquals(MechaPresentationGraphs.INACTIVE, nodeOf(stand));
+        assertEquals("fall", nodeOf(air));
+    }
+
+    @Test
     void everyActiveNodeHasAnAnimationMappingAndExactlyOneEntryAction() {
         assertAnimated(MechaPresentationGraphs.STAND, Posture.STAND);
         assertAnimated(MechaPresentationGraphs.AIR, Posture.AIR);

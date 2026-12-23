@@ -155,8 +155,8 @@ public final class MechaPresentationGraphs {
             }
             // 失地确认期间保持原地面动作，避免步态临时回到 IDLE 导致抽动。
             active = all(active, isTrue(IS_STANDING));
-            if (mode == LocomotionMode.DRIVE) {
-                entry.add(new StateTransition(null, "drive_coast", all(active, isTrue(IS_DRIFTING))));
+            if (mode == LocomotionMode.DRIVE || mode == LocomotionMode.SKIM) {
+                entry.add(new StateTransition(null, prefix + "coast", all(active, isTrue(IS_DRIFTING))));
             }
             entry.add(new StateTransition(null, prefix + "sprint", all(active, sprinting)));
             entry.add(new StateTransition(null, prefix + "move", all(active, jogging)));
@@ -168,6 +168,7 @@ public final class MechaPresentationGraphs {
             String prefix = MechaAnimPreset.groundPrefix(mode);
             var stateNames = new ArrayList<>(List.of(prefix + "idle", prefix + "creep", prefix + "move", prefix + "sprint"));
             if (mode == LocomotionMode.DRIVE) stateNames.addAll(List.of("drive_coast", "drive_jump_end"));
+            if (mode == LocomotionMode.SKIM) stateNames.add("skim_coast");
             for (String name : stateNames) {
                 var edges = new ArrayList<StateTransition>();
                 edges.add(new StateTransition(null, INACTIVE, new SimpleVariableCondition(v -> !showGround(v))));
@@ -193,13 +194,16 @@ public final class MechaPresentationGraphs {
                 && (v.get(IS_STANDING) || v.get(IS_AIRBORNE)));
         StateCondition airborne = new SimpleVariableCondition(v -> v.get(IS_AIRBORNE) && !showGround(v));
         StateCondition drive = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.DRIVE);
-        StateCondition walk = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.WALK);
+        StateCondition walkOrSkim = new SimpleVariableCondition(v -> {
+            var m = v.get(LOCOMOTION_MODE);
+            return m == LocomotionMode.WALK || m == LocomotionMode.SKIM;
+        });
         StateCondition fallOrBoost = any(isTrue(IS_FALLING), isTrue(IS_JUMP_BOOSTING));
         states.put("drive_jump_start", all(airborne, drive, fallOrBoost,
                 isTrue(PLAY_TAKEOFF)));
         states.put("drive_jump_loop", all(airborne, drive, fallOrBoost,
                 isFalse(PLAY_TAKEOFF)));
-        states.put("fall", all(airborne, walk, fallOrBoost));
+        states.put("fall", all(airborne, walkOrSkim, fallOrBoost));
         states.put("glide", all(airborne, isTrue(IS_GLIDING)));
         states.put("fly", any(hover, all(airborne, any(isTrue(IS_HOVERING), isTrue(IS_FLYING)))));
 

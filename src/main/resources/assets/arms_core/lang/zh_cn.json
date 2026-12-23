@@ -10,5 +10,7 @@
   "key.arms_core.fire_main": "主武器开火",
   "key.arms_core.fire_secondary_left": "左肩副武器开火",
   "key.arms_core.fire_secondary_right": "右肩副武器开火",
-  "subsystem.arms_core.motion_control": "运动控制中枢"
+  "subsystem.arms_core.motion_control": "运动控制中枢",
+  "gamerule.armsCreativeFlightAssist": "机娘创造飞行辅助",
+  "gamerule.armsCreativeFlightAssist.description": "开启时为创造模式玩家叠加虚拟悬浮推力；关闭后创造模式完全按机娘真实物理悬浮参数飞行，便于测试手感。"
 }

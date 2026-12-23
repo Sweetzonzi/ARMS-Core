@@ -105,6 +105,18 @@ class BodyPartLocomotionTest {
         for (var invalid : List.of("""
                 {"drive":{"supports":["missing"]}}
                 """, """
+                {"skim":{"lift_force":800,"supports":["missing"]}}
+                """, """
+                {"skim":{"lift_force":0,"max_force":0}}
+                """, """
+                {"skim":{"lift_force":800,"hover_height":1.0,"max_height":0.5}}
+                """, """
+                {"hover":{"lift_force":0,"max_force":0}}
+                """, """
+                {"hover":{"lift_force":900,"ground_effect_force":200}}
+                """, """
+                {"hover":{"lift_force":900,"ceiling":0,"ceiling_mode":"agl"}}
+                """, """
                 {"walk":{},"supports":{"bad":{"sub_part":"body","locator":"foot"}}}
                 """, """
                 {"walk":{},"supports":{"bad":{"sub_part":"body","locator":"foot","hit_box":"body"}}}
@@ -116,5 +128,76 @@ class BodyPartLocomotionTest {
             leg.add("locomotion", JsonParser.parseString(invalid));
             assertTrue(BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).error().isPresent(), invalid);
         }
+    }
+
+    @Test
+    void skimAndHoverCodecRoundTripAndHorizontalBoosterDoesNotUnlockModeAlone() {
+        var part = new JsonObject();
+        var variant = variant();
+        part.add("variants", variant);
+        variant.add("locomotion", JsonParser.parseString("""
+                {
+                  "supports":{"sole":{"sub_part":"body","hit_box":"body"}},
+                  "skim":{
+                    "supports":["sole"],
+                    "lift_force":900,
+                    "hover_height":0.45,
+                    "max_height":1.4,
+                    "over_water":true,
+                    "max_force":420,
+                    "jog_speed":12.0,
+                    "sprint_speed":22.0,
+                    "brake_force":160,
+                    "brake_assist":0.2,
+                    "max_tilt_angle":12,
+                    "underwater_efficiency":0.35
+                  },
+                  "hover":{
+                    "lift_force":1250,
+                    "climb_speed":6.0,
+                    "descent_speed":8.0,
+                    "ceiling":180.0,
+                    "ceiling_mode":"altitude",
+                    "ground_effect_force":220,
+                    "ground_effect_height":2.5,
+                    "max_tilt_angle":30,
+                    "underwater_efficiency":0.6,
+                    "jog_speed":14.0,
+                    "sprint_speed":24.0
+                  }
+                }
+                """));
+        var parsed = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow();
+        var encoded = BodyPartType.CODEC.encodeStart(JsonOps.INSTANCE, parsed).getOrThrow();
+        var decoded = BodyPartType.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow();
+        var attr = decoded.locomotion("default");
+        assertEquals(io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.SKIM.bit()
+                | io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.HOVER.bit(), attr.mask());
+        var skim = attr.skim().orElseThrow().skim();
+        assertEquals(900f, skim.liftForce());
+        assertEquals(0.45f, skim.hoverHeight());
+        assertEquals(1.4f, skim.maxHeight());
+        assertEquals(0.35f, skim.underwaterEfficiency());
+        assertEquals(0f, skim.horizontal().dragLimit());
+        assertEquals(160f, skim.horizontal().brakeForce());
+        assertEquals(12f, skim.horizontal().maxTiltAngle());
+        var hover = attr.hover().orElseThrow().hover();
+        assertEquals(1250f, hover.liftForce());
+        assertEquals(8.0f, hover.descentSpeed());
+        assertEquals(180f, hover.ceiling());
+        assertEquals(220f, hover.groundEffectForce());
+        assertEquals(0.6f, hover.underwaterEfficiency());
+        assertTrue(Float.isNaN(hover.horizontal().brakeForce()), "省略 brake_force 应保留 NaN 自动模式");
+
+        // 纯水平推进挂件（lift_force = 0, max_force > 0）：合法但不单独授予悬浮能力位，且 underwater_efficiency 默认 0。
+        variant.add("locomotion", JsonParser.parseString("""
+                {"skim":{"max_force":500,"sprint_speed":30},"hover":{"max_force":500,"sprint_speed":30}}
+                """));
+        var booster = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow().locomotion("default");
+        assertEquals(0, booster.mask());
+        assertTrue(booster.skim().isPresent());
+        assertTrue(booster.hover().isPresent());
+        assertEquals(0f, booster.skim().get().skim().underwaterEfficiency());
+        assertEquals(0f, booster.hover().get().hover().underwaterEfficiency());
     }
 }

@@ -304,7 +304,7 @@ class DirectionalWalkTest {
         start(Gait.IDLE);
         vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
         vars.set(COMBAT_POSE, CombatPose.HIP);
-        for (var drive : LocomotionMode.GROUND_MODES) {
+        for (var drive : List.of(LocomotionMode.WALK, LocomotionMode.DRIVE)) {
             vars.set(LOCOMOTION_MODE, drive);
             for (var gait : List.of(Gait.IDLE, Gait.CREEP, Gait.JOG, Gait.SPRINT)) {
                 MechaStateActions.writeGaitPreservingFlags(vars, gait);
@@ -387,7 +387,7 @@ class DirectionalWalkTest {
         start(Gait.JOG);
         var directions = Map.of(DodgeDirection.FORWARD, "F", DodgeDirection.BACK, "B",
                 DodgeDirection.LEFT, "L", DodgeDirection.RIGHT, "R");
-        for (var mode : LocomotionMode.GROUND_MODES) {
+        for (var mode : List.of(LocomotionMode.WALK, LocomotionMode.DRIVE)) {
             vars.set(LOCOMOTION_MODE, mode);
             for (var entry : directions.entrySet()) {
                 for (int i = 0; i < 12; i++) step(0, 2);

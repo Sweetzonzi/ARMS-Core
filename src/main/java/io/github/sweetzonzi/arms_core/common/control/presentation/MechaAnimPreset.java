@@ -122,6 +122,7 @@ public final class MechaAnimPreset {
             map.put(new StateKey(Posture.STAND, prefix + "sprint"), prefix + SPRINT);
         }
         map.put(new StateKey(Posture.STAND, "drive_coast"), "drive_idle");
+        map.put(new StateKey(Posture.STAND, "skim_coast"), "skim_idle");
         map.put(new StateKey(Posture.STAND, "drive_jump_end"), DRIVE_JUMP_END);
         map.put(new StateKey(Posture.AIR, "drive_jump_start"), DRIVE_JUMP_START);
         map.put(new StateKey(Posture.AIR, "drive_jump_loop"), DRIVE_JUMP_LOOP);

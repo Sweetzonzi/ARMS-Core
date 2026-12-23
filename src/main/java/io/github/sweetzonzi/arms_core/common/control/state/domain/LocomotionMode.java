@@ -10,9 +10,10 @@ import java.util.List;
 public enum LocomotionMode {
     WALK("walk", 1),
     DRIVE("drive", 2),
-    HOVER("hover", 4);
+    HOVER("hover", 4),
+    SKIM("skim", 8);
 
-    public static final List<LocomotionMode> GROUND_MODES = List.of(WALK, DRIVE);
+    public static final List<LocomotionMode> GROUND_MODES = List.of(WALK, DRIVE, SKIM);
 
     private static final LocomotionMode[] ORDER = values();
     public static final Codec<LocomotionMode> CODEC = Codec.STRING.comapFlatMap(name -> {
@@ -30,6 +31,7 @@ public enum LocomotionMode {
 
     public String molangName() { return name; }
     public int bit() { return bit; }
+    public boolean isGroundMode() { return this != HOVER; }
     public boolean availableIn(int mask) { return (mask & bit) != 0; }
 
     public static @Nullable LocomotionMode fromMolangName(String name) {
@@ -37,10 +39,25 @@ public enum LocomotionMode {
         return null;
     }
 
-    /** 布放与退出悬浮时优先保留选中的支撑方式。双腿失效时仍保留被动支撑。 */
+    /** 布放与退出悬浮时优先保留选中的地面支撑方式。无可用地面模式时仍保留被动支撑。 */
     public LocomotionMode groundFallback(int available) {
-        var preferred = this == DRIVE ? DRIVE : WALK;
-        var other = preferred == DRIVE ? WALK : DRIVE;
-        return !preferred.availableIn(available) && other.availableIn(available) ? other : preferred;
+        var preferred = isGroundMode() ? this : WALK;
+        if (preferred.availableIn(available)) return preferred;
+        for (var candidate : GROUND_MODES) {
+            if (candidate.availableIn(available)) return candidate;
+        }
+        return preferred;
+    }
+
+    /** 按地面模式表顺序返回下一个可用的其他地面模式；无其他可用地面模式时返回 {@code null}。 */
+    public @Nullable LocomotionMode nextGroundMode(int available) {
+        int start = GROUND_MODES.indexOf(this);
+        if (start < 0) return null;
+        int count = GROUND_MODES.size();
+        for (int step = 1; step < count; step++) {
+            var candidate = GROUND_MODES.get((start + step) % count);
+            if (candidate.availableIn(available)) return candidate;
+        }
+        return null;
     }
 }

@@ -16,5 +16,7 @@
   "key.arms_core.fire_main": "Fire Main Weapon",
   "key.arms_core.fire_secondary_left": "Fire Left Secondary",
   "key.arms_core.fire_secondary_right": "Fire Right Secondary",
-  "subsystem.arms_core.motion_control": "Motion Control Core"
+  "subsystem.arms_core.motion_control": "Motion Control Core",
+  "gamerule.armsCreativeFlightAssist": "ARMS creative flight assist",
+  "gamerule.armsCreativeFlightAssist.description": "Grants creative players a virtual hover thruster stacked with mecha hover parts; disable to test real mecha flight physics in Creative Mode."
 }

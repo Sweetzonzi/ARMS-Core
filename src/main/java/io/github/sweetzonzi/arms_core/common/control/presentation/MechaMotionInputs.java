@@ -4,6 +4,20 @@ import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
+import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
+import io.github.sweetzonzi.arms_core.common.part.BodyPart;
+import io.github.sweetzonzi.arms_core.util.control.GearResponse;
+import io.github.sweetzonzi.arms_core.util.control.HoverDrive;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
 
 /** 每台机体采样一次运动量。中央模型和模块化素体都由首个动画目标向各部件分发。 */
 public final class MechaMotionInputs {
@@ -14,6 +28,10 @@ public final class MechaMotionInputs {
     /** 2g 对应 45°，左右满倾切换至少需要 0.6 秒。只限制动画，不干预转向。 */
     private static final double FULL_LEAN_ACCELERATION = 2 * 9.80665;
     private static final double MAX_LEAN_DEGREES_PER_SECOND = 150;
+    /** 悬浮表现加速度低通时间常数（s），双端共用以抑制碰撞尖峰并保持一致。 */
+    private static final double HOVER_ACCEL_FILTER_SECONDS = 0.10;
+    private static final double MAX_RAW_ACCEL = 60.0;
+    private static final double CREATIVE_MAX_TILT_DEGREES = 20.0;
 
     /** 线速度（m/s）、控制偏航（度）和运动参考根绕世界 Y 轴的角速度（rad/s）随同一份呈现位姿入队。 */
     public record Sample(float x, float y, float z, float yaw, float rootAngularY) {
@@ -34,6 +52,19 @@ public final class MechaMotionInputs {
     private double yawSpeed;
     private double driveLean;
 
+    private boolean hasPrevVelocity;
+    private float prevVx;
+    private float prevVy;
+    private float prevVz;
+    private double smoothAx;
+    private double smoothAy;
+    private double smoothAz;
+    private final IdentityHashMap<BodyPart, HoverDrive.PartState> hoverTiltStates = new IdentityHashMap<>();
+    private final List<HoverDrive.PresentationSpec> hoverSpecScratch = new ArrayList<>();
+    private final List<HoverDrive.PartState> hoverPrevScratch = new ArrayList<>();
+    private final List<BodyPart> hoverPartScratch = new ArrayList<>();
+    private final BlockPos.MutableBlockPos probePos = new BlockPos.MutableBlockPos();
+
     public MechaMotionInputs(MechaMolangContext context) {
         molangContext = context;
     }
@@ -41,6 +72,9 @@ public final class MechaMotionInputs {
     /** 传送或重新跟踪后，下一份运动样本从静止开始滤波。 */
     public void resetMotionFilters() {
         groundSpeed = yawStage = yawSpeed = driveLean = 0;
+        hasPrevVelocity = false;
+        smoothAx = smoothAy = smoothAz = 0;
+        hoverTiltStates.clear();
     }
 
     /** 服务端物理线程。局部轴与客户端同用世界速度，步态速率和位移取支撑面相对速度。 */
@@ -95,5 +129,228 @@ public final class MechaMotionInputs {
         double target = Math.clamp(Math.toDegrees(Math.atan(lateral / FULL_LEAN_ACCELERATION)), -45, 45);
         double maxStep = MAX_LEAN_DEGREES_PER_SECOND * dt;
         driveLean += Math.clamp(target - driveLean, -maxStep, maxStep);
+    }
+
+    /**
+     * 双端同源的悬浮表现推算（零新增网络同步带宽）：由世界速度差分滤波后的净加速度、
+     * 当前运动模式／步态、本地离地高度及各完好部件属性推算整机 {@code arms.hover_*} 与逐件 {@code local.hover_*}。
+     */
+    public void updateHoverPresentation(ArmsCore core, float vx, float vy, float vz, float yawDegrees,
+                                        float worldY, double clearance, boolean onWater, float dt) {
+        if (!(dt > 0f) || !Float.isFinite(dt)) return;
+        updateSmoothedAcceleration(vx, vy, vz, dt);
+        var control = core.getMechaControl();
+        var mode = control != null ? control.getCurrentLocomotionMode() : LocomotionMode.WALK;
+        boolean skim = mode == LocomotionMode.SKIM;
+        boolean hover = mode == LocomotionMode.HOVER;
+        if (!skim && !hover) {
+            hoverTiltStates.clear();
+            molangContext.setHoverTelemetry(0f, 0f, 0f, 0f, Float.NaN);
+            clearPartHover(core);
+            return;
+        }
+
+        double yaw = Math.toRadians(yawDegrees);
+        double fwdX = -Math.sin(yaw);
+        double fwdZ = Math.cos(yaw);
+        double rightX = -Math.cos(yaw);
+        double rightZ = -Math.sin(yaw);
+        double accelFwd = smoothAx * fwdX + smoothAz * fwdZ;
+        double accelRight = smoothAx * rightX + smoothAz * rightZ;
+        double velFwd = vx * fwdX + vz * fwdZ;
+        double velRight = vx * rightX + vz * rightZ;
+
+        boolean inWater = control != null && control.getCurrentPosture() == Posture.WATER;
+        hoverSpecScratch.clear();
+        hoverPrevScratch.clear();
+        hoverPartScratch.clear();
+        double totalMass = 0.0;
+        boolean anyActivePart = false;
+        for (var abstractPart : core.getPartMap().values()) {
+            for (var sub : abstractPart.subParts.values()) {
+                if (sub.attr != null && sub.attr.mass > 0f) totalMass += sub.attr.mass;
+            }
+            if (!(abstractPart instanceof BodyPart body)) continue;
+            if (body.isDisposed() || body.rootSubPart.isDestroyed()) continue;
+            var loc = body.type.locomotion(body.variantName);
+            if (skim && loc.skim().isPresent()) {
+                var spec = HoverDrive.PresentationSpec.fromSkim(loc.skim().get().skim());
+                if (!inWater || spec.underwaterEfficiency() > 0.0) anyActivePart = true;
+                hoverSpecScratch.add(spec);
+                hoverPrevScratch.add(hoverTiltStates.getOrDefault(body, HoverDrive.PartState.ZERO));
+                hoverPartScratch.add(body);
+            } else if (hover && loc.hover().isPresent()) {
+                var spec = HoverDrive.PresentationSpec.fromHover(loc.hover().get().hover());
+                if (!inWater || spec.underwaterEfficiency() > 0.0) anyActivePart = true;
+                hoverSpecScratch.add(spec);
+                hoverPrevScratch.add(hoverTiltStates.getOrDefault(body, HoverDrive.PartState.ZERO));
+                hoverPartScratch.add(body);
+            }
+        }
+        if (totalMass <= 0.0) totalMass = MechaWalkingAttr.MASS;
+        double gravity = MechaWalkingAttr.GRAVITY;
+
+        clearPartHover(core);
+        if (!anyActivePart) {
+            hoverTiltStates.clear();
+            if (hover) {
+                // 创造悬浮且当前介质无有效部件悬浮源：按合加速度给出平滑整机倾角与出力，无部件局部读数。
+                double upAccel = Math.max(0.5, smoothAy + gravity);
+                double pitch = Math.clamp(-Math.toDegrees(Math.atan2(accelFwd, upAccel)),
+                        -CREATIVE_MAX_TILT_DEGREES, CREATIVE_MAX_TILT_DEGREES);
+                double roll = Math.clamp(Math.toDegrees(Math.atan2(accelRight, upAccel)),
+                        -CREATIVE_MAX_TILT_DEGREES, CREATIVE_MAX_TILT_DEGREES);
+                double thrust = Math.clamp(Math.hypot(Math.hypot(accelFwd, accelRight), upAccel) / (2.0 * gravity), 0.0, 1.0);
+                molangContext.setHoverTelemetry((float) thrust, (float) pitch, (float) roll, 0f,
+                        Double.isFinite(clearance) ? (float) clearance : Float.NaN);
+            } else {
+                molangContext.setHoverTelemetry(0f, 0f, 0f, 0f,
+                        Double.isFinite(clearance) ? (float) clearance : Float.NaN);
+            }
+            return;
+        }
+
+        Gait gait = control != null ? control.getCurrentGait() : Gait.JOG;
+        var est = HoverDrive.estimatePresentation(
+                hoverSpecScratch, hoverPrevScratch,
+                accelFwd, accelRight, smoothAy,
+                velFwd, velRight, gait,
+                worldY, clearance, onWater, inWater,
+                totalMass, gravity, dt
+        );
+
+        var t = est.telemetry();
+        molangContext.setHoverTelemetry(
+                (float) t.thrustRatio(),
+                (float) t.tiltPitchDeg(),
+                (float) t.tiltRollDeg(),
+                (float) t.groundEffectRatio(),
+                Double.isFinite(t.groundClearance()) ? (float) t.groundClearance() : Float.NaN
+        );
+
+        var outs = est.parts();
+        for (int i = 0; i < hoverPartScratch.size() && i < outs.size(); i++) {
+            var body = hoverPartScratch.get(i);
+            var out = outs.get(i);
+            hoverTiltStates.put(body, new HoverDrive.PartState(out.nextTiltPitchDeg(), out.nextTiltRollDeg()));
+            body.getMechaMolangContext().setLocalHover(
+                    (float) out.thrustRatio(),
+                    (float) out.nextTiltPitchDeg(),
+                    (float) out.nextTiltRollDeg(),
+                    (float) out.groundEffectRatio()
+            );
+        }
+    }
+
+    /** 客户端按主线程 tick 采样脚下离地高度与水面，再运行与服务端同源的悬浮表现推算。 */
+    public void updateClientHoverPresentation(ArmsCore core, Sample sample) {
+        var control = core.getMechaControl();
+        var mode = control != null ? control.getCurrentLocomotionMode() : LocomotionMode.WALK;
+        var pos = core.getSyncedData().get(ArmsCore.DATA_POS);
+        double clearance = Double.NaN;
+        boolean onWater = false;
+        boolean inWater = control != null && control.getCurrentPosture() == Posture.WATER;
+        if (mode == LocomotionMode.SKIM || mode == LocomotionMode.HOVER) {
+            float probeRange = clientHoverProbeRange(core, mode);
+            if (probeRange > 0f && core.getLevel() != null) {
+                float soleY = pos.y - core.getControlAttr().height() * 0.5f;
+                var probed = probeClientSurface(core.getLevel(), pos.x, soleY, pos.z, probeRange,
+                        !inWater && (mode == LocomotionMode.HOVER || hasClientSkimOverWater(core)));
+                clearance = probed.clearance();
+                onWater = probed.water();
+            }
+        }
+        updateHoverPresentation(core, sample.x(), sample.y(), sample.z(), sample.yaw(),
+                pos.y, clearance, onWater, 1f / TICKS_PER_SECOND);
+    }
+
+    private void updateSmoothedAcceleration(float vx, float vy, float vz, float dt) {
+        if (!hasPrevVelocity) {
+            prevVx = vx;
+            prevVy = vy;
+            prevVz = vz;
+            hasPrevVelocity = true;
+            smoothAx = smoothAy = smoothAz = 0;
+            return;
+        }
+        double ax = Math.clamp((vx - prevVx) / dt, -MAX_RAW_ACCEL, MAX_RAW_ACCEL);
+        double ay = Math.clamp((vy - prevVy) / dt, -MAX_RAW_ACCEL, MAX_RAW_ACCEL);
+        double az = Math.clamp((vz - prevVz) / dt, -MAX_RAW_ACCEL, MAX_RAW_ACCEL);
+        prevVx = vx;
+        prevVy = vy;
+        prevVz = vz;
+        double alpha = GearResponse.alpha(dt, HOVER_ACCEL_FILTER_SECONDS);
+        smoothAx += alpha * (ax - smoothAx);
+        smoothAy += alpha * (ay - smoothAy);
+        smoothAz += alpha * (az - smoothAz);
+    }
+
+    private static void clearPartHover(ArmsCore core) {
+        for (var abstractPart : core.getPartMap().values()) {
+            if (abstractPart instanceof BodyPart body) {
+                body.getMechaMolangContext().setLocalHover(0f, 0f, 0f, 0f);
+            }
+        }
+    }
+
+    private static float clientHoverProbeRange(ArmsCore core, LocomotionMode mode) {
+        float max = 0f;
+        for (var abstractPart : core.getPartMap().values()) {
+            if (!(abstractPart instanceof BodyPart body) || body.isDisposed() || body.rootSubPart.isDestroyed()) continue;
+            var loc = body.type.locomotion(body.variantName);
+            if (mode == LocomotionMode.SKIM && loc.skim().isPresent()) {
+                var s = loc.skim().get().skim();
+                if (s.providesLift()) max = Math.max(max, s.maxHeight());
+            } else if (mode == LocomotionMode.HOVER && loc.hover().isPresent()) {
+                var h = loc.hover().get().hover();
+                if (h.groundEffectForce() > 0f) max = Math.max(max, h.groundEffectHeight());
+                if (h.ceilingMode() == HoverDriveAttr.CeilingMode.AGL && h.hasCeiling()) {
+                    max = Math.max(max, h.ceiling());
+                }
+            }
+        }
+        return max;
+    }
+
+    private static boolean hasClientSkimOverWater(ArmsCore core) {
+        for (var abstractPart : core.getPartMap().values()) {
+            if (!(abstractPart instanceof BodyPart body) || body.isDisposed() || body.rootSubPart.isDestroyed()) continue;
+            var loc = body.type.locomotion(body.variantName);
+            if (loc.skim().isPresent() && loc.skim().get().skim().providesLift() && loc.skim().get().skim().overWater()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private record ClientSurface(double clearance, boolean water) {}
+
+    /** 客户端轻量方块柱探测：自脚底向下查首个碰撞方块或流体液面，仅在悬浮活跃时调用。 */
+    private ClientSurface probeClientSurface(Level level, double x, double soleY, double z,
+                                             float maxRange, boolean includeWater) {
+        int bx = (int) Math.floor(x);
+        int bz = (int) Math.floor(z);
+        int topY = (int) Math.floor(soleY + 0.05);
+        int bottomY = Math.max(level.getMinBuildHeight(), (int) Math.floor(soleY - maxRange));
+        for (int y = topY; y >= bottomY; y--) {
+            probePos.set(bx, y, bz);
+            var fluid = includeWater ? level.getFluidState(probePos) : null;
+            if (fluid != null && !fluid.isEmpty()) {
+                double surfaceY = y + fluid.getHeight(level, probePos);
+                if (surfaceY <= soleY + 0.05 && soleY - surfaceY <= maxRange) {
+                    return new ClientSurface(Math.max(0.0, soleY - surfaceY), true);
+                }
+            }
+            var state = level.getBlockState(probePos);
+            var shape = state.getCollisionShape(level, probePos);
+            if (!shape.isEmpty()) {
+                double maxLocalY = shape.max(net.minecraft.core.Direction.Axis.Y);
+                double surfaceY = y + maxLocalY;
+                if (surfaceY <= soleY + 0.05 && soleY - surfaceY <= maxRange) {
+                    return new ClientSurface(Math.max(0.0, soleY - surfaceY), false);
+                }
+            }
+        }
+        return new ClientSurface(Double.NaN, false);
     }
 }

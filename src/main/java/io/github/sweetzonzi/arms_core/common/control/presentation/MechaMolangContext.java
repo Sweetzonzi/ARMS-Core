@@ -63,6 +63,19 @@ public class MechaMolangContext extends MechMolangContext {
     private volatile float yawSpeed;
     private volatile float driveLean;
 
+    /** 整机级悬浮表现量（arms.hover_*），由核心上下文经 copyCoreValuesFrom 分发。 */
+    private volatile float hoverThrust;
+    private volatile float hoverTiltPitch;
+    private volatile float hoverTiltRoll;
+    private volatile float groundEffect;
+    private volatile float groundClearance = Float.NaN;
+
+    /** 部件级悬浮表现量（local.hover_*），仅归属当前 BodyPart，不被 copyCoreValuesFrom 覆盖。 */
+    private volatile float localHoverThrust;
+    private volatile float localHoverTiltPitch;
+    private volatile float localHoverTiltRoll;
+    private volatile float localGroundEffect;
+
     /** 头部俯仰（度） */
     private volatile float headXRotation;
 
@@ -113,6 +126,11 @@ public class MechaMolangContext extends MechMolangContext {
         bodyYRotation = source.bodyYRotation;
         yawSpeed = source.yawSpeed;
         driveLean = source.driveLean;
+        hoverThrust = source.hoverThrust;
+        hoverTiltPitch = source.hoverTiltPitch;
+        hoverTiltRoll = source.hoverTiltRoll;
+        groundEffect = source.groundEffect;
+        groundClearance = source.groundClearance;
         headXRotation = source.headXRotation;
         headYRotation = source.headYRotation;
         lookYaw = source.lookYaw;
@@ -159,6 +177,24 @@ public class MechaMolangContext extends MechMolangContext {
     public void setFacing(float bodyYRotation, float yawSpeed) {
         this.bodyYRotation = bodyYRotation;
         this.yawSpeed = yawSpeed;
+    }
+
+    /** 发布整机级悬浮表现量（arms.hover_*）。 */
+    public void setHoverTelemetry(float thrust, float tiltPitchDeg, float tiltRollDeg,
+                                  float groundEffect, float groundClearance) {
+        this.hoverThrust = thrust;
+        this.hoverTiltPitch = tiltPitchDeg;
+        this.hoverTiltRoll = tiltRollDeg;
+        this.groundEffect = groundEffect;
+        this.groundClearance = groundClearance;
+    }
+
+    /** 发布部件级悬浮表现量（local.hover_*），仅写入本部件上下文。 */
+    public void setLocalHover(float thrust, float tiltPitchDeg, float tiltRollDeg, float groundEffect) {
+        this.localHoverThrust = thrust;
+        this.localHoverTiltPitch = tiltPitchDeg;
+        this.localHoverTiltRoll = tiltRollDeg;
+        this.localGroundEffect = groundEffect;
     }
 
     void setDriveLean(float degrees) {
@@ -281,6 +317,60 @@ public class MechaMolangContext extends MechMolangContext {
     @QueryBinding(value = "drive_lean", namespace = "arms")
     public double queryDriveLean() {
         return driveLean;
+    }
+
+    /** 整机当前悬浮出力占总可用推力上限的比例 [0, 1]；非悬浮模式为 0。 */
+    @QueryBinding(value = "hover_thrust", namespace = "arms")
+    public double queryHoverThrust() {
+        return hoverThrust;
+    }
+
+    /** 整机等效推力局部俯仰倾角（度），前倾（机头下压）为负、后仰抬头为正。 */
+    @QueryBinding(value = "hover_tilt_pitch", namespace = "arms")
+    public double queryHoverTiltPitch() {
+        return hoverTiltPitch;
+    }
+
+    /** 整机等效推力局部横滚倾角（度），向右倾为正。 */
+    @QueryBinding(value = "hover_tilt_roll", namespace = "arms")
+    public double queryHoverTiltRoll() {
+        return hoverTiltRoll;
+    }
+
+    /** 整机当前地效占比 [0, 1]；不在地效区为 0。 */
+    @QueryBinding(value = "ground_effect", namespace = "arms")
+    public double queryGroundEffect() {
+        return groundEffect;
+    }
+
+    /** 整机当前有效竖直离地间隙（m）；探空或未探测时返回 -1。 */
+    @QueryBinding(value = "ground_clearance", namespace = "arms")
+    public double queryGroundClearance() {
+        return Float.isFinite(groundClearance) ? groundClearance : -1.0;
+    }
+
+    /** 本部件当前悬浮出力占本件可用推力上限的比例 [0, 1]；未激活或受损时为 0。 */
+    @QueryBinding(value = "hover_thrust", namespace = "local")
+    public double queryLocalHoverThrust() {
+        return localHoverThrust;
+    }
+
+    /** 本部件等效推力局部俯仰倾角（度），前倾（机头下压）为负、后仰抬头为正。 */
+    @QueryBinding(value = "hover_tilt_pitch", namespace = "local")
+    public double queryLocalHoverTiltPitch() {
+        return localHoverTiltPitch;
+    }
+
+    /** 本部件等效推力局部横滚倾角（度），向右倾为正。 */
+    @QueryBinding(value = "hover_tilt_roll", namespace = "local")
+    public double queryLocalHoverTiltRoll() {
+        return localHoverTiltRoll;
+    }
+
+    /** 本部件当前地效占比 [0, 1]。 */
+    @QueryBinding(value = "ground_effect", namespace = "local")
+    public double queryLocalGroundEffect() {
+        return localGroundEffect;
     }
 
     // ==========================================

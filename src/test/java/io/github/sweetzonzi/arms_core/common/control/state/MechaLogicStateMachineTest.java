@@ -98,6 +98,44 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
     }
 
     @Test
+    void groundToggleCyclesWalkDriveAndSkimAndHoverReturnsToSkim() {
+        int all = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit()
+                | LocomotionMode.SKIM.bit() | LocomotionMode.HOVER.bit();
+        variables.set(LOCOMOTION_MODES, all);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+
+        // WALK -> DRIVE -> SKIM -> WALK 循环
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        variables.set(EVENT_TOGGLE_DRIVE, false);
+
+        // 从 SKIM 起飞进入 HOVER，降落后回到 SKIM
+        variables.set(EVENT_TOGGLE_FLY, true);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.HOVER, variables.get(LOCOMOTION_MODE));
+        assertEquals(LocomotionMode.SKIM, variables.get(RETURN_MODE));
+        variables.set(EVENT_TOGGLE_FLY, false);
+        variables.set(HOVER_LANDED, true);
+        machine.progress(TEST_DT);
+        variables.set(HOVER_LANDED, false);
+        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+
+        // SKIM -> WALK
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        variables.set(EVENT_TOGGLE_DRIVE, false);
+
+        // 仅剩 SKIM 时自动降级回 SKIM
+        variables.set(LOCOMOTION_MODES, LocomotionMode.SKIM.bit());
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+    }
+
+    @Test
     void parallelChildrenKeepIndependentPermissionSources() {
         // jump_boost 只在 air 图存在：先离地进入 air，再置助推标志
         setMovement(true, false, false, 1f);

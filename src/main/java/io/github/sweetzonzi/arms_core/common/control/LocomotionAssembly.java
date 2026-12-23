@@ -11,8 +11,10 @@ import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.SkimDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
@@ -168,8 +170,22 @@ public final class LocomotionAssembly {
     private final Map<SubPart, Node> members = new IdentityHashMap<>();
     private final ArrayDeque<Node> pending = new ArrayDeque<>();
     private final List<Support> supports = new ArrayList<>();
+    /** 完好连通的地效悬浮部件及其配置。 */
+    public record SkimPart(BodyPart part, SkimDriveAttr attr) {}
+
+    /** 完好连通的自由悬浮部件及其配置。 */
+    public record HoverPart(BodyPart part, HoverDriveAttr attr) {}
+
     private final List<LegDriveAttr> legs = new ArrayList<>();
     private final List<LegDriveAttr> view = Collections.unmodifiableList(legs);
+    private final List<SkimPart> skimParts = new ArrayList<>();
+    private final List<SkimPart> skimView = Collections.unmodifiableList(skimParts);
+    private final List<HoverPart> hoverParts = new ArrayList<>();
+    private final List<HoverPart> hoverView = Collections.unmodifiableList(hoverParts);
+    private final List<SkimDriveAttr> skimAttrs = new ArrayList<>();
+    private final List<SkimDriveAttr> skimAttrView = Collections.unmodifiableList(skimAttrs);
+    private final List<HoverDriveAttr> hoverAttrs = new ArrayList<>();
+    private final List<HoverDriveAttr> hoverAttrView = Collections.unmodifiableList(hoverAttrs);
     private JointGraph graph;
     private Node[] order = new Node[0];
     private boolean cyclic;
@@ -202,14 +218,15 @@ public final class LocomotionAssembly {
         for (var part : topology.nodes()) {
             if (!(part instanceof BodyPart body)) continue;
             var attr = body.type.locomotion(body.variantName);
-            // 曾经依赖实体腿的控制器拆掉最后一条腿后也不能恢复兼容出力。
-            declared |= attr.mask() != 0;
+            // 曾经声明过运动能力的控制器拆掉最后一块驱动件后也不能恢复兼容步行出力。
+            declared |= !attr.isEmpty();
             var wheels = new ArrayList<Support>();
             int firstFoot = feet.size();
             attr.supports().forEach((name, support) -> {
                 int mask = 0;
                 if (attr.walk().isPresent() && attr.walk().get().supports().contains(name)) mask |= LocomotionMode.WALK.bit();
                 if (attr.drive().isPresent() && attr.drive().get().supports().contains(name)) mask |= LocomotionMode.DRIVE.bit();
+                if (attr.skim().isPresent() && attr.skim().get().supports().contains(name)) mask |= LocomotionMode.SKIM.bit();
                 if (mask != 0) bindSupport(body, support, mask, wheels);
             });
             // 同一部件声明多个独立落点时，没有足够信息挑选唯一的驱动目标。
@@ -289,6 +306,10 @@ public final class LocomotionAssembly {
         motion.clear();
         modes = 0;
         legs.clear();
+        skimParts.clear();
+        hoverParts.clear();
+        skimAttrs.clear();
+        hoverAttrs.clear();
         if (root == null) return 0;
         if (cyclic) refreshLoop();
         for (var node : order) {
@@ -305,6 +326,16 @@ public final class LocomotionAssembly {
                 var attr = body.type.locomotion(body.variantName);
                 modes |= attr.mask();
                 if (attr.walk().isPresent()) legs.add(attr.walk().get().leg());
+                if (attr.skim().isPresent()) {
+                    var skim = attr.skim().get().skim();
+                    skimParts.add(new SkimPart(body, skim));
+                    skimAttrs.add(skim);
+                }
+                if (attr.hover().isPresent()) {
+                    var hover = attr.hover().get().hover();
+                    hoverParts.add(new HoverPart(body, hover));
+                    hoverAttrs.add(hover);
+                }
             }
         }
         if (!fallback.isEmpty()) {
@@ -388,6 +419,63 @@ public final class LocomotionAssembly {
 
     /** 只读视图，有效至下一次刷新。 */
     public List<LegDriveAttr> walkingLegs() { return view; }
+
+    /** 本步完好连通的地效悬浮部件视图（含纯水平挂件），有效至下一次刷新。 */
+    public List<SkimPart> skimParts() { return skimView; }
+
+    /** 本步完好连通的地效悬浮物理参数视图，与 {@link #skimParts()} 一一对应。 */
+    public List<SkimDriveAttr> skimAttrs() { return skimAttrView; }
+
+    /** 本步完好连通的自由悬浮部件视图（含纯水平挂件），有效至下一次刷新。 */
+    public List<HoverPart> hoverParts() { return hoverView; }
+
+    /** 本步完好连通的自由悬浮物理参数视图，与 {@link #hoverParts()} 一一对应。 */
+    public List<HoverDriveAttr> hoverAttrs() { return hoverAttrView; }
+
+    /** 是否存在可过水的有效 {@code skim} 升力源。 */
+    public boolean hasSkimOverWater() {
+        for (var attr : skimAttrs) {
+            if (attr.providesLift() && attr.overWater()) return true;
+        }
+        return false;
+    }
+
+    /** 是否存在可在浸没水中工作的有效 {@code skim} 升力源。 */
+    public boolean hasUnderwaterSkimLift() {
+        for (var attr : skimAttrs) {
+            if (attr.providesLift() && attr.worksUnderwater()) return true;
+        }
+        return false;
+    }
+
+    /** 是否存在可在浸没水中工作的有效 {@code hover} 升力源。 */
+    public boolean hasUnderwaterHoverLift() {
+        for (var attr : hoverAttrs) {
+            if (attr.providesLift() && attr.worksUnderwater()) return true;
+        }
+        return false;
+    }
+
+    /** 本步有效 {@code skim} 升力源中的最大地效作用高度（m），无升力源时返回 0。 */
+    public float maxSkimHeight() {
+        float max = 0f;
+        for (var attr : skimAttrs) {
+            if (attr.providesLift()) max = Math.max(max, attr.maxHeight());
+        }
+        return max;
+    }
+
+    /** 本步有效 {@code hover} 部件中需要探测离地高度的最大距离（覆盖 IGE 与 AGL 升限），无需探测时返回 0。 */
+    public float maxHoverProbeRange() {
+        float max = 0f;
+        for (var attr : hoverAttrs) {
+            if (attr.groundEffectForce() > 0f) max = Math.max(max, attr.groundEffectHeight());
+            if (attr.ceilingMode() == HoverDriveAttr.CeilingMode.AGL && attr.hasCeiling()) {
+                max = Math.max(max, attr.ceiling());
+            }
+        }
+        return max;
+    }
 
     /**
      * 直立控制器中心到根质心的目标 Y 偏移（m）。根偏航不影响高度。

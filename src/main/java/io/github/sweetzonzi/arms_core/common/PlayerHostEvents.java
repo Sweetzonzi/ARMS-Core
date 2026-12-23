@@ -41,8 +41,8 @@ public final class PlayerHostEvents {
         var core = host.getControlledArmsCore();
         if (core == null) return;
         if (!player.level().isClientSide()) {
-            // 游戏模式变化可能发生在没有上行输入的刻，绑定授予的 mayFly 不能用作推进能力。
-            core.getMechaControl().setCreativeFlight(player.isCreative());
+            // 游戏模式与规则变化可能发生在没有上行输入的刻，绑定授予的 mayFly 不能用作推进能力。
+            core.getMechaControl().setCreativeFlight(ArmsGameRules.grantsCreativeFlightAssist(player));
         }
         player.noPhysics = true;
         player.resetFallDistance();

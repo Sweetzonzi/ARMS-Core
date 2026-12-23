@@ -580,7 +580,10 @@ public class MechaControl {
         float halfHeight = attr.height() * 0.5f;
         var supportMode = mode == LocomotionMode.HOVER
                 ? variables.get(RETURN_MODE).groundFallback(variables.get(LOCOMOTION_MODES)) : mode;
-        float offset = locomotion.supportOffsetY(supportMode, pose.getRotation(), halfHeight, basePose);
+        // skim 高度基准与倾转表现动画解耦，始终采用直立根旋转求底面参考偏移。
+        var supportRotation = supportMode == LocomotionMode.SKIM
+                ? com.jme3.math.Quaternion.IDENTITY : pose.getRotation();
+        float offset = locomotion.supportOffsetY(supportMode, supportRotation, halfHeight, basePose);
         boolean canSupport = Float.isFinite(offset) || !locomotion.requiresFootShape();
         float rawOffset;
         if (Float.isFinite(offset)) {
@@ -633,6 +636,10 @@ public class MechaControl {
     public int refreshAvailableLocomotionModes() {
         int modes = availableModesOverride != null ? availableModesOverride.getAsInt()
                 : locomotion.isBound() ? locomotion.refresh() : LocomotionMode.WALK.bit();
+        if (availableModesOverride == null && locomotion.isBound() && conditionSnapshot.inWater()
+                && !creativeFlight && !locomotion.hasUnderwaterHoverLift()) {
+            modes &= ~LocomotionMode.HOVER.bit();
+        }
         return creativeFlight ? modes | LocomotionMode.HOVER.bit() : modes;
     }
 
@@ -992,9 +999,47 @@ public class MechaControl {
      */
     private void pushDriveInput(float dt) {
         var mode = getCurrentLocomotionMode();
-        if (mode == LocomotionMode.HOVER || !mode.availableIn(variables.get(LOCOMOTION_MODES))) {
+        if (!mode.availableIn(variables.get(LOCOMOTION_MODES))) {
             driveWeights = null;
             body.clearDriveInput();
+            return;
+        }
+        boolean inWater = conditionSnapshot.inWater() || variables.get(POSTURE) == Posture.WATER;
+        if (mode == LocomotionMode.HOVER) {
+            var hoverParts = locomotion.hoverParts();
+            if (!creativeFlight && hoverParts.isEmpty()) {
+                driveWeights = null;
+                body.clearDriveInput();
+                return;
+            }
+            if (driveWeights == null) {
+                driveWeights = GearResponse.zeroWeights();
+            }
+            var snap = conditionSnapshot;
+            int target = snap.trySprint() ? 2 : (snap.tryWalk() ? 0 : 1);
+            driveWeights = GearResponse.step(driveWeights,
+                    GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU), target);
+            body.setHoverDriveInput(hoverParts, driveWeights, locomotion.maxHoverProbeRange(), creativeFlight, inWater);
+            return;
+        }
+        if (mode == LocomotionMode.SKIM) {
+            var skimParts = locomotion.skimParts();
+            if (skimParts.isEmpty()) {
+                driveWeights = null;
+                body.clearDriveInput();
+                return;
+            }
+            if (driveWeights == null) {
+                driveWeights = GearResponse.zeroWeights();
+            }
+            int target = GearResponse.GEARS.indexOf(getCurrentGait());
+            if (target >= 0) {
+                driveWeights = GearResponse.step(driveWeights,
+                        GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU), target);
+            }
+            boolean crouching = variables.get(POSTURE) == Posture.CROUCH || conditionSnapshot.tryCrouch();
+            body.setSkimInput(skimParts, driveWeights, crouching, locomotion.maxSkimHeight(),
+                    locomotion.hasSkimOverWater(), inWater, locomotion.hasUnderwaterSkimLift());
             return;
         }
         boolean driving = mode == LocomotionMode.DRIVE;

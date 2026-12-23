@@ -21,19 +21,27 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.MechaSta
 public final class LocomotionLogicGraph {
     private LocomotionLogicGraph() {}
 
-    public static final StateMachineGraph GRAPH = new StateMachineGraph(ground(WALK, DRIVE),
-            List.of(ground(DRIVE, WALK), new StateNode(HOVER.molangName(),
-                    List.of(land(WALK), land(DRIVE)), List.of(writeVar(LOCOMOTION_MODE, HOVER)),
+    public static final StateMachineGraph GRAPH = new StateMachineGraph(ground(WALK),
+            List.of(ground(DRIVE), ground(SKIM), new StateNode(HOVER.molangName(),
+                    List.of(land(WALK), land(DRIVE), land(SKIM)), List.of(writeVar(LOCOMOTION_MODE, HOVER)),
                     List.of(), Map.of())));
 
-    private static StateNode ground(LocomotionMode mode, LocomotionMode other) {
-        return new StateNode(mode.molangName(), List.of(
-                edge(HOVER, v -> v.get(EVENT_TOGGLE_FLY) && HOVER.availableIn(v.get(LOCOMOTION_MODES))
-                        && canSwitch(v)),
-                edge(other, v -> other.availableIn(v.get(LOCOMOTION_MODES))
-                        && (!mode.availableIn(v.get(LOCOMOTION_MODES))
-                        || v.get(EVENT_TOGGLE_DRIVE) && v.get(POSTURE) != Posture.WATER && canSwitch(v)))
-        ), List.of(writeVar(LOCOMOTION_MODE, mode), writeVar(RETURN_MODE, mode)), List.of(), Map.of());
+    private static StateNode ground(LocomotionMode mode) {
+        var transitions = new java.util.ArrayList<StateTransition>();
+        transitions.add(edge(HOVER, v -> v.get(EVENT_TOGGLE_FLY) && HOVER.availableIn(v.get(LOCOMOTION_MODES))
+                && canSwitch(v)));
+        for (var other : GROUND_MODES) {
+            if (other == mode) continue;
+            transitions.add(edge(other, v -> {
+                int available = v.get(LOCOMOTION_MODES);
+                if (!other.availableIn(available)) return false;
+                if (!mode.availableIn(available)) return mode.groundFallback(available) == other;
+                return v.get(EVENT_TOGGLE_DRIVE) && v.get(POSTURE) != Posture.WATER && canSwitch(v)
+                        && mode.nextGroundMode(available) == other;
+            }));
+        }
+        return new StateNode(mode.molangName(), List.copyOf(transitions),
+                List.of(writeVar(LOCOMOTION_MODE, mode), writeVar(RETURN_MODE, mode)), List.of(), Map.of());
     }
 
     /** 主动关闭即刻撤力。被动失效和落地退出不受操作硬直阻塞。 */

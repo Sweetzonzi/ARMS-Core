@@ -429,7 +429,10 @@ public final class ARMSClient {
         // ── 连续输入 ──
         boolean jumpDown = mc.options.keyJump.isDown();
         if (jumpWindowTicks > 0) jumpWindowTicks--;
-        if (!player.isCreative() || player.isPassenger() || mc.screen != null || mc.getOverlay() != null) {
+        boolean canToggleHover = active != null
+                && io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.HOVER
+                        .availableIn(active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODES));
+        if (!canToggleHover || player.isPassenger() || mc.screen != null || mc.getOverlay() != null) {
             jumpWindowTicks = 0;
         } else if (jumpDown && !wasJumpDown) {
             if (jumpWindowTicks > 0) {

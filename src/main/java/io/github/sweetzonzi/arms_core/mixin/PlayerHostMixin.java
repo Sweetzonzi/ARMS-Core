@@ -9,6 +9,7 @@ import io.github.sweetzonzi.ballistics_framework.api.BFHurtTarget;
 import io.github.sweetzonzi.ballistics_framework.api.PenetrationResult;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.ArmsGameRules;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
@@ -181,7 +182,7 @@ public class PlayerHostMixin implements IArmsHost, BFHitResolver {
             }
             if (core != null) {
                 core.postEvent(MechaEvent.EXIT_OPERATOR_MODE);
-                core.getMechaControl().setCreativeFlight(player.isCreative());
+                core.getMechaControl().setCreativeFlight(ArmsGameRules.grantsCreativeFlightAssist(player));
                 if (player.isCreative() && wasFlying) core.postEvent(MechaEvent.TOGGLE_FLY);
             }
             if (player.isCreative()) player.getAbilities().flying = core == null && wasFlying;

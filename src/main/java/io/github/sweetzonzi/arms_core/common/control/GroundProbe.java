@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
+import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
 import com.jme3.bullet.PhysicsSpace;
 import com.jme3.bullet.collision.PhysicsCollisionObject;
 import com.jme3.bullet.collision.PhysicsRayTestResult;
@@ -49,6 +50,10 @@ final class GroundProbe {
 
     record Hit(float gap, float surfaceY, Vector3f normal, @Nullable PhysicsRigidBody deck,
                Vector3f deckVelocity) {}
+
+    /** 悬浮模式探测到的下方有效支撑面（固体地形、物理甲板或流体液面）。 */
+    record HoverSurface(float clearance, float surfaceY, Vector3f normal, boolean water,
+                        @Nullable PhysicsRigidBody deck, Vector3f deckVelocity) {}
 
     record Diagnostics(float startY, float endY, int rawResults, int rejectedOwner,
                        int rejectedContact, int rejectedGroup, int rejectedNormal,
@@ -193,6 +198,111 @@ final class GroundProbe {
             }
         }
         return hits;
+    }
+
+    /**
+     * 悬浮模式（{@code skim} 与 {@code hover}）的下方支撑面探测：同时核验固体地形／物理甲板与可选的 Spark-Core
+     * 物理线程流体液面，返回允许射程内最高且法线合格的表面。
+     *
+     * @param maxRange     向下最大探测距离（m），须为正
+     * @param includeWater 是否把流体液面视为有效支撑面（使用 {@link PhysicsLevel#sampleFluid}，物理线程安全）
+     */
+    @Nullable
+    HoverSurface probeHoverSurface(PhysicsSpace space, @Nullable PhysicsLevel physicsLevel,
+                                   PhysicsRigidBody owner, AssemblyMotion motion,
+                                   Vector3f center, float soleY, float maxRange,
+                                   boolean includeWater, @Nullable IPartAssembly riding) {
+        if (!(maxRange > 0f)) return null;
+        var solidHits = query(space, owner, motion, center, soleY, maxRange, soleY, riding);
+        Hit bestSolid = null;
+        for (var hit : solidHits) {
+            if (bestSolid == null || hit.surfaceY > bestSolid.surfaceY) bestSolid = hit;
+        }
+        float waterY = includeWater && physicsLevel != null
+                ? sampleWaterSurfaceY(physicsLevel, center.x, center.z, soleY, maxRange)
+                : Float.NaN;
+        if (Float.isFinite(waterY) && (bestSolid == null || waterY > bestSolid.surfaceY)) {
+            return new HoverSurface(Math.max(0f, soleY - waterY), waterY, new Vector3f(Vector3f.UNIT_Y),
+                    true, null, new Vector3f());
+        }
+        if (bestSolid != null) {
+            return new HoverSurface(Math.max(0f, bestSolid.gap), bestSolid.surfaceY, bestSolid.normal,
+                    false, bestSolid.deck, bestSolid.deckVelocity);
+        }
+        return null;
+    }
+
+    /**
+     * 沿推力反方向（斜向射流）做一次短射线探测，用于斜坡／崖边精确获取地效斜距。
+     *
+     * @param dirX 射流单位方向 X
+     * @param dirY 射流单位方向 Y（向下，须为负）
+     * @param dirZ 射流单位方向 Z
+     * @return 命中的斜距（m），未命中返回 {@link Float#NaN}
+     */
+    float probeObliqueDistance(PhysicsSpace space, @Nullable PhysicsLevel physicsLevel,
+                               PhysicsRigidBody owner, AssemblyMotion motion,
+                               float x, float soleY, float z,
+                               float dirX, float dirY, float dirZ,
+                               float maxDistance, boolean includeWater, @Nullable IPartAssembly riding) {
+        if (!(maxDistance > 0f) || !(dirY < -1e-4f)) return Float.NaN;
+        float length = maxDistance + START_CLEARANCE;
+        var from = new Vector3f(x - dirX * START_CLEARANCE, soleY - dirY * START_CLEARANCE, z - dirZ * START_CLEARANCE);
+        var to = new Vector3f(x + dirX * maxDistance, soleY + dirY * maxDistance, z + dirZ * maxDistance);
+        float best = Float.NaN;
+        for (var hit : space.rayTest(from, to, rimHits)) {
+            var body = hit.getCollisionObject();
+            if (body == null || body == owner || motion.contains(body)) continue;
+            if (!body.isContactResponse() || !validSurface(owner, body, riding)) continue;
+            float dist = hit.getHitFraction() * length - START_CLEARANCE;
+            if (dist < 0f || dist > maxDistance) continue;
+            if (!Float.isFinite(best) || dist < best) best = dist;
+        }
+        if (includeWater && physicsLevel != null) {
+            float maxVertical = -dirY * maxDistance;
+            float waterY = sampleWaterSurfaceY(physicsLevel, x, z, soleY, maxVertical);
+            if (Float.isFinite(waterY) && waterY <= soleY + START_CLEARANCE) {
+                float waterDist = (soleY - waterY) / (-dirY);
+                if (waterDist >= 0f && waterDist <= maxDistance && (!Float.isFinite(best) || waterDist < best)) {
+                    best = waterDist;
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * 通过 Spark-Core 物理线程流体索引自上而下查找指定竖直柱内最高的流体液面 Y。
+     * 先按 {@code SectionFluidIndex#hasColumn} 跳过干燥区段，避免无水地形上的额外采样开销。
+     */
+    static float sampleWaterSurfaceY(PhysicsLevel physicsLevel, double x, double z, float soleY, float maxRange) {
+        int bx = (int) Math.floor(x);
+        int bz = (int) Math.floor(z);
+        int topLayer = (int) Math.floor(soleY + START_CLEARANCE);
+        int bottomLayer = (int) Math.floor(soleY - maxRange);
+        int col = (bx & 15) + ((bz & 15) << 4);
+        int lastSy = Integer.MIN_VALUE;
+        cn.solarmoon.spark_core.physics.terrain.SectionFluidIndex fluidIndex = null;
+        float bestY = Float.NaN;
+        for (int layer = topLayer; layer >= bottomLayer; layer--) {
+            int sy = layer >> 4;
+            if (sy != lastSy) {
+                lastSy = sy;
+                var section = physicsLevel.getTerrainManager().getSectionByCoords(bx >> 4, bz >> 4, sy);
+                fluidIndex = section == null ? null : section.getFluidIndex();
+            }
+            if (fluidIndex == null || !fluidIndex.hasColumn(col)) continue;
+            var sample = physicsLevel.sampleFluid(x, layer + 0.05, z);
+            if (sample == null) continue;
+            float surfaceY = sample.getSurfaceY();
+            if (surfaceY <= soleY + START_CLEARANCE && soleY - surfaceY <= maxRange + EPSILON) {
+                if (!Float.isFinite(bestY) || surfaceY > bestY) {
+                    bestY = surfaceY;
+                }
+                break;
+            }
+        }
+        return bestY;
     }
 
     /** 从脚底反查。如果先碰到悬空台面的底面，脚底在台面下方的空隙里。 */

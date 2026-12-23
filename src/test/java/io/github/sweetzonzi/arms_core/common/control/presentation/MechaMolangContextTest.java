@@ -449,4 +449,35 @@ class MechaMolangContextTest {
         assertEquals(1, eval(context, "q.is_explore_mode"));
         assertEquals(0, eval(context, "q.is_combat_mode"));
     }
+
+    @Test
+    void hoverMolangQueriesKeepPartLocalValuesSeparateFromCoreValues() {
+        var core = new MechaMolangContext();
+        var part = new MechaMolangContext();
+
+        assertEquals(0, eval(core, "arms.hover_thrust"));
+        assertEquals(0, eval(core, "arms.hover_tilt_pitch"));
+        assertEquals(0, eval(core, "arms.hover_tilt_roll"));
+        assertEquals(0, eval(core, "arms.ground_effect"));
+        assertEquals(-1, eval(core, "arms.ground_clearance"));
+        assertEquals(0, eval(part, "local.hover_thrust"));
+        assertEquals(0, eval(part, "local.hover_tilt_pitch"));
+        assertEquals(0, eval(part, "local.hover_tilt_roll"));
+        assertEquals(0, eval(part, "local.ground_effect"));
+
+        core.setHoverTelemetry(0.75f, -12.5f, 4.0f, 0.6f, 0.45f);
+        part.setLocalHover(0.95f, -25.0f, 8.0f, 0.2f);
+        part.copyCoreValuesFrom(core);
+
+        assertEquals(0.75, eval(part, "arms.hover_thrust"), 1e-5);
+        assertEquals(-12.5, eval(part, "arms.hover_tilt_pitch"), 1e-5);
+        assertEquals(4.0, eval(part, "arms.hover_tilt_roll"), 1e-5);
+        assertEquals(0.6, eval(part, "arms.ground_effect"), 1e-5);
+        assertEquals(0.45, eval(part, "arms.ground_clearance"), 1e-5);
+
+        assertEquals(0.95, eval(part, "local.hover_thrust"), 1e-5, "copyCoreValuesFrom 不得覆盖部件级 local.hover_*");
+        assertEquals(-25.0, eval(part, "local.hover_tilt_pitch"), 1e-5);
+        assertEquals(8.0, eval(part, "local.hover_tilt_roll"), 1e-5);
+        assertEquals(0.2, eval(part, "local.ground_effect"), 1e-5);
+    }
 }

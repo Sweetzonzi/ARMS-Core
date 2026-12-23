@@ -11,6 +11,8 @@ import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.ArmsGameRules;
+import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
@@ -30,6 +32,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -371,5 +374,43 @@ public final class LocomotionGameTest {
                 .thenCompose(released -> released).thenApply(ignored -> result.join());
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待轮足交接和卸载"))
                 .thenExecute(done::join).thenSucceed();
+    }
+
+    /** 关闭 armsCreativeFlightAssist 后，创造玩家不再获得虚拟悬浮能力位，恢复后重新生效。 */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
+    public static void creativeFlightAssistGameruleGatesCreativeHover(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var rule = level.getGameRules().getRule(ArmsGameRules.CREATIVE_FLIGHT_ASSIST);
+        boolean original = rule.get();
+        var player = helper.makeMockPlayer(GameType.CREATIVE);
+        var id = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular");
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(), id, new Transform());
+        try {
+            rule.set(false, level.getServer());
+            ((IArmsHost) player).setControlledArmsCore(core);
+            int disabledModes = core.getMechaControl().refreshAvailableLocomotionModes();
+            helper.assertFalse(LocomotionMode.HOVER.availableIn(disabledModes),
+                    "关闭 armsCreativeFlightAssist 后，无悬浮部件的创造玩家不应获得 HOVER 能力位");
+
+            rule.set(true, level.getServer());
+            core.getMechaControl().setCreativeFlight(ArmsGameRules.grantsCreativeFlightAssist(player));
+            int enabledModes = core.getMechaControl().refreshAvailableLocomotionModes();
+            helper.assertTrue(LocomotionMode.HOVER.availableIn(enabledModes),
+                    "重新开启 armsCreativeFlightAssist 后，创造玩家应恢复 HOVER 能力位");
+
+            // 创造飞行在水下（inWater=true）仍应保留 HOVER 能力位。
+            core.writeConditionSnapshot(new MechaConditionSnapshot(
+                    WorldDirection.NONE, WorldDirection.NONE, Vec3.ZERO, Vec3.ZERO,
+                    false, false, false, false, false, false,
+                    true, false, false, false, false, false, false));
+            int underwaterCreative = core.getMechaControl().refreshAvailableLocomotionModes();
+            helper.assertTrue(LocomotionMode.HOVER.availableIn(underwaterCreative),
+                    "开启 armsCreativeFlightAssist 时，水下创造飞行应继续保留 HOVER 能力位");
+            helper.succeed();
+        } finally {
+            ((IArmsHost) player).setControlledArmsCore(null);
+            rule.set(original, level.getServer());
+            core.disposeBody().join();
+        }
     }
 }
