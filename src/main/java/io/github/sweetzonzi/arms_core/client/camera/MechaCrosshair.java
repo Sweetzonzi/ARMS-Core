@@ -12,6 +12,7 @@ import io.github.sweetzonzi.machine_max.common.mech.ray.RayHit;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.LauncherSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
 import io.github.sweetzonzi.machine_max.client.input.CameraController;
+import io.github.sweetzonzi.machine_max.client.render.gui.hud.WeaponSelectorOverlay;
 import io.github.sweetzonzi.machine_max.util.ScreenProjectionUtil;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
@@ -58,7 +59,7 @@ public final class MechaCrosshair {
     public static void render(RenderGuiLayerEvent.Post event) {
         if (!VanillaGuiLayers.CROSSHAIR.equals(event.getName())) return;
         Minecraft mc = Minecraft.getInstance();
-        if (mc.options.hideGui) return;
+        if (mc.options.hideGui || WeaponSelectorOverlay.isOpen()) return;
         ArmsCore core = MechaCameraController.inputCore(mc);
         if (core == null) return;
         boolean firstPerson = mc.options.getCameraType() == CameraType.FIRST_PERSON;

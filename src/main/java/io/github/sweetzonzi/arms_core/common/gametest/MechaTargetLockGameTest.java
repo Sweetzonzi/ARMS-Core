@@ -98,7 +98,7 @@ public class MechaTargetLockGameTest {
                     helper.assertTrue(level.addFreshEntity(cow), "放置偏离观察射线的目标");
                     host.targetLock().lockTarget(TargetIdentity.of(EntityTarget.of(cow)));
                     helper.assertTrue(host.targetLock().point(1) != null, "应锁定侧前方目标");
-                    helper.assertTrue(host.acceptServerWeaponInput(player, false, false, look), "接受主武器手瞄输入");
+                    helper.assertTrue(host.acceptServerWeaponInput(player, 0, look), "接受主武器手瞄输入");
                     sampleArm(core, EntityTarget.of(cow).point(1), first);
                 })
                 .thenWaitUntil(() -> helper.assertTrue(first.isDone(), "等待首次跟瞄"))

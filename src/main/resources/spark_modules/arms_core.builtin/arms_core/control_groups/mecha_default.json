@@ -1,0 +1,21 @@
+{
+  "base_group": {
+    "name": "controlGroup.arms_core.mecha_default",
+    "control_mode": "mech",
+    "weapon_1_targets": {
+      "main_weapon_control": ["global"]
+    },
+    "weapon_2_targets": {
+      "offhand_weapon_control": ["global"]
+    },
+    "weapon_3_targets": {
+      "left_shoulder_weapon_control": ["global"]
+    },
+    "weapon_4_targets": {
+      "right_shoulder_weapon_control": ["global"],
+      "secondary_weapon_control": ["global"]
+    }
+  },
+  "groups": [],
+  "active_index": -1
+}

@@ -101,8 +101,8 @@ public class MechaShotgunGameTest {
                 .thenExecute(() -> {
                     var host = core.getControllerSubsystem();
                     var player = (net.minecraft.world.entity.player.Player) core.getHost().getHostEntity();
-                    helper.assertTrue(host.acceptServerWeaponInput(player, true, false,
-                            new Vec3(0, 0, 1)), "服务端应接受战斗模式主扳机");
+                    helper.assertTrue(host.acceptServerWeaponInput(player, 1 << 0,
+                            new Vec3(0, 0, 1)), "服务端应接受战斗模式主手扳机");
                     helper.assertTrue(host.isMainWeaponHeld(), "主扳机应保持按住");
                 })
                 .thenWaitUntil(() -> helper.assertTrue(!launcherOf(core).hasRoundToFire(),
@@ -114,7 +114,7 @@ public class MechaShotgunGameTest {
                 .thenExecute(() -> {
                     var host = core.getControllerSubsystem();
                     var player = (net.minecraft.world.entity.player.Player) core.getHost().getHostEntity();
-                    helper.assertTrue(host.acceptServerWeaponInput(player, false, false, new Vec3(0, 0, 1)),
+                    helper.assertTrue(host.acceptServerWeaponInput(player, 0, new Vec3(0, 0, 1)),
                             "服务端应接受松开扳机");
                     helper.assertTrue(!host.isMainWeaponHeld(), "松开后主扳机应归零");
                 })

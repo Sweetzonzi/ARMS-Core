@@ -13,6 +13,11 @@ import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
+import io.github.sweetzonzi.machine_max.client.render.gui.hud.WeaponSelectorOverlay;
+import io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
+import io.github.sweetzonzi.machine_max.mixin_interface.IEntityMixin;
+import io.github.sweetzonzi.machine_max.network.payload.WeaponSelectionPayload;
 import lombok.Getter;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.KeyMapping;
@@ -78,6 +83,12 @@ public final class ARMSClient {
     private static int operatorModeConfirmTicks;
     /** 权威快照迟迟未确认切换时，本地预测回退到已确认值的时限（客户端刻）。 */
     private static final int OPERATOR_MODE_CONFIRM_TICKS = 40;
+    /** Tab 键长按呼出武器快切叠层的阈值（与 Machine-Max 保持一致：180 ms）。 */
+    private static final long TAB_HOLD_THRESHOLD_NS = 180_000_000L;
+    private static boolean tabArmed;
+    private static boolean tabOpenedOverlay;
+    private static boolean ownsWeaponOverlay;
+    private static long tabPressStartNs;
 
     /** 上帧跳跃键状态，用于检测松开边沿 */
     private static boolean wasJumpDown;
@@ -162,6 +173,11 @@ public final class ARMSClient {
     public static void onInteraction(InputEvent.InteractionKeyMappingTriggered event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.screen != null) return;
+        if (WeaponSelectorOverlay.isOpen()) {
+            event.setSwingHand(false);
+            event.setCanceled(true);
+            return;
+        }
         if (isCombatInputActive(mc)) {
             event.setSwingHand(false);
             event.setCanceled(true);
@@ -193,6 +209,9 @@ public final class ARMSClient {
         var active = MechaCameraController.inputCore(mc);
         if (active != aimOwner) aimOwner = null;
 
+        ArmsCore boundCore = coreId == null || level == null ? null : MechaCoreRegistry.get(level, coreId);
+        tickWeaponSelectorTab(mc, player, boundCore);
+
         if (coreId != null) collectAndSend(player, coreId, active);
     }
 
@@ -207,6 +226,96 @@ public final class ARMSClient {
         localOperatorMode = OperatorMode.EXPLORE;
         observedSyncedOperatorMode = OperatorMode.EXPLORE;
         operatorModeConfirmTicks = 0;
+        if (ownsWeaponOverlay && WeaponSelectorOverlay.isOpen()) {
+            WeaponSelectorOverlay.close(false);
+        }
+        ownsWeaponOverlay = false;
+        tabArmed = false;
+        tabOpenedOverlay = false;
+    }
+
+    /**
+     * 机娘未乘坐 MM 载具座椅时的 Tab 短/长按分流状态机：
+     * 短按（&lt;180ms）切换探索 ⇄ 战斗模式；长按（≥180ms）呼出跨模组共用的无边框单色 AUI 武器快切叠层，
+     * 松开时一次性提交第二层选态（探索态选定变更后自动切入战斗模式）。
+     */
+    private static void tickWeaponSelectorTab(Minecraft mc, LocalPlayer player, ArmsCore core) {
+        var controller = core == null ? null : core.getControllerSubsystem();
+        boolean ridingSeat = player instanceof IEntityMixin binding
+                && binding.machine_Max$getControllingSubsystem() != null;
+        boolean eligible = player != null
+                && controller != null
+                && !ridingSeat
+                && controller.isWeaponControlAuthorized(player)
+                && mc.screen == null
+                && mc.getOverlay() == null
+                && mc.isWindowActive();
+
+        if (!eligible) {
+            if (ownsWeaponOverlay && WeaponSelectorOverlay.isOpen()) {
+                WeaponSelectorOverlay.close(false);
+            }
+            ownsWeaponOverlay = false;
+            tabArmed = false;
+            tabOpenedOverlay = false;
+            return;
+        }
+
+        if (ownsWeaponOverlay && WeaponSelectorOverlay.isOpen() && WeaponSelectorOverlay.activeSource() != controller) {
+            WeaponSelectorOverlay.close(false);
+            ownsWeaponOverlay = false;
+            tabOpenedOverlay = false;
+        }
+
+        boolean tabDown = ARMSKeyMappings.TOGGLE_OPERATOR_MODE.isDown();
+        if (tabDown) {
+            suppressVanillaPlayerList(mc);
+            long now = System.nanoTime();
+            if (!tabArmed) {
+                tabArmed = true;
+                tabOpenedOverlay = false;
+                tabPressStartNs = now;
+            } else if (!tabOpenedOverlay && now - tabPressStartNs >= TAB_HOLD_THRESHOLD_NS) {
+                aimOwner = null;
+                tabOpenedOverlay = WeaponSelectorOverlay.open(controller, committed -> {
+                    if (committed && localOperatorMode == OperatorMode.EXPLORE) {
+                        toggleOperatorMode();
+                    }
+                });
+                ownsWeaponOverlay = tabOpenedOverlay;
+            }
+            if (ownsWeaponOverlay && WeaponSelectorOverlay.isOpen()) {
+                WeaponSelectorOverlay.tickOpen();
+            }
+            return;
+        }
+
+        if (!tabArmed) {
+            if (ownsWeaponOverlay && WeaponSelectorOverlay.isOpen()) {
+                WeaponSelectorOverlay.close(true);
+            }
+            ownsWeaponOverlay = false;
+            return;
+        }
+
+        boolean wasOverlayOpen = tabOpenedOverlay;
+        tabArmed = false;
+        tabOpenedOverlay = false;
+        ownsWeaponOverlay = false;
+        if (wasOverlayOpen) {
+            WeaponSelectorOverlay.close(true);
+        } else {
+            toggleOperatorMode();
+        }
+    }
+
+    private static void suppressVanillaPlayerList(Minecraft mc) {
+        if (ARMSKeyMappings.TOGGLE_OPERATOR_MODE.getKey().equals(mc.options.keyPlayerList.getKey())) {
+            while (mc.options.keyPlayerList.consumeClick()) {
+                // 清空点击计数，Tab 在机体控制期间不呼出原版玩家列表。
+            }
+            mc.options.keyPlayerList.setDown(false);
+        }
     }
 
     /** 绑定期间跳跃由机体读取原始按键，避免同一次双击还改变宿主自己的飞行状态。 */
@@ -226,7 +335,10 @@ public final class ARMSClient {
     public static void onKey(InputEvent.Key event) {
         readActions(event.getAction());
         Minecraft mc = Minecraft.getInstance();
-        if (isCombatInputActive(mc)) suppressCombatVanillaKeys(mc);
+        if (isCombatInputActive(mc) && !WeaponSelectorOverlay.isOpen()) {
+            trySelectCombatAmmoBelt(mc);
+            suppressCombatVanillaKeys(mc);
+        }
     }
 
     /** @param event 允许玩家将离散动作重绑到鼠标按键 */
@@ -234,7 +346,38 @@ public final class ARMSClient {
     public static void onMouseMapped(InputEvent.MouseButton.Post event) {
         readActions(event.getAction());
         Minecraft mc = Minecraft.getInstance();
-        if (isCombatInputActive(mc)) suppressCombatVanillaKeys(mc);
+        if (isCombatInputActive(mc) && !WeaponSelectorOverlay.isOpen()) {
+            suppressCombatVanillaKeys(mc);
+        }
+    }
+
+    /** 战斗模式下数字键 1–4 为当前激活主手多弹种武器快捷切弹，避免数字键闲置。 */
+    private static void trySelectCombatAmmoBelt(Minecraft mc) {
+        ArmsCore active = MechaCameraController.inputCore(mc);
+        if (active == null) return;
+        var controller = active.getControllerSubsystem();
+        if (controller == null) return;
+        for (int i = 0; i < 4 && i < mc.options.keyHotbarSlots.length; i++) {
+            boolean pressed = false;
+            while (mc.options.keyHotbarSlots[i].consumeClick()) pressed = true;
+            if (!pressed) continue;
+            var activeMain = controller.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_1);
+            if (activeMain.isEmpty()) continue;
+            java.util.List<ActiveWeaponSelection.BeltSelection> belts = new java.util.ArrayList<>();
+            for (WeaponControllerSubsystem wc : activeMain) {
+                if (i < wc.getAvailableBelts().size()) {
+                    belts.add(new ActiveWeaponSelection.BeltSelection(ActiveWeaponSelection.TargetRef.of(wc), i));
+                }
+            }
+            if (belts.isEmpty()) continue;
+            ActiveWeaponSelection.WireSnapshot base = controller.captureWeaponSelection();
+            ActiveWeaponSelection.WireSnapshot withBelts = new ActiveWeaponSelection.WireSnapshot(base.slots(), belts);
+            PacketDistributor.sendToServer(new WeaponSelectionPayload(
+                    controller.getWeaponHostSubPartId(),
+                    controller.getWeaponHostSubsystemIndex(),
+                    withBelts
+            ));
+        }
     }
 
     /**
@@ -243,8 +386,8 @@ public final class ARMSClient {
      */
     private static void readActions(int action) {
         Minecraft mc = Minecraft.getInstance();
-        boolean accept = action == GLFW.GLFW_PRESS && mc.screen == null && mc.getOverlay() == null;
-        boolean toggledOperatorMode = false;
+        boolean accept = action == GLFW.GLFW_PRESS && mc.screen == null && mc.getOverlay() == null
+                && !WeaponSelectorOverlay.isOpen();
         while (ARMSKeyMappings.SWAP_SHOULDER.consumeClick()) {
             if (accept && MechaCameraController.activeCore(mc) != null) MechaCameraController.swapShoulder();
         }
@@ -261,17 +404,8 @@ public final class ARMSClient {
             if (accept && targetCoreId != null) queueEvent(MechaEvent.TOGGLE_DRIVE);
         }
         while (ARMSKeyMappings.TOGGLE_OPERATOR_MODE.consumeClick()) {
-            if (accept && targetCoreId != null) {
-                toggleOperatorMode();
-                toggledOperatorMode = true;
-            }
-        }
-        if (toggledOperatorMode
-                && ARMSKeyMappings.TOGGLE_OPERATOR_MODE.getKey().equals(mc.options.keyPlayerList.getKey())) {
-            while (mc.options.keyPlayerList.consumeClick()) {
-                // 清空点击计数，Tab 在机体控制期间只用于切换模式。
-            }
-            mc.options.keyPlayerList.setDown(false);
+            // 短/长按分流由 tickWeaponSelectorTab 统一轮询处理，此处只排空点击队列防止积压。
+            suppressVanillaPlayerList(mc);
         }
     }
 
@@ -358,18 +492,32 @@ public final class ARMSClient {
     }
 
     /**
-     * 右键按下时切换精瞄，潜行右键留给原版交互。放行松开事件以免使用键卡住。
+     * Smart RMB：战斗模式且 2 号武器槽（副手）存在激活武器时，右键放行给 {@link ARMSKeyMappings#FIRE_OFFHAND}
+     * 触发副手开火（由 {@link #onInteraction} 拦截原版使用）；否则按下时切换精瞄，潜行右键留给原版交互。
      * @param event 原版处理按键映射之前的鼠标事件
      */
     @SubscribeEvent
     public static void onMouse(InputEvent.MouseButton.Pre event) {
         if (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_RIGHT || event.getAction() != GLFW.GLFW_PRESS) return;
         Minecraft mc = Minecraft.getInstance();
+        if (WeaponSelectorOverlay.isOpen()) return;
         if (mc.screen != null || mc.getOverlay() != null || mc.options.keyShift.isDown()) return;
         ArmsCore core = MechaCameraController.inputCore(mc);
         if (core == null) return;
+        if (hasActiveOffhandWeapon(mc, core)) {
+            aimOwner = null;
+            return;
+        }
         event.setCanceled(true);
         aimOwner = aimOwner == core || gaitInput.sprinting || core.isSprintGait() ? null : core;
+    }
+
+    /** 战斗模式下 2 号武器槽（副手）是否拥有激活态武器，决定 Smart RMB 归属。 */
+    private static boolean hasActiveOffhandWeapon(Minecraft mc, ArmsCore core) {
+        if (!isCombatInputActive(mc) || core == null) return false;
+        var controller = core.getControllerSubsystem();
+        return controller != null
+                && !controller.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_2).isEmpty();
     }
 
     /**
@@ -455,7 +603,11 @@ public final class ARMSClient {
             player.displayClientMessage(Component.translatable(
                     lastWalkToggle ? "message.arms_core.walk_on" : "message.arms_core.walk_off"), true);
         }
-        if (gaitInput.sprinting || active != null && active.isSprintGait()) aimOwner = null;
+        boolean offhandActive = hasActiveOffhandWeapon(mc, active);
+        if (gaitInput.sprinting || active != null && active.isSprintGait()
+                || offhandActive || WeaponSelectorOverlay.isOpen()) {
+            aimOwner = null;
+        }
         boolean aiming = isAiming(active);
         boolean firstPerson = active != null && mc.options.getCameraType() == CameraType.FIRST_PERSON;
         // 精瞄的眼位射线只供头部与手臂跟随。移动始终使用玩家操作的水平偏航。
@@ -482,11 +634,11 @@ public final class ARMSClient {
         if (interacting) keyFlags |= MechaInputPayload.BIT_INTERACT;
         if (aiming) keyFlags |= MechaInputPayload.BIT_AIM;
         if (jumpDown) keyFlags |= MechaInputPayload.BIT_JUMP;
-        if (isCombatInputActive(mc)) {
-            if (ARMSKeyMappings.FIRE_MAIN.isDown()) keyFlags |= MechaInputPayload.BIT_MAIN_WEAPON_FIRE;
-            if (ARMSKeyMappings.FIRE_SECONDARY_LEFT.isDown() || ARMSKeyMappings.FIRE_SECONDARY_RIGHT.isDown()) {
-                keyFlags |= MechaInputPayload.BIT_SECONDARY_WEAPON_FIRE;
-            }
+        if (isCombatInputActive(mc) && !WeaponSelectorOverlay.isOpen()) {
+            if (ARMSKeyMappings.FIRE_MAIN.isDown()) keyFlags |= MechaInputPayload.BIT_WEAPON_1_FIRE;
+            if (offhandActive && ARMSKeyMappings.FIRE_OFFHAND.isDown()) keyFlags |= MechaInputPayload.BIT_WEAPON_2_FIRE;
+            if (ARMSKeyMappings.FIRE_SECONDARY_LEFT.isDown()) keyFlags |= MechaInputPayload.BIT_WEAPON_3_FIRE;
+            if (ARMSKeyMappings.FIRE_SECONDARY_RIGHT.isDown()) keyFlags |= MechaInputPayload.BIT_WEAPON_4_FIRE;
         }
 
         boolean changed = !hasSentOnce || !move.equals(lastMove) || !facing.equals(lastFacing)

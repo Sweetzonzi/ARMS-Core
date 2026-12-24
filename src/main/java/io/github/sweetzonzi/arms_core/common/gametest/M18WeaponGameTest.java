@@ -10,6 +10,10 @@ import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
+import io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection;
+import io.github.sweetzonzi.machine_max.common.mech.control.ControlGroup;
+import io.github.sweetzonzi.machine_max.common.mech.control.ControlGroupSet;
+import io.github.sweetzonzi.machine_max.common.mech.control.ControlMode;
 import io.github.sweetzonzi.machine_max.common.mech.part.regular.RegularPart;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.LauncherSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.TurretDriverSubsystem;
@@ -22,6 +26,8 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -122,24 +128,87 @@ public class M18WeaponGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(core.getOperatorMode() == OperatorMode.COMBAT, "等待进入战斗模式"))
                 .thenWaitUntil(() -> helper.assertTrue(cannon.hasRoundToFire() && mg.hasRoundToFire(),
                         "两站应能自行供弹，主炮=" + cannon.hasRoundToFire() + " M2=" + mg.hasRoundToFire()))
-                .thenExecute(() -> helper.assertTrue(host.acceptServerWeaponInput(player, false, true, look), "扣副扳机"))
+                .thenExecute(() -> helper.assertTrue(host.acceptServerWeaponInput(player, 1 << 2, look), "扣 3 号槽（左肩 Q）扳机"))
                 .thenWaitUntil(() -> {
                     var belt = mg.getLoadedBelt();
                     helper.assertTrue(belt != null && belt.length() - belt.remaining() >= 5,
                             "等待 M2 跟瞄并连射，枪口=" + mg.getEffectiveFireDirection());
                 })
                 .thenExecute(() -> {
-                    helper.assertTrue(cannon.hasRoundToFire(), "副扳机不得消耗主炮膛内弹");
-                    helper.assertTrue(host.acceptServerWeaponInput(player, true, false, elevated), "抬高视线，切换主扳机");
+                    helper.assertTrue(cannon.hasRoundToFire(), "3 号槽扳机不得消耗主炮膛内弹");
+                    helper.assertTrue(host.acceptServerWeaponInput(player, 1 << 0, elevated), "抬高视线，切换 1 号槽主扳机");
                 })
                 .thenWaitUntil(() -> helper.assertTrue(!cannon.hasRoundToFire(),
                         "等待倾斜主炮跟瞄并开火，炮口=" + cannon.getEffectiveFireDirection()))
-                .thenExecute(() -> helper.assertTrue(host.acceptServerWeaponInput(player, false, false, elevated), "松开扳机"))
+                .thenExecute(() -> helper.assertTrue(host.acceptServerWeaponInput(player, 0, elevated), "松开扳机"))
                 .thenWaitUntil(() -> helper.assertTrue(cannon.hasRoundToFire(), "等待主炮重新装填"))
                 .thenExecute(() -> {
                     ArmsCore.bindHostOf(player, null);
                     if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
                     player.discard();
                 }).thenSucceed();
+    }
+
+    /** 验证机娘中枢自主持有 4 路控制组、人形正视元信息、第二层显式空选与跨槽重分配。 */
+    @GameTest(template = "empty_platform", batch = "armsM18", timeoutTicks = 120)
+    public static void fourSlotControlGroupAndLayer2SelectionWorkOnMecha(GameTestHelper helper) {
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(), FRAME, new Transform());
+        try {
+            var host = core.getControllerSubsystem();
+            helper.assertTrue(host.getControlGroupSet().getEffectiveControlMode() == ControlMode.MECH,
+                    "M18 中枢控制组应为 MECH 模式");
+            helper.assertTrue(host.isHumanoidWeaponPreview(), "机娘中枢应启用人形完全正视预览");
+            helper.assertTrue(host.getVisibleWeaponSlots().size() == 4, "人形控制组应暴露全部 4 路武器槽");
+            helper.assertTrue("[精瞄]".equals(host.getWeaponSlotEmptyTag(ActiveWeaponSelection.Slot.WEAPON_2)),
+                    "人形 2 号副手槽空选时应提示 Smart RMB [精瞄]");
+
+            var mainWc = host.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_1);
+            var offhandWc = host.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_2);
+            var leftShoulderWc = host.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_3);
+            var rightShoulderWc = host.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_4);
+            helper.assertTrue(mainWc.size() == 1 && offhandWc.isEmpty()
+                            && leftShoulderWc.size() == 1 && rightShoulderWc.isEmpty(),
+                    "默认预设下 1 号槽应激活 76mm 主炮、3 号槽激活 M2、2/4 号槽为空");
+
+            // 第二层显式取消 3 号槽后，3 号槽保持静默而 1 号槽不受影响
+            var disableSlot3 = new ActiveWeaponSelection.WireSnapshot(
+                    List.of(
+                            new ActiveWeaponSelection.SlotSnapshot(List.of(ActiveWeaponSelection.TargetRef.of(mainWc.getFirst())), false),
+                            ActiveWeaponSelection.SlotSnapshot.EMPTY,
+                            new ActiveWeaponSelection.SlotSnapshot(List.of(), true),
+                            ActiveWeaponSelection.SlotSnapshot.EMPTY
+                    ),
+                    List.of()
+            );
+            host.applyWeaponSelection(disableSlot3, false);
+            helper.assertTrue(host.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_3).isEmpty()
+                            && host.isWeaponSlotExplicitEmpty(ActiveWeaponSelection.Slot.WEAPON_3),
+                    "显式取消 3 号槽后不得回退默认激活");
+            helper.assertTrue(host.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_1).size() == 1,
+                    "取消 3 号槽不得影响 1 号槽");
+
+            // 动态切换自定义 4 槽控制组：把 M2 放入 2 号槽（副手），4 号槽跨槽共享两台控制器
+            ControlGroup custom = new ControlGroup(
+                    "controlGroup.arms_core.test_dual",
+                    ControlMode.MECH,
+                    Map.of(), Map.of(), Map.of(),
+                    Map.of("main_weapon_control", List.of("global")),
+                    Map.of("left_shoulder_weapon_control", List.of("global")),
+                    Map.of(),
+                    Map.of("main_weapon_control", List.of("global"), "left_shoulder_weapon_control", List.of("global")),
+                    Map.of(),
+                    List.of()
+            );
+            host.setControlGroupSet(new ControlGroupSet(custom, List.of(), List.of(), -1));
+            helper.assertTrue(host.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_2).size() == 1,
+                    "将 M2 编入 2 号槽后应自动默认激活，启用 Smart RMB 副手开火");
+            helper.assertTrue(host.getCandidateWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_4).size() == 2,
+                    "4 号槽同时声明两条频道时应允许跨槽共享并发现全部 2 台武器控制器");
+            helper.assertTrue(host.getActiveWeaponControllers(ActiveWeaponSelection.Slot.WEAPON_4).size() == 1,
+                    "双候选槽默认应单选声明序首台");
+        } finally {
+            core.disposeBody();
+        }
+        helper.succeed();
     }
 }

@@ -9,6 +9,7 @@ import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.machine_max.client.event.ComputeCameraPosEvent;
 import io.github.sweetzonzi.machine_max.client.input.CameraController;
+import io.github.sweetzonzi.machine_max.client.render.gui.hud.WeaponSelectorOverlay;
 import net.minecraft.client.Camera;
 import net.minecraft.client.player.LocalPlayer;
 import net.neoforged.neoforge.client.event.ViewportEvent;
@@ -171,6 +172,7 @@ public final class MechaCameraController {
      * @return 是否已消费输入，未接管时由原版处理
      */
     public static boolean turnCamera(double right, double down) {
+        if (WeaponSelectorOverlay.isOpen()) return true;
         if (!bindView(Minecraft.getInstance())) return false;
         yaw += (float) (right * .15);
         pitch = Mth.clamp(pitch + (float) (down * .15), -90, 90);

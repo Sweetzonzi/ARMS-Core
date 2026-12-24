@@ -1,4 +1,5 @@
 {
+  "controlGroup.arms_core.mecha_default": "标准机娘战斗组",
   "arms_core.m18_turret": "M18 主炮塔",
   "part.arms_core.m18_turret": "M18 主炮塔",
   "arms_core.m18_m2": "M18 顶置 M2 机枪站",
@@ -15,5 +16,9 @@
   "subsystem.arms_core.m18_m2_controller": "机枪火控",
   "subsystem.arms_core.m18_m2_launcher": "M2HB 重机枪",
   "subsystem.arms_core.m18_m2_rack": "机枪弹箱",
-  "subsystem.arms_core.m18_m2_loader": "机枪供弹机"
+  "subsystem.arms_core.m18_m2_loader": "机枪供弹机",
+  "subsystem.arms_core.right_shotgun_controller": "右臂霰弹枪",
+  "subsystem.arms_core.right_shotgun_launcher": "右臂霰弹发射器",
+  "subsystem.arms_core.right_shotgun_loader": "右臂霰弹供弹机",
+  "subsystem.arms_core.right_shotgun_rack": "右臂霰弹弹仓"
 }

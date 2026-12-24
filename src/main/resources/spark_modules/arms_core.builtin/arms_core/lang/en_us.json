@@ -1,4 +1,5 @@
 {
+  "controlGroup.arms_core.mecha_default": "Standard Mecha Combat",
   "arms_core.m18_turret": "M18 Main Turret",
   "part.arms_core.m18_turret": "M18 Main Turret",
   "arms_core.m18_m2": "M18 Roof-Mounted M2 Station",
@@ -15,5 +16,9 @@
   "subsystem.arms_core.m18_m2_controller": "M2 Fire Control",
   "subsystem.arms_core.m18_m2_launcher": "M2HB Heavy Machine Gun",
   "subsystem.arms_core.m18_m2_rack": "M2 Ammo Box",
-  "subsystem.arms_core.m18_m2_loader": "M2 Belt Feeder"
+  "subsystem.arms_core.m18_m2_loader": "M2 Belt Feeder",
+  "subsystem.arms_core.right_shotgun_controller": "Right-Arm Shotgun",
+  "subsystem.arms_core.right_shotgun_launcher": "Right-Arm Shotgun Barrel",
+  "subsystem.arms_core.right_shotgun_loader": "Right-Arm Shotgun Loader",
+  "subsystem.arms_core.right_shotgun_rack": "Right-Arm Shotgun Magazine"
 }

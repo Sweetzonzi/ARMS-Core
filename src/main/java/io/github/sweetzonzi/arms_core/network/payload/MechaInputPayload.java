@@ -59,10 +59,19 @@ public record MechaInputPayload(
     public static final int BIT_INTERACT = 1 << 4;
     /** 精瞄开关。独立于水平朝向和镜头过渡。 */
     public static final int BIT_AIM = 1 << 5;
-    /** 主武器持续扳机：按住为真，不是单发沿。 */
-    public static final int BIT_MAIN_WEAPON_FIRE = 1 << 6;
-    /** 副武器持续扳机：按住为真，由本地武器输入状态按档分发。 */
-    public static final int BIT_SECONDARY_WEAPON_FIRE = 1 << 7;
+    /** 1 号武器槽（主手 / LMB）持续扳机：按住为真，不是单发沿。 */
+    public static final int BIT_WEAPON_1_FIRE = 1 << 6;
+    /** 2 号武器槽（副手 / Smart RMB）持续扳机：按住为真。 */
+    public static final int BIT_WEAPON_2_FIRE = 1 << 7;
+    /** 3 号武器槽（左肩 / Q）持续扳机：按住为真。 */
+    public static final int BIT_WEAPON_3_FIRE = 1 << 8;
+    /** 4 号武器槽（右肩 / E）持续扳机：按住为真。 */
+    public static final int BIT_WEAPON_4_FIRE = 1 << 9;
+
+    /** 提取 4 路武器槽按住位掩码（bit 0..3 对应 WEAPON_1..4）。 */
+    public int weaponTriggerMask() {
+        return (keyFlags >>> 6) & 0xF;
+    }
 
     /** 没有闪避的包省略闪避向量。接收方按事件位读取，不依赖本地按键。 */
     public static final StreamCodec<RegistryFriendlyByteBuf, MechaInputPayload> STREAM_CODEC =

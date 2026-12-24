@@ -5,7 +5,7 @@
   "fire_mode": "SALVO",
   "aim_tolerance_deg": 3,
   "control_inputs": [
-    "secondary_weapon_control"
+    "left_shoulder_weapon_control"
   ],
   "track_locked_target": true
 }

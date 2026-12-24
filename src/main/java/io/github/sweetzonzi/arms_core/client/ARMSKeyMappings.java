@@ -55,17 +55,22 @@ public final class ARMSKeyMappings {
             "key." + ARMS.MOD_ID + ".toggle_operator_mode", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_TAB, CATEGORY);
 
-    /** 战斗模式主武器持续扳机，默认鼠标左键。 */
+    /** 战斗模式 1 号武器槽（主手）持续扳机，默认鼠标左键。 */
     public static final KeyMapping FIRE_MAIN = new KeyMapping(
             "key." + ARMS.MOD_ID + ".fire_main", KeyConflictContext.IN_GAME,
             InputConstants.Type.MOUSE, GLFW.GLFW_MOUSE_BUTTON_LEFT, CATEGORY);
 
-    /** 战斗模式副武器左肩持续扳机，默认 Q。 */
+    /** 战斗模式 2 号武器槽（副手 / Smart RMB）持续扳机，默认鼠标右键；2 号槽空时右键保持精瞄。 */
+    public static final KeyMapping FIRE_OFFHAND = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".fire_offhand", KeyConflictContext.IN_GAME,
+            InputConstants.Type.MOUSE, GLFW.GLFW_MOUSE_BUTTON_RIGHT, CATEGORY);
+
+    /** 战斗模式 3 号武器槽（左肩）持续扳机，默认 Q。 */
     public static final KeyMapping FIRE_SECONDARY_LEFT = new KeyMapping(
             "key." + ARMS.MOD_ID + ".fire_secondary_left", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_Q, CATEGORY);
 
-    /** 战斗模式副武器右肩持续扳机，默认 E。 */
+    /** 战斗模式 4 号武器槽（右肩）持续扳机，默认 E。 */
     public static final KeyMapping FIRE_SECONDARY_RIGHT = new KeyMapping(
             "key." + ARMS.MOD_ID + ".fire_secondary_right", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_E, CATEGORY);
@@ -80,6 +85,7 @@ public final class ARMSKeyMappings {
         event.register(CYCLE_LOCOMOTION);
         event.register(TOGGLE_OPERATOR_MODE);
         event.register(FIRE_MAIN);
+        event.register(FIRE_OFFHAND);
         event.register(FIRE_SECONDARY_LEFT);
         event.register(FIRE_SECONDARY_RIGHT);
     }

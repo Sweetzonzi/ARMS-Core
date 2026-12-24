@@ -82,20 +82,27 @@ class ARMSNetworkCodecTest {
 
     @Test
     void acceptedInputPayloadRoundTripsRawInputOnly() {
+        int mask = (1 << 0) | (1 << 2) | (1 << 3);
         MechaAcceptedInputPayload original = new MechaAcceptedInputPayload(
-                UUID.randomUUID(), 42, true, false, new Vec3(0.25, -0.5, 0.75));
+                UUID.randomUUID(), 42, mask, new Vec3(0.25, -0.5, 0.75));
         RegistryFriendlyByteBuf buffer = newBuffer();
         MechaAcceptedInputPayload.STREAM_CODEC.encode(buffer, original);
         MechaAcceptedInputPayload decoded = MechaAcceptedInputPayload.STREAM_CODEC.decode(buffer);
         assertEquals(original, decoded);
+        assertEquals(mask, decoded.weaponTriggerMask());
+        assertTrue(decoded.isSlotHeld(io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection.Slot.WEAPON_1));
+        assertFalse(decoded.isSlotHeld(io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection.Slot.WEAPON_2));
+        assertTrue(decoded.isSlotHeld(io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection.Slot.WEAPON_3));
+        assertTrue(decoded.isSlotHeld(io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection.Slot.WEAPON_4));
         assertTrue(decoded.hasObservation());
 
         MechaAcceptedInputPayload cleared = new MechaAcceptedInputPayload(
-                original.coreId(), 42, false, false, Vec3.ZERO);
+                original.coreId(), 42, 0, Vec3.ZERO);
         RegistryFriendlyByteBuf clearBuffer = newBuffer();
         MechaAcceptedInputPayload.STREAM_CODEC.encode(clearBuffer, cleared);
         MechaAcceptedInputPayload decodedClear = MechaAcceptedInputPayload.STREAM_CODEC.decode(clearBuffer);
         assertEquals(cleared, decodedClear);
+        assertEquals(0, decodedClear.weaponTriggerMask());
         assertFalse(decodedClear.hasObservation());
     }
 

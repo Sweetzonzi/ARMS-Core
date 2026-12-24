@@ -21,7 +21,7 @@ public final class ARMSNetwork {
     }
 
     /** 当前载荷版本。 */
-    public static final String PROTOCOL_VERSION = "arms_core:20";
+    public static final String PROTOCOL_VERSION = "arms_core:21";
 
     @SubscribeEvent
     public static void register(final RegisterPayloadHandlersEvent event) {

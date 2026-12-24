@@ -132,16 +132,15 @@ public final class MechaInputHandler {
             controller.revokeServerWeaponInput();
             return;
         }
-        boolean main = (payload.keyFlags() & MechaInputPayload.BIT_MAIN_WEAPON_FIRE) != 0;
-        boolean secondary = (payload.keyFlags() & MechaInputPayload.BIT_SECONDARY_WEAPON_FIRE) != 0;
+        int triggerMask = payload.weaponTriggerMask();
         Vec3 look = payload.lookWorld();
-        if (!controller.acceptServerWeaponInput(player, main, secondary, look)) {
+        if (!controller.acceptServerWeaponInput(player, triggerMask, look)) {
             controller.revokeServerWeaponInput();
             return;
         }
         PacketDistributor.sendToPlayersInDimension((ServerLevel) player.level(),
                 new MechaAcceptedInputPayload(core.getAssemblyId(), player.getId(),
-                        main, secondary, look.normalize()));
+                        triggerMask, look.normalize()));
     }
 
     /**
