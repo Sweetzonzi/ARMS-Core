@@ -115,6 +115,8 @@ dependencies {
         compileOnly "thedarkcolour:kotlinforforge-neoforge:${kotlinforforge_version}"
         testCompileOnly "thedarkcolour:kotlinforforge-neoforge:${kotlinforforge_version}"
         localRuntime "thedarkcolour:kotlinforforge-neoforge:${kotlinforforge_version}"
+        localRuntime "io.github.sweetzonzi:voxel_carve-${minecraft_version}-${mod_loader}:${voxel_carve_version}"
+        localRuntime "com.sighs:ApricityUI-neoforge-1.21.1:${aui_version}"
         localRuntime "software.bernie.geckolib:geckolib-neoforge-${minecraft_version}:${geckolib_version}"
         localRuntime "mod.azure.azurelib:azurelib-neo-${minecraft_version}:${azurelib_version}"
         localRuntime "dev.kosmx.player-anim:player-animation-lib-forge:${player_animator_version}"
