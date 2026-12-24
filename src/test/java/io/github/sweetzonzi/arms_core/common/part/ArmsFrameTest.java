@@ -15,6 +15,8 @@ class ArmsFrameTest {
                 {"eye":{"sub_part":"head","locator":"viewpoint"}}
                 """).getAsJsonObject();
         var camera = ArmsFrame.Camera.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
+        assertEquals(0f, camera.firstPersonOffsetY());
+        assertEquals(0f, camera.thirdPersonOffsetY());
         assertEquals(new ArmsFrame.Eye("head", "viewpoint"), camera.eye().orElseThrow());
         for (String field : new String[]{"sub_part", "locator"}) {
             var invalid = json.deepCopy();

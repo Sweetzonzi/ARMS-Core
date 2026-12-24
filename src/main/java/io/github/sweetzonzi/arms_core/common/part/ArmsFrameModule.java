@@ -15,6 +15,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** 分逻辑端暂存素体，在 MM 部件发布后一次性公开合法定义。 */
 public final class ArmsFrameModule implements SparkPackModule {
@@ -76,6 +77,11 @@ public final class ArmsFrameModule implements SparkPackModule {
     /** 获取本端最近一次发布的已校验定义；重载读取期间仍可查询上一批。 */
     public @Nullable ArmsFrame get(boolean clientSide, ResourceLocation id) {
         return side(clientSide).published.get(id);
+    }
+
+    /** 获取本端最近一次发布的全部已校验素体 ID 集合（只读）。 */
+    public Set<ResourceLocation> ids(boolean clientSide) {
+        return side(clientSide).published.keySet();
     }
 
     private Side side(boolean clientSide) {

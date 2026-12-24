@@ -70,18 +70,25 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         this(core, parts, connections, autoHeadRotation, locomotion, aimArm, Camera.DEFAULT);
     }
 
-    /** 镜头沿世界 Y 轴相对呈现根偏移（格）。声明眼位的素体在第一人称绘制自身。 */
-    public record Camera(float firstPersonOffsetY, Optional<Eye> eye) {
+    /** 镜头沿世界 Y 轴相对呈现根偏移（格），省略时为 0。声明眼位的素体在第一人称绘制自身。 */
+    public record Camera(float firstPersonOffsetY, float thirdPersonOffsetY, Optional<Eye> eye) {
         public Camera(float firstPersonOffsetY) {
-            this(firstPersonOffsetY, Optional.empty());
+            this(firstPersonOffsetY, 0f, Optional.empty());
         }
 
-        public static final Camera DEFAULT = new Camera(0.58f);
+        public Camera(float firstPersonOffsetY, Optional<Eye> eye) {
+            this(firstPersonOffsetY, 0f, eye);
+        }
+
+        public static final Camera DEFAULT = new Camera(0f, 0f, Optional.empty());
         public static final Codec<Camera> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 // 避障逐格遍历镜头路径，偏移长度最多取一个维度的最大高度。
                 Codec.floatRange(-DimensionType.Y_SIZE, DimensionType.Y_SIZE)
-                        .optionalFieldOf("first_person_offset_y", DEFAULT.firstPersonOffsetY)
+                        .optionalFieldOf("first_person_offset_y", 0f)
                         .forGetter(Camera::firstPersonOffsetY),
+                Codec.floatRange(-DimensionType.Y_SIZE, DimensionType.Y_SIZE)
+                        .optionalFieldOf("third_person_offset_y", 0f)
+                        .forGetter(Camera::thirdPersonOffsetY),
                 Eye.CODEC.optionalFieldOf("eye").forGetter(Camera::eye)
         ).apply(instance, Camera::new));
     }

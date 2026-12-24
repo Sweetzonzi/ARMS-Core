@@ -10,6 +10,7 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
@@ -22,6 +23,7 @@ import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrameModule;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.ResourceLocationArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -73,6 +75,8 @@ public final class ArmsCoreDebugCommand {
             new SimpleCommandExceptionType(Component.literal("本命令只能在服务端执行"));
     private static final SimpleCommandExceptionType ENTITY_OWNED =
             new SimpleCommandExceptionType(Component.literal("无人承载装配体属于 ArmsEntity，不能把控制权交给玩家"));
+    private static final SuggestionProvider<CommandSourceStack> FRAME_SUGGESTIONS =
+            (ctx, builder) -> SharedSuggestionProvider.suggestResource(ArmsFrameModule.INSTANCE.ids(false), builder);
 
     @SubscribeEvent
     public static void register(RegisterCommandsEvent event) {
@@ -81,11 +85,13 @@ public final class ArmsCoreDebugCommand {
                 .requires(source -> source.hasPermission(2))
                 .then(Commands.literal("spawn").executes(ctx -> spawn(ctx, ArmsCore.DEFAULT_FRAME_ID))
                         .then(Commands.argument("frame", ResourceLocationArgument.id())
+                                .suggests(FRAME_SUGGESTIONS)
                                 .executes(ctx -> spawn(ctx, ResourceLocationArgument.getId(ctx, "frame")))))
                 .then(Commands.literal("entity")
                         .then(Commands.literal("spawn")
                                 .executes(ctx -> spawnEntity(ctx, ArmsCore.DEFAULT_FRAME_ID))
                                 .then(Commands.argument("frame", ResourceLocationArgument.id())
+                                        .suggests(FRAME_SUGGESTIONS)
                                         .executes(ctx -> spawnEntity(ctx,
                                                 ResourceLocationArgument.getId(ctx, "frame"))))))
                 .then(Commands.literal("list").executes(ArmsCoreDebugCommand::list))
