@@ -44,18 +44,21 @@ class DirectionalWalkTest {
     @BeforeAll
     static void loadRegularClips() throws IOException {
         for (String file : List.of("walk", "directional", "drive", "combat", "combat_movement")) {
-            String path = "/spark_modules/arms_core.builtin/arms_core/animations/part/regular/" + file + ".animation.json";
-            try (var stream = DirectionalWalkTest.class.getResourceAsStream(path)) {
-                assertNotNull(stream, path);
-                var json = JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
-                var set = OAnimationSet.getCODEC().parse(JsonOps.INSTANCE, json).getOrThrow();
-                clips.putAll(set.getAnimations());
-            }
+            clips.putAll(readClips("regular", file));
         }
         for (var direction : values()) assertNotNull(clips.get(direction.clip), direction.clip);
         for (String name : List.of("run", "sprint", "turn_left", "turn_right",
                 "drive_walk", "drive_run", "drive_sprint")) {
             assertNotNull(clips.get(name), name);
+        }
+    }
+
+    private static Map<String, OAnimation> readClips(String model, String file) throws IOException {
+        String path = "/spark_modules/arms_core.builtin/arms_core/animations/part/" + model + "/" + file + ".animation.json";
+        try (var stream = DirectionalWalkTest.class.getResourceAsStream(path)) {
+            assertNotNull(stream, path);
+            var json = JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
+            return OAnimationSet.getCODEC().parse(JsonOps.INSTANCE, json).getOrThrow().getAnimations();
         }
     }
 
@@ -82,10 +85,11 @@ class DirectionalWalkTest {
             return target == regular ? clips.get(name) : null;
         }
     };
+    private final Map<String, OAnimation> otherDodges = new HashMap<>();
     private final MultiAnimStateMachine dodge = new MultiAnimStateMachine(MechaPresentationGraphs.DODGE,
             List.of(regular, forwardOnly), () -> context, null, null, MechaAnimGroups.DODGE, Map.of(), vars, null) {
         @Override public OAnimation findAnimation(IAnimatable<?> target, String name) {
-            return target == regular ? clips.get(name) : null;
+            return (target == regular ? clips : otherDodges).get(name);
         }
     };
     private final MultiAnimStateMachine stand = new MultiAnimStateMachine(MechaPresentationGraphs.STAND,
@@ -424,7 +428,8 @@ class DirectionalWalkTest {
                 step(0, 2);
                 assertEquals(1, dodge.getActiveAnimInstances().size(), "缺片的部件保持底层动作");
                 var overlay = dodge.getActiveAnimInstances().getFirst();
-                assertSame(clips.get("drive_idle_dash_" + entry.getValue()), overlay.getOrigin());
+                String prefix = mode == LocomotionMode.WALK ? "dash_" : "drive_dash_";
+                assertSame(clips.get(prefix + entry.getValue()), overlay.getOrigin());
                 assertEquals(MechaAnimGroups.DODGE, overlay.getGroup());
                 assertTrue(overlay.getGroup() > base.getGroup());
                 for (int i = 0; i < 23; i++) step(-2, 1);
@@ -455,16 +460,50 @@ class DirectionalWalkTest {
     }
 
     @Test
+    void m18DodgeOnlyPlaysInWalkAndReselectsOnModeChange() throws IOException {
+        otherDodges.putAll(readClips("m18_exosuit", "walk"));
+        start(Gait.DODGE);
+        var directions = Map.of(DodgeDirection.FORWARD, "F", DodgeDirection.BACK, "B",
+                DodgeDirection.LEFT, "L", DodgeDirection.RIGHT, "R");
+        for (var entry : directions.entrySet()) {
+            vars.set(DODGE_DIRECTION, entry.getKey());
+            vars.set(LOCOMOTION_MODE, LocomotionMode.WALK);
+            step(0, 0);
+            var clip = otherDodges.get("dash_" + entry.getValue());
+            assertNotNull(clip);
+            assertEquals(0.4f, clip.getAnimationLength(), 1e-5);
+            assertTrue(dodge.getActiveAnimInstances().stream().anyMatch(a -> a.getOrigin() == clip));
+            for (int i = 0; i < 8; i++) step(0, 0);
+            var rot = forwardOnly.controller.blendBone("AllArms").getRotation();
+            double lean = switch (entry.getKey()) {
+                case LEFT -> rot.z;
+                case RIGHT -> -rot.z;
+                case FORWARD -> -rot.x;
+                case BACK -> rot.x;
+                default -> throw new AssertionError();
+            };
+            assertTrue(lean > Math.toRadians(8), entry.getValue());
+            vars.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+            step(0, 0);
+            assertEquals(1, dodge.getActiveAnimInstances().size());
+            assertSame(clips.get("drive_dash_" + entry.getValue()),
+                    dodge.getActiveAnimInstances().getFirst().getOrigin());
+            for (int i = 0; i < 12; i++) step(0, 0);
+            assertTrue(forwardOnly.controller.getLayers().get(MechaAnimGroups.DODGE).snapshotAnimations().isEmpty());
+        }
+    }
+
+    @Test
     void trackingDuringDodgeUsesCurrentDirectionAndStunInterruptsIt() {
         start(Gait.DODGE);
         step(0, 0);
         assertTrue(dodge.getActiveAnimInstances().isEmpty());
         vars.set(DODGE_DIRECTION, DodgeDirection.LEFT);
         step(0, 0);
-        assertSame(clips.get("drive_idle_dash_L"), dodge.getActiveAnimInstances().getFirst().getOrigin());
+        assertSame(clips.get("dash_L"), dodge.getActiveAnimInstances().getFirst().getOrigin());
         vars.set(DODGE_DIRECTION, DodgeDirection.BACK);
         step(0, 0);
-        assertSame(clips.get("drive_idle_dash_B"), dodge.getActiveAnimInstances().getFirst().getOrigin());
+        assertSame(clips.get("dash_B"), dodge.getActiveAnimInstances().getFirst().getOrigin());
         MechaStateActions.writeGaitPreservingFlags(vars, Gait.STUN);
         step(0, 0);
         assertTrue(dodge.getActiveAnimInstances().isEmpty());
@@ -565,15 +604,16 @@ class DirectionalWalkTest {
         assertEquals("inactive", stand.getCurrentNode().getName());
         assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
 
-        // 回到地面转向中，低速大角度起步先延续 turn_left，提速超过退出门槛后立刻切回 run。
+        // 回到地面转向中，一旦进入移动步态应立刻退出 TurnInPlace，按局部水平速度切到侧移/正走。
         MechaStateActions.writePostureFlags(vars, Posture.STAND);
         vars.set(AIR_CONFIRMED, false);
         stepTurn(-120f, false);
         assertSame(clips.get("turn_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
         MechaStateActions.writeGaitPreservingFlags(vars, Gait.JOG);
-        step(0, 1.0f, -120f, false);
+        step(1.0f, 0f, -120f, false);
         assertEquals("move", stand.getCurrentNode().getName());
-        assertSame(clips.get("turn_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        assertSame(clips.get("walk_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
         step(0, 3.0f, -120f, false);
         assertEquals("move", stand.getCurrentNode().getName());
         assertSame(clips.get("run"), stand.getActiveAnimInstances().getFirst().getOrigin());
@@ -598,53 +638,29 @@ class DirectionalWalkTest {
     }
 
     @Test
-    void lowSpeedStartTurnBlendsIntoWalkRunAndRespectsSpeedAndDurationCaps() {
-        // 静止按 WASD 起步（初速低、转向大）：move 节点在起步窗口先播 turn_right，缺片部件保留 run/walk。
+    void movingStartWhileTurningStepsSidewaysImmediatelyWithoutTurnHijack() {
+        // 面朝前方按 A/D 起步（身体仍在慢转、水平速度已偏向侧面）：不劫持到 turn_*，直接按局部速度切侧移。
         start(Gait.IDLE);
         stepTurn(0f, false);
         MechaStateActions.writeGaitPreservingFlags(vars, Gait.JOG);
-        step(0, 0.2f, 0f, false);
-        var initialRun = stand.getActiveAnimInstances().getFirst();
-        var fallbackWalk = stand.getActiveAnimInstances().getLast();
-        assertSame(clips.get("run"), initialRun.getOrigin());
-        assertSame(clips.get("walk"), fallbackWalk.getOrigin());
-
-        // 随后偏航角速度跨过起步转向阈值，立刻切入 turn_right，缺片部件不受影响。
-        step(0, 0.8f, 180f, false);
-        var startTurn = stand.getActiveAnimInstances().getFirst();
-        assertSame(clips.get("turn_right"), startTurn.getOrigin());
-        assertSame(fallbackWalk, stand.getActiveAnimInstances().getLast());
-
-        // 持续旋转超过起步转向时长上限（0.42s）后退出到对应的方向片段，不再反复重入。
-        for (int i = 0; i < 30; i++) step(1.0f, 0f, 180f, false);
+        step(0.6f, 0f, -120f, false);
+        assertEquals("move", stand.getCurrentNode().getName());
         assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
         assertSame(clips.get("walk_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
-        step(1.0f, 0f, 180f, false);
-        assertSame(clips.get("walk_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        assertSame(clips.get("walk"), stand.getActiveAnimInstances().getLast().getOrigin());
 
-        // 回正直线跑一段时间后再急刹减速过门槛并大角度转向，可再次借用转向片段。
-        step(0, 4.0f, 0f, false);
-        assertSame(clips.get("run"), stand.getActiveAnimInstances().getFirst().getOrigin());
-        step(0, 4.0f, -180f, false);
-        assertSame(clips.get("run"), stand.getActiveAnimInstances().getFirst().getOrigin(), "高速跑动弯道不触发原地转向");
-        step(0, 1.5f, -180f, false);
-        assertSame(clips.get("turn_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
-
-        // 慢走稳态（1.6 m/s）绕圈不触发起步转向。
+        // 慢走按 D 侧向起步同样立即进入 walk_right。
         MechaStateActions.writeGaitPreservingFlags(vars, Gait.CREEP);
-        step(0, 1.6f, 0f, false);
-        step(0, 1.6f, 180f, false);
-        assertSame(clips.get("walk"), stand.getActiveAnimInstances().getFirst().getOrigin());
+        step(-0.6f, 0f, 120f, false);
+        assertEquals("creep", stand.getCurrentNode().getName());
         assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
+        assertSame(clips.get("walk_right"), stand.getActiveAnimInstances().getFirst().getOrigin());
 
-        // 静止按住冲刺大角度起步同样先借用转向片段，加速后自动切回 sprint。
-        MechaStateActions.writeGaitPreservingFlags(vars, Gait.IDLE);
-        stepTurn(0f, false);
+        // 冲刺起步也不再被 turn_* 劫持。
         MechaStateActions.writeGaitPreservingFlags(vars, Gait.SPRINT);
-        step(0, 0.6f, -200f, false);
+        step(0f, 0.6f, -200f, false);
         assertEquals("sprint", stand.getCurrentNode().getName());
-        assertSame(clips.get("turn_left"), stand.getActiveAnimInstances().getFirst().getOrigin());
-        step(0, 3.0f, -200f, false);
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
         assertSame(clips.get("sprint"), stand.getActiveAnimInstances().getFirst().getOrigin());
     }
 

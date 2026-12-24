@@ -80,11 +80,10 @@ public final class MechaPlayAnimAction implements StateAction {
                 && (animationName.equals(MechaAnimPreset.WALK)
                 || animationName.equals(MechaAnimPreset.RUN)
                 || animationName.equals(MechaAnimPreset.SPRINT));
-        boolean turnable = standGraph
-                && (animationName.equals(MechaAnimPreset.IDLE) || walkMove);
+        boolean turnable = standGraph && animationName.equals(MechaAnimPreset.IDLE);
         var turn = turnable ? TurnInPlace.current(machine) : TurnInPlace.NONE;
         var direction = directional ? WalkDirection.current(machine) : WalkDirection.FORWARD;
-        float resumePhase = walkMove && turn == TurnInPlace.NONE ? machine.getVariables().get(RESUME_PHASE) : 0f;
+        float resumePhase = walkMove ? machine.getVariables().get(RESUME_PHASE) : 0f;
         for (IAnimatable<?> target : machine.getAnimTargets()) {
             OAnimation animation = turn != TurnInPlace.NONE ? movement(machine, target, turn.clip) : null;
             if (animation == null && direction != WalkDirection.FORWARD) animation = movement(machine, target, direction.clip);
@@ -169,7 +168,7 @@ public final class MechaPlayAnimAction implements StateAction {
         String node = stand.getCurrentNode().getName();
         var name = MechaAnimPreset.animationOf(Posture.STAND, node);
         if (name == null || node.equals("drive_jump_end")) return;
-        if (TurnInPlace.supportsNode(node) && (node.equals("idle") || TurnInPlace.current(stand) != TurnInPlace.NONE)) {
+        if (TurnInPlace.supportsNode(node)) {
             var turn = TurnInPlace.current(stand);
             changeTurn(stand, turn, turn);
             return;
@@ -179,19 +178,16 @@ public final class MechaPlayAnimAction implements StateAction {
         changeWalk(stand, direction, direction, name);
     }
 
-    /** 每个部件独立回退到当前步态/方向片段。缺转向片段的部件保留原实例，左右互切时对齐支撑脚相位。 */
+    /** 待机节点内按原地转向状态热切换片段。缺转向片段的部件保留原待机实例，左右互切时对齐支撑脚相位。 */
     static void changeTurn(MultiAnimStateMachine machine, TurnInPlace from, TurnInPlace to) {
         String node = machine.getCurrentNode().getName();
         String baseName = MechaAnimPreset.animationOf(Posture.STAND, node);
         if (baseName == null) return;
-        boolean directional = node.equals("creep") || node.equals("move");
-        WalkDirection direction = directional ? WalkDirection.current(machine) : WalkDirection.FORWARD;
         var active = machine.getActiveAnimInstances();
         for (int i = 0; i < active.size(); i++) {
             AnimInstance old = active.get(i);
             var target = old.getHolder();
-            OAnimation fallback = direction == WalkDirection.FORWARD ? null : movement(machine, target, direction.clip);
-            if (fallback == null) fallback = resolveClip(machine, target, baseName);
+            OAnimation fallback = resolveClip(machine, target, baseName);
             OAnimation clip = to == TurnInPlace.NONE ? fallback : movement(machine, target, to.clip);
             if (clip == null) clip = fallback;
             if (clip == null || clip == old.getOrigin()) continue;

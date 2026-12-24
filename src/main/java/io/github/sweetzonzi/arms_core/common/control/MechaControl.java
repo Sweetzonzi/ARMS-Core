@@ -583,7 +583,16 @@ public class MechaControl {
         // skim 高度基准与倾转表现动画解耦，始终采用直立根旋转求底面参考偏移。
         var supportRotation = supportMode == LocomotionMode.SKIM
                 ? com.jme3.math.Quaternion.IDENTITY : pose.getRotation();
-        float offset = locomotion.supportOffsetY(supportMode, supportRotation, halfHeight, basePose);
+        // WALK 直立由 FootGaitCoordinator 接管双腿时（含原地转身及淡出过渡），使用加载期 idle 站高基准，
+        // 避免 turn_left/turn_right 自带的屈膝帧与 Root 蹲伏位移拖低骨盆；跨阶落差继续由 LegHeight 协调。
+        boolean standingIk = body.isIdleFeet();
+        float offset = standingIk ? locomotion.idleSupportOffsetY(halfHeight) : Float.NaN;
+        if (standingIk) {
+            pose.getTranslation().zero();
+        }
+        if (!Float.isFinite(offset)) {
+            offset = locomotion.supportOffsetY(supportMode, supportRotation, halfHeight, basePose);
+        }
         boolean canSupport = Float.isFinite(offset) || !locomotion.requiresFootShape();
         float rawOffset;
         if (Float.isFinite(offset)) {

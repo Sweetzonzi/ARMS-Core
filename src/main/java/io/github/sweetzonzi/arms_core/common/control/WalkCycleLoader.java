@@ -58,11 +58,16 @@ final class WalkCycleLoader {
         return Map.copyOf(result);
     }
 
+    /** 加载期从 {@code idle}（缺失时回退绑定零姿态）导出的静立站位与最低鞋底高度。 */
+    record IdleStand(Map<String, Vector2f> restOffsets, float lowestSoleY) {
+        static final IdleStand EMPTY = new IdleStand(Map.of(), Float.NaN);
+    }
+
     /**
      * 提取各腿在静立姿态（优先 {@code idle} 第 0 帧，缺失或含动态表达式时回退绑定零姿态）下
-     * 相对根质心的水平偏移（模型局部系：+X 向右、+Z 向后，与 {@link WalkCycle.Sample} 一致）。
+     * 相对根质心的水平偏移（模型局部系：+X 向右、+Z 向后，与 {@link WalkCycle.Sample} 一致）与最低支撑面高度。
      */
-    static Map<String, Vector2f> sampleRestOffsets(SubPart root, List<Leg> legs) {
+    static IdleStand sampleIdleStand(SubPart root, List<Leg> legs) {
         var idle = new WalkCycleLoader().sampleStaticPose(root, legs, IDLE);
         if (idle != null) return idle;
         return new WalkCycleLoader().sampleBindPose(legs);
@@ -93,7 +98,7 @@ final class WalkCycleLoader {
     }
 
     @Nullable
-    private Map<String, Vector2f> sampleStaticPose(SubPart root, List<Leg> legs, String name) {
+    private IdleStand sampleStaticPose(SubPart root, List<Leg> legs, String name) {
         if (!bind(root, name, 0f, false)) return null;
         for (var leg : legs) if (!bind(leg.knee, name, 0f, false)) return null;
         index = 0;
@@ -104,6 +109,7 @@ final class WalkCycleLoader {
         var tip = new Vector3f();
         BiFunction<SubPart, String, KeyAnimData> pose = this::localAtZero;
         var result = new HashMap<String, Vector2f>();
+        float lowest = Float.POSITIVE_INFINITY;
         for (var leg : legs) {
             transform.rotation(rotation);
             leg.chain.composeAnimation(transform, pose);
@@ -111,23 +117,26 @@ final class WalkCycleLoader {
             leg.ik.transformTip(transform, tip);
             if (!tip.isFinite()) return null;
             result.put(leg.ik.hipName(), new Vector2f(tip.x, tip.z));
+            for (var shape : leg.shapes) lowest = Math.min(lowest, shape.lowestY(transform));
         }
-        return Map.copyOf(result);
+        return new IdleStand(Map.copyOf(result), Float.isFinite(lowest) ? lowest : Float.NaN);
     }
 
-    private Map<String, Vector2f> sampleBindPose(List<Leg> legs) {
+    private IdleStand sampleBindPose(List<Leg> legs) {
         var transform = new Matrix4f();
         var tip = new Vector3f();
         BiFunction<SubPart, String, KeyAnimData> neutral = (n, b) -> null;
         var result = new HashMap<String, Vector2f>();
+        float lowest = Float.POSITIVE_INFINITY;
         for (var leg : legs) {
             transform.identity();
             leg.chain.composeAnimation(transform, neutral);
             if (!transform.isFinite()) continue;
             leg.ik.transformTip(transform, tip);
             if (tip.isFinite()) result.put(leg.ik.hipName(), new Vector2f(tip.x, tip.z));
+            for (var shape : leg.shapes) lowest = Math.min(lowest, shape.lowestY(transform));
         }
-        return Map.copyOf(result);
+        return new IdleStand(Map.copyOf(result), Float.isFinite(lowest) ? lowest : Float.NaN);
     }
 
     @Nullable

@@ -50,6 +50,8 @@ final class WalkFootLock {
 
     double lockZ() { return lockZ; }
 
+    float lockYaw() { return lockYaw; }
+
     void clear() {
         activeCycle = null;
         locked = false;

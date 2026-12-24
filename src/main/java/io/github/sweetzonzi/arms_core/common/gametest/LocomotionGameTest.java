@@ -91,9 +91,10 @@ public final class LocomotionGameTest {
                             action.physicsTick(1f);
                         }
                         String knee = mode == LocomotionMode.WALK ? "LeftLowerLeg" : "LeftLowerLegArmor";
+                        String dodgeNode = mode == LocomotionMode.WALK ? "dash_L" : "drive_dash_L";
                         if (action.getBoneWeight(knee) != 1f || movement.getBoneWeight(knee) != 1f
                                 || action.snapshotAnimations().size() != 1
-                                || !"drive_idle_dash_L".equals(presenter.snapshotStates().get("presentation.dodge"))) {
+                                || !dodgeNode.equals(presenter.snapshotStates().get("presentation.dodge"))) {
                             throw new AssertionError(frame + " 闪避未覆盖 " + knee + " " + presenter.snapshotStates());
                         }
                         result.complete(null);

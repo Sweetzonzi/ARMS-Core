@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -130,6 +131,21 @@ public final class WalkCycleGameTest {
     @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
     public static void walkCurvesSmoothlyWhileTurning(GameTestHelper helper) {
         runCurvedWalk(helper, "regular", 293);
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void inPlaceTurnStepsCleanlyOnFlatGround(GameTestHelper helper) {
+        runInPlaceTurn(helper, "regular", 325, false, 90f);
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void inPlaceTurnStepsCleanlyOnStairs(GameTestHelper helper) {
+        runInPlaceTurn(helper, "regular", 357, true, 60f);
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsSteps", timeoutTicks = 18000)
+    public static void lateralStartWhileTurningStepsSidewaysWithActiveIk(GameTestHelper helper) {
+        runLateralStart(helper, "regular", 389);
     }
 
     private static void runStairTraversal(GameTestHelper helper, int startX, boolean slowWalk, boolean sprint) {
@@ -787,6 +803,308 @@ public final class WalkCycleGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
                 .thenExecute(new Trace()::schedule)
                 .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待弯道行走完成"))
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(finished.join().isEmpty(), finished.join());
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                        saved.forEach(level::setBlockAndUpdate);
+                    }
+                }).thenSucceed();
+    }
+
+    private static void runInPlaceTurn(GameTestHelper helper, String frame, int startX,
+                                       boolean onStairs, float turnRateDegPerSec) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frame), new Transform());
+        var start = new BlockPos(startX, 180, 67);
+        var saved = new HashMap<BlockPos, BlockState>();
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -2; z <= 2; z++) {
+                for (int y = -1; y <= 1; y++) {
+                    var pos = start.offset(x, y, z);
+                    saved.putIfAbsent(pos, level.getBlockState(pos));
+                    BlockState state;
+                    if (y == -1) state = Blocks.STONE.defaultBlockState();
+                    else if (onStairs && y == 0 && z >= 0) {
+                        state = Blocks.STONE_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.BOTTOM);
+                    } else state = Blocks.AIR.defaultBlockState();
+                    level.setBlockAndUpdate(pos, state);
+                }
+            }
+        }
+        var host = helper.makeMockPlayer(GameType.CREATIVE);
+        // 阶梯测试把素体放在半砖台阶分界线上（z = start.z），180° 原地转身会跨过 0.5 m 立面。
+        float spawnY = start.getY() + (onStairs ? 0.5f : 0f) + core.getControlAttr().height() / 2f;
+        float spawnZ = onStairs ? start.getZ() + 0.02f : start.getZ() + 0.5f;
+        var spawn = new Vector3f(start.getX() + 0.5f, spawnY, spawnZ);
+        var terrain = physics.getTerrainManager();
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+        var finished = new CompletableFuture<String>();
+        float dt = 1f / physics.getTps();
+        float turnRateRad = (float) Math.toRadians(turnRateDegPerSec);
+        int turnSteps = (int) Math.ceil(Math.PI / turnRateRad / dt);
+        int endTurnStep = 60 + turnSteps;
+        int finishStep = endTurnStep + 120;
+        class Trace {
+            int step;
+            final int[] swingSteps = new int[2];
+            final int[] plantedSteps = new int[2];
+            final int[] currentRun = new int[2];
+            final float[] solvedMinX = new float[2];
+            final float[] solvedMaxX = new float[2];
+            final float[] solvedMinZ = new float[2];
+            final float[] solvedMaxZ = new float[2];
+            float solvedFootSpanXZ;
+            float minInterFootXZ = Float.POSITIVE_INFINITY;
+            float standRootY = Float.NaN;
+            float minTurnRootY = Float.POSITIVE_INFINITY;
+            float lastYaw = Float.NaN;
+            float totalYawTurn;
+            int bothAirSteps;
+            int settledPlanted;
+
+            void schedule() {
+                physics.submitDelayedTask(PPhase.POST, 1, () -> {
+                    try {
+                        sample();
+                        if (!finished.isDone()) schedule();
+                    } catch (RuntimeException | Error error) {
+                        finished.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            }
+
+            void sample() {
+                step++;
+                if (step >= 60 && step < endTurnStep) {
+                    float angle = (step - 60) * dt * turnRateRad;
+                    var facing = new WorldDirection((float) -Math.sin(angle), (float) Math.cos(angle));
+                    var look = new Vec3(-Math.sin(angle), 0.0, Math.cos(angle));
+                    core.writeConditionSnapshot(MechaConditionSnapshot.builder()
+                            .facingWorld(facing)
+                            .lookWorld(look)
+                            .aiming(true)
+                            .build());
+                } else if (step == endTurnStep) {
+                    var facing = new WorldDirection((float) -Math.sin(Math.PI), (float) Math.cos(Math.PI));
+                    var look = new Vec3(-Math.sin(Math.PI), 0.0, Math.cos(Math.PI));
+                    core.writeConditionSnapshot(MechaConditionSnapshot.builder()
+                            .facingWorld(facing)
+                            .lookWorld(look)
+                            .aiming(true)
+                            .build());
+                }
+                var body = core.getBody();
+                var feet = core.getMechaControl().getLocomotion().footSamples();
+                if (feet.size() != 2) {
+                    finished.complete(frame + " 原地转身腿部绑定异常 " + feet);
+                    return;
+                }
+                if (step == 55) {
+                    standRootY = core.getRootSubPart().body.getPhysicsLocation(null).y;
+                }
+                if (step >= 65 && step < endTurnStep) {
+                    if (!body.isSupported()) {
+                        finished.complete(frame + " 原地转身意外离地 onStairs=" + onStairs + " step=" + step);
+                        return;
+                    }
+                    minTurnRootY = Math.min(minTurnRootY, core.getRootSubPart().body.getPhysicsLocation(null).y);
+                    float yaw = body.getCurrentYaw();
+                    if (Float.isFinite(lastYaw)) {
+                        float delta = yaw - lastYaw;
+                        while (delta > Math.PI) delta -= (float) (2.0 * Math.PI);
+                        while (delta < -Math.PI) delta += (float) (2.0 * Math.PI);
+                        totalYawTurn += Math.abs(delta);
+                    }
+                    lastYaw = yaw;
+                    var f0 = feet.get(0);
+                    var f1 = feet.get(1);
+                    if (!f0.locked() && !f1.locked()) bothAirSteps++;
+                    if (Float.isFinite(f0.solvedX()) && Float.isFinite(f1.solvedX())) {
+                        float inter = (float) Math.hypot(f0.solvedX() - f1.solvedX(), f0.solvedZ() - f1.solvedZ());
+                        minInterFootXZ = Math.min(minInterFootXZ, inter);
+                    }
+                    for (int i = 0; i < 2; i++) {
+                        var foot = feet.get(i);
+                        if (foot.locked() && foot.weight() == 1f) {
+                            plantedSteps[i]++;
+                            currentRun[i]++;
+                            float sx = foot.solvedX();
+                            float sz = foot.solvedZ();
+                            if (currentRun[i] == 1) {
+                                solvedMinX[i] = solvedMaxX[i] = sx;
+                                solvedMinZ[i] = solvedMaxZ[i] = sz;
+                            } else {
+                                solvedMinX[i] = Math.min(solvedMinX[i], sx);
+                                solvedMaxX[i] = Math.max(solvedMaxX[i], sx);
+                                solvedMinZ[i] = Math.min(solvedMinZ[i], sz);
+                                solvedMaxZ[i] = Math.max(solvedMaxZ[i], sz);
+                            }
+                        } else {
+                            if (currentRun[i] >= 5) {
+                                solvedFootSpanXZ = Math.max(solvedFootSpanXZ,
+                                        (float) Math.hypot(solvedMaxX[i] - solvedMinX[i],
+                                                solvedMaxZ[i] - solvedMinZ[i]));
+                            }
+                            currentRun[i] = 0;
+                            if (foot.weight() > 0.5f) swingSteps[i]++;
+                        }
+                    }
+                } else if (step >= endTurnStep + 60 && body.getPlantedLegCount() == 2) {
+                    settledPlanted++;
+                }
+                if (step == finishStep) {
+                    for (int i = 0; i < 2; i++) {
+                        if (currentRun[i] >= 5) {
+                            solvedFootSpanXZ = Math.max(solvedFootSpanXZ,
+                                    (float) Math.hypot(solvedMaxX[i] - solvedMinX[i],
+                                            solvedMaxZ[i] - solvedMinZ[i]));
+                        }
+                    }
+                    float rootDrop = Float.isFinite(standRootY) ? standRootY - minTurnRootY : Float.NaN;
+                    var report = "frame=" + frame + " onStairs=" + onStairs
+                            + " rateDeg=" + turnRateDegPerSec
+                            + " yawTurn=" + String.format("%.2f", totalYawTurn)
+                            + " planted=" + plantedSteps[0] + "/" + plantedSteps[1]
+                            + " swings=" + swingSteps[0] + "/" + swingSteps[1]
+                            + " bothAir=" + bothAirSteps
+                            + " solvedFootSpanXZ=" + solvedFootSpanXZ
+                            + " minInterFootXZ=" + minInterFootXZ
+                            + " rootDrop=" + rootDrop
+                            + " settledPlanted=" + settledPlanted;
+                    ARMS.LOGGER.info("[TurnInPlaceIK] {}", report);
+                    boolean ok = totalYawTurn > 2.7f
+                            && bothAirSteps == 0
+                            && swingSteps[0] >= 5 && swingSteps[1] >= 5
+                            && solvedFootSpanXZ < (onStairs ? 0.045f : 0.025f)
+                            && minInterFootXZ > 0.14f
+                            && (onStairs || rootDrop < 0.03f)
+                            && settledPlanted >= 20;
+                    finished.complete(ok ? "" : report);
+                }
+            }
+        }
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(start.below());
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待原地转身场地更新");
+                })
+                .thenExecute(() -> {
+                    host.setPos(spawn.x, start.getY() + (onStairs ? 0.5 : 0.0), spawn.z);
+                    ArmsCore.bindHostOf(host, core);
+                    MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+                    MechaCoreRegistry.enterPhysicsSpace(core, spawn);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
+                .thenExecute(new Trace()::schedule)
+                .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待原地转身完成"))
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(finished.join().isEmpty(), finished.join());
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                        saved.forEach(level::setBlockAndUpdate);
+                    }
+                }).thenSucceed();
+    }
+
+    private static void runLateralStart(GameTestHelper helper, String frame, int startX) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frame), new Transform());
+        var start = new BlockPos(startX, 180, 67);
+        var saved = new HashMap<BlockPos, BlockState>();
+        for (int x = -2; x <= 10; x++) {
+            for (int z = -2; z <= 2; z++) {
+                var floor = start.offset(x, -1, z);
+                saved.put(floor, level.getBlockState(floor));
+                level.setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
+            }
+        }
+        var host = helper.makeMockPlayer(GameType.CREATIVE);
+        var spawn = new Vector3f(start.getX() + 0.5f,
+                start.getY() + core.getControlAttr().height() / 2f,
+                start.getZ() + 0.5f);
+        var terrain = physics.getTerrainManager();
+        long afterPaving = physics.getTickCount() + physics.getDynamicRepeat();
+        var finished = new CompletableFuture<String>();
+        // 面朝 +Z 时直接按左移（+X）：身体需慢转 90° 到 +X，同时水平速度先向侧面建立。
+        var moveLeft = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(1, 0)).tryWalk(true).build();
+        class Trace {
+            int step;
+            int earlyActiveWalkSteps;
+            int earlyTurnHijackSteps;
+            int lockedStanceSteps;
+            int sideClipSteps;
+
+            void schedule() {
+                physics.submitDelayedTask(PPhase.POST, 1, () -> {
+                    try {
+                        sample();
+                        if (!finished.isDone()) schedule();
+                    } catch (RuntimeException | Error error) {
+                        finished.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            }
+
+            void sample() {
+                step++;
+                if (step == 60) core.writeConditionSnapshot(moveLeft);
+                var body = core.getBody();
+                var presenter = core.getMechaControl().getPresentation();
+                var cycles = core.getMechaControl().getLocomotion().walkCycles();
+                var feet = core.getMechaControl().getLocomotion().footSamples();
+                if (step >= 65 && step < 120) {
+                    if (!body.isSupported()) {
+                        finished.complete(frame + " 侧向起步意外离地 step=" + step);
+                        return;
+                    }
+                    if (presenter.isTurningInPlace()) earlyTurnHijackSteps++;
+                    if (presenter.hasActiveWalk()) earlyActiveWalkSteps++;
+                    if (presenter.activeWalkCycle() == cycles.get("walk_left")) sideClipSteps++;
+                    if (feet.stream().anyMatch(f -> f.locked() && f.weight() > 0.5f)) lockedStanceSteps++;
+                }
+                if (step == 200) {
+                    var report = "frame=" + frame
+                            + " earlyWalk=" + earlyActiveWalkSteps
+                            + " sideClip=" + sideClipSteps
+                            + " lockedStance=" + lockedStanceSteps
+                            + " turnHijack=" + earlyTurnHijackSteps
+                            + " finalYawDeg=" + String.format("%.1f", Math.toDegrees(body.getCurrentYaw()));
+                    ARMS.LOGGER.info("[LateralStart] {}", report);
+                    boolean ok = earlyTurnHijackSteps == 0
+                            && earlyActiveWalkSteps >= 40
+                            && sideClipSteps >= 10
+                            && lockedStanceSteps >= 10;
+                    finished.complete(ok ? "" : report);
+                }
+            }
+        }
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    var floor = terrain.getSectionForBlockPos(start.below());
+                    helper.assertTrue(physics.getTickCount() > afterPaving && (floor == null || !floor.isBuilding()),
+                            "等待侧向起步路面更新");
+                })
+                .thenExecute(() -> {
+                    host.setPos(spawn.x, start.getY(), spawn.z);
+                    ArmsCore.bindHostOf(host, core);
+                    MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+                    MechaCoreRegistry.enterPhysicsSpace(core, spawn);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待素体入场"))
+                .thenExecute(new Trace()::schedule)
+                .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待侧向起步完成"))
                 .thenExecute(() -> {
                     try {
                         helper.assertTrue(finished.join().isEmpty(), finished.join());

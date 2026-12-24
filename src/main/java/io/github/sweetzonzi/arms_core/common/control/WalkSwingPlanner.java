@@ -270,7 +270,11 @@ final class WalkSwingPlanner {
             float guardFloor = u <= COMMIT_PROGRESS
                     ? currentFloorY
                     : currentFloorY + (endY - currentFloorY) * ((u - COMMIT_PROGRESS) / (1f - COMMIT_PROGRESS));
-            envelope = Math.max(envelope, guardFloor + stepClearance * arc);
+            // 仅在上下阶或存在凸起障碍时叠加高净空；纯平地小步摆动只保底不穿地，由调用方 animLift/minLift 控制柔和抬脚高度。
+            boolean flatPlane = Math.abs(delta) <= FLAT_THRESHOLD
+                    && extraObstacle <= FLAT_THRESHOLD
+                    && guardFloor <= top + FLAT_THRESHOLD;
+            envelope = Math.max(envelope, flatPlane ? guardFloor : guardFloor + stepClearance * arc);
         }
         return envelope;
     }

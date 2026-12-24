@@ -2,6 +2,7 @@
   "core": "torso",
   "camera": {
     "first_person_offset_y": 0.58,
+    "third_person_offset_y": 0.5,
     "eye": { "sub_part": "head", "locator": "viewpoint" }
   },
   "aim_arm": {
@@ -14,7 +15,7 @@
   "locomotion": {
     "walk": {
       "steering_torque": 500.0,
-      "steering_speed": 360.0,
+      "steering_speed": 120.0,
       "step_height": 0.6
     },
     "drive": {

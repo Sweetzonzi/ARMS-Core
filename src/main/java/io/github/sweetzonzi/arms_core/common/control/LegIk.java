@@ -322,6 +322,9 @@ final class LegIk {
         out.animX = frame.root.x + animated.x;
         out.animY = frame.root.y + animated.y;
         out.animZ = frame.root.z + animated.z;
+        out.hasRestOffset = hasRestOffset;
+        out.restOffsetX = restOffsetX;
+        out.restOffsetZ = restOffsetZ;
         if (hasRestOffset) {
             float sin = (float) Math.sin(frame.rootYaw), cos = (float) Math.cos(frame.rootYaw);
             out.restX = frame.root.x - cos * restOffsetX + sin * restOffsetZ;
@@ -334,6 +337,7 @@ final class LegIk {
         out.walkAnchorX = walkLock.lockX();
         out.walkAnchorGroundY = walkLock.lockGroundY();
         out.walkAnchorZ = walkLock.lockZ();
+        out.walkAnchorYaw = walkLock.hasAnchor() ? walkLock.lockYaw() : frame.rootYaw;
         out.hadWalkSwing = swingPlanner.hasTarget() || strideWarping;
         if (strideWarping) {
             out.animX = lastWarpX;
@@ -475,6 +479,16 @@ final class LegIk {
                 }
                 float warpedX = warpStride ? restLocalX + strideScale * (animated.x - restLocalX) : animated.x;
                 float warpedZ = warpStride ? restLocalZ + strideScale * (animated.z - restLocalZ) : animated.z;
+                if (warpStride && strideScale > 1f) {
+                    float maxHoriz = 0.90f * chain.length();
+                    float relX = warpedX - pivot.x, relZ = warpedZ - pivot.z;
+                    float horiz = (float) Math.hypot(relX, relZ);
+                    if (horiz > maxHoriz && horiz > 1e-5f) {
+                        float clampScale = maxHoriz / horiz;
+                        warpedX = pivot.x + relX * clampScale;
+                        warpedZ = pivot.z + relZ * clampScale;
+                    }
+                }
                 double swingWorldX = frame.root.x + warpedX;
                 double swingWorldZ = frame.root.z + warpedZ;
 

@@ -102,13 +102,18 @@ public final class MechaPresentationGraphs {
                         NO_ACTIONS, NO_SUBGRAPHS));
     }
 
-    /** 同一方向持续期间不重启。退出依赖权威步态，缺片和停在末帧都不会阻塞。 */
+    /** 同一模式和方向持续期间不重启。切换腿型时重新选片，退出仍由权威步态决定。 */
     private static StateMachineGraph dodge() {
         var states = new LinkedHashMap<String, StateCondition>();
-        states.put("drive_idle_dash_F", dodging(DodgeDirection.FORWARD));
-        states.put("drive_idle_dash_B", dodging(DodgeDirection.BACK));
-        states.put("drive_idle_dash_L", dodging(DodgeDirection.LEFT));
-        states.put("drive_idle_dash_R", dodging(DodgeDirection.RIGHT));
+        StateCondition walk = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.WALK);
+        // SKIM 沿用原有的行驶闪避。非地面模式由 dodgeDirection 排除。
+        for (String prefix : List.of("", "drive_")) {
+            var mode = prefix.isEmpty() ? walk : walk.not();
+            states.put(prefix + "dash_F", all(mode, dodging(DodgeDirection.FORWARD)));
+            states.put(prefix + "dash_B", all(mode, dodging(DodgeDirection.BACK)));
+            states.put(prefix + "dash_L", all(mode, dodging(DodgeDirection.LEFT)));
+            states.put(prefix + "dash_R", all(mode, dodging(DodgeDirection.RIGHT)));
+        }
         return compact(states, dodging(DodgeDirection.NONE),
                 (clip, edges) -> new StateNode(clip, edges,
                         List.of(new MechaPlayAnimAction(clip, 0.04f, 0.16f)), NO_ACTIONS, NO_SUBGRAPHS));

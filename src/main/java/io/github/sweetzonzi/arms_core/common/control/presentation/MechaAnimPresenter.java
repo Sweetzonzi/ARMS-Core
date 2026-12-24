@@ -280,8 +280,7 @@ public final class MechaAnimPresenter {
                 }
                 boolean stayed = previous == machine.getCurrentNode();
                 if (stayed && TurnInPlace.supportsNode(previous.getName())
-                        && (nextTurn != previousTurn
-                        || (mode != previousMode && (previous.getName().equals("idle") || nextTurn != TurnInPlace.NONE)))) {
+                        && (nextTurn != previousTurn || mode != previousMode)) {
                     MechaPlayAnimAction.changeTurn(machine, previousTurn, nextTurn);
                 } else if (mode != previousMode && stayed) {
                     MechaPlayAnimAction.refreshGround(machine);

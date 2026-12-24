@@ -187,8 +187,8 @@ class FootGaitCoordinatorTest {
 
     @Test
     void cliffEdgeRestPositionFallsBackToNearestValidSurfaceAndDurationScalesWithLegLength() {
-        assertEquals(0.20f, FootGaitCoordinator.stepDuration(1.0f), 1e-5f);
-        assertEquals(0.40f, FootGaitCoordinator.stepDuration(4.0f), 1e-5f);
+        assertEquals(0.24f, FootGaitCoordinator.stepDuration(1.0f), 1e-5f);
+        assertEquals(0.48f, FootGaitCoordinator.stepDuration(4.0f), 1e-5f);
 
         var coordinator = new FootGaitCoordinator();
         // z > 0.9 为悬崖空洞（NaN），仅 z <= 0.9 有踏面。
@@ -217,5 +217,139 @@ class FootGaitCoordinatorTest {
         assertTrue(coordinator.state(1).targetZ <= 0.9 + 1e-6,
                 "理想站位落入悬崖时应回退到最近有效踏面: z=" + coordinator.state(1).targetZ);
         assertEquals(0.0, coordinator.state(1).targetGroundY, 1e-5);
+    }
+
+    @Test
+    void inPlaceTurnTriggersAlternatingStepsAcrossSlowAndFastSpinRates() {
+        FootGaitCoordinator.SurfaceSampler flat = (x, z) -> 0f;
+        float[] ratesDegPerSec = {30f, 60f, -180f, 360f};
+        float restOffset = 0.14f;
+        for (float rateDeg : ratesDegPerSec) {
+            var coordinator = new FootGaitCoordinator();
+            float yawRate = (float) Math.toRadians(rateDeg);
+            float yaw = 0f;
+            var left = foot(restOffset, 0.0, 1.0f, flat);
+            left.hasRestOffset = true;
+            left.restOffsetX = -restOffset;
+            left.restOffsetZ = 0f;
+            var right = foot(-restOffset, 0.0, 1.0f, flat);
+            right.hasRestOffset = true;
+            right.restOffsetX = restOffset;
+            right.restOffsetZ = 0f;
+
+            // 先静态落稳
+            coordinator.advanceStanding(List.of(left, right), DT, 0f, 0.0, 0.0, yaw, 0f, 0f, 0f);
+            assertEquals(FootGaitCoordinator.Mode.PLANTED, coordinator.state(0).mode);
+            assertEquals(FootGaitCoordinator.Mode.PLANTED, coordinator.state(1).mode);
+
+            int turnSteps = (int) Math.ceil(200.0 / Math.abs(rateDeg) / DT);
+            int settleSteps = 80;
+            int leftStarts = 0, rightStarts = 0;
+            boolean prevLeftSwinging = false, prevRightSwinging = false;
+            double minSwingRadius = Double.POSITIVE_INFINITY;
+
+            for (int step = 0; step < turnSteps + settleSteps; step++) {
+                float curRate = step < turnSteps ? yawRate : 0f;
+                yaw = FootGaitCoordinator.wrapAngle(yaw + curRate * DT);
+                float sin = (float) Math.sin(yaw), cos = (float) Math.cos(yaw);
+                left.restX = -cos * left.restOffsetX + sin * left.restOffsetZ;
+                left.restZ = -sin * left.restOffsetX - cos * left.restOffsetZ;
+                left.hipX = left.restX;
+                left.hipZ = left.restZ;
+                right.restX = -cos * right.restOffsetX + sin * right.restOffsetZ;
+                right.restZ = -sin * right.restOffsetX - cos * right.restOffsetZ;
+                right.hipX = right.restX;
+                right.hipZ = right.restZ;
+
+                coordinator.advanceStanding(List.of(left, right), DT, 0f, 0.0, 0.0, yaw, 0f, 0f, curRate);
+                var sL = coordinator.state(0);
+                var sR = coordinator.state(1);
+
+                assertFalse(sL.mode == FootGaitCoordinator.Mode.SWINGING && sR.mode == FootGaitCoordinator.Mode.SWINGING,
+                        "原地旋转禁止双脚同时离地 rate=" + rateDeg + " step=" + step);
+                assertTrue(sL.mode == FootGaitCoordinator.Mode.PLANTED || sR.mode == FootGaitCoordinator.Mode.PLANTED,
+                        "原地旋转必须始终至少一脚承重 rate=" + rateDeg + " step=" + step);
+
+                boolean lSwing = sL.mode == FootGaitCoordinator.Mode.SWINGING;
+                boolean rSwing = sR.mode == FootGaitCoordinator.Mode.SWINGING;
+                if (lSwing && !prevLeftSwinging) leftStarts++;
+                if (rSwing && !prevRightSwinging) rightStarts++;
+                if (lSwing) minSwingRadius = Math.min(minSwingRadius, Math.hypot(sL.targetX, sL.targetZ));
+                if (rSwing) minSwingRadius = Math.min(minSwingRadius, Math.hypot(sR.targetX, sR.targetZ));
+                prevLeftSwinging = lSwing;
+                prevRightSwinging = rSwing;
+            }
+
+            assertTrue(leftStarts >= 1 && rightStarts >= 1,
+                    "200° 旋转应双脚交替迈步 rate=" + rateDeg + " left=" + leftStarts + " right=" + rightStarts);
+            assertTrue(leftStarts + rightStarts <= 8,
+                    "200° 旋转不应退化成高频小碎步 rate=" + rateDeg + " totalSteps=" + (leftStarts + rightStarts));
+            assertTrue(minSwingRadius >= restOffset * 0.90,
+                    "旋转迈步应沿圆弧绕过中心避免穿腿 rate=" + rateDeg + " minR=" + minSwingRadius);
+            // 停转后双脚应全部落稳并与最终朝向对齐
+            for (int i = 0; i < 2; i++) {
+                var st = coordinator.state(i);
+                var in = i == 0 ? left : right;
+                assertEquals(FootGaitCoordinator.Mode.PLANTED, st.mode, "停转后应落稳 rate=" + rateDeg);
+                double posErr = Math.hypot(st.targetX - in.restX, st.targetZ - in.restZ);
+                float yawErr = Math.abs(FootGaitCoordinator.wrapAngle(yaw - st.plantedYaw));
+                assertTrue(posErr <= FootGaitCoordinator.SETTLE_DEADZONE_RATIO + 1e-4,
+                        "停转后站位误差超死区 rate=" + rateDeg + " posErr=" + posErr);
+                assertTrue(yawErr <= FootGaitCoordinator.SETTLE_YAW_DEADZONE + 1e-4f,
+                        "停转后偏航误差超死区 rate=" + rateDeg + " yawErrDeg=" + Math.toDegrees(yawErr));
+            }
+        }
+    }
+
+    @Test
+    void externalPushTriggersCorrectiveStepAndSmallNudgeStaysPlanted() {
+        FootGaitCoordinator.SurfaceSampler flat = (x, z) -> 0f;
+        var coordinator = new FootGaitCoordinator();
+        var left = foot(0.14, 0.0, 1.0f, flat);
+        left.hasRestOffset = true;
+        left.restOffsetX = -0.14f;
+        var right = foot(-0.14, 0.0, 1.0f, flat);
+        right.hasRestOffset = true;
+        right.restOffsetX = 0.14f;
+
+        coordinator.advanceStanding(List.of(left, right), DT, 0f, 0.0, 0.0, 0f, 0f, 0f, 0f);
+        // 15° 轻微朝向微调不应引起踏步抖动
+        float smallYaw = (float) Math.toRadians(15);
+        float sin = (float) Math.sin(smallYaw), cos = (float) Math.cos(smallYaw);
+        left.restX = -cos * left.restOffsetX;
+        left.restZ = -sin * left.restOffsetX;
+        right.restX = -cos * right.restOffsetX;
+        right.restZ = -sin * right.restOffsetX;
+        for (int step = 0; step < 20; step++) {
+            coordinator.advanceStanding(List.of(left, right), DT, 0f, 0.0, 0.0, smallYaw, 0f, 0f, 0f);
+            assertEquals(FootGaitCoordinator.Mode.PLANTED, coordinator.state(0).mode);
+            assertEquals(FootGaitCoordinator.Mode.PLANTED, coordinator.state(1).mode);
+        }
+
+        // 外力把根水平推开 0.30 m（超 STEP_TRIGGER_RADIUS_RATIO = 0.26 L）：双脚依次补步跟上
+        double pushZ = 0.30;
+        left.restX = 0.14;
+        left.restZ = pushZ;
+        left.hipX = 0.14;
+        left.hipZ = pushZ;
+        right.restX = -0.14;
+        right.restZ = pushZ;
+        right.hipX = -0.14;
+        right.hipZ = pushZ;
+        boolean sawSwing = false;
+        for (int step = 0; step < 80; step++) {
+            coordinator.advanceStanding(List.of(left, right), DT, 0f, 0.0, pushZ, 0f, 0f, 0f, 0f);
+            var sL = coordinator.state(0);
+            var sR = coordinator.state(1);
+            assertFalse(sL.mode == FootGaitCoordinator.Mode.SWINGING && sR.mode == FootGaitCoordinator.Mode.SWINGING);
+            if (sL.mode == FootGaitCoordinator.Mode.SWINGING || sR.mode == FootGaitCoordinator.Mode.SWINGING) {
+                sawSwing = true;
+            }
+        }
+        assertTrue(sawSwing, "外力推移超过 0.26 L 应触发补步");
+        assertEquals(FootGaitCoordinator.Mode.PLANTED, coordinator.state(0).mode);
+        assertEquals(FootGaitCoordinator.Mode.PLANTED, coordinator.state(1).mode);
+        assertEquals(pushZ, coordinator.state(0).targetZ, 1e-4);
+        assertEquals(pushZ, coordinator.state(1).targetZ, 1e-4);
     }
 }

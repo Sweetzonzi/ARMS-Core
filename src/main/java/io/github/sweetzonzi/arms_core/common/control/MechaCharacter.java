@@ -691,6 +691,10 @@ public class MechaCharacter extends PhysicsRigidBody {
         return speed * grade;
     }
 
+    boolean isIdleFeet() {
+        return idleFeet;
+    }
+
     void prepareLegs(LocomotionAssembly assembly, float dt, LocomotionMode mode, Gait gait,
                      boolean active, boolean standing, @Nullable MechaAnimPresenter presenter) {
         if (!assembly.hasFeet()) {
@@ -702,13 +706,15 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean enabled = active && supported && deckSupport == null && Float.isFinite(smoothGroundY)
                 && mode != LocomotionMode.HOVER && mode != LocomotionMode.SKIM
                 && gait != Gait.DODGE && !jumpHeld && !isBoosting();
-        boolean turningInPlace = presenter != null && presenter.isTurningInPlace();
-        idleFeet = enabled && !driving && standing && !inputHasMove && !turningInPlace
+        idleFeet = enabled && !driving && standing && !inputHasMove
                 && getHSpeed() < (idleFeet ? 0.20f : 0.10f);
         boolean walkGait = gait == Gait.CREEP || gait == Gait.JOG || gait == Gait.SPRINT || gait == Gait.DRIFT;
         boolean walking = enabled && !driving && standing && !idleFeet && walkGait
                 && presenter != null && presenter.hasActiveWalk();
         boolean hasWalkPrediction = walking && walkPredictionVelocity(legFrame.walkVelocity);
+        if (idleFeet) {
+            getHorizontalVelocity(legFrame.walkVelocity);
+        }
         float walkPathScale = hasWalkPrediction ? getWalkPathScale() : 1f;
         float walkClimbRate = hasWalkPrediction ? walkClimbRate(legFrame.walkVelocity) : 0f;
         boolean acceptHeight = idleFeet || (!followingSteps && !trackingDriveStep());

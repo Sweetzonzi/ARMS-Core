@@ -1,7 +1,9 @@
 package io.github.sweetzonzi.arms_core.common.control.presentation;
 
 import com.jme3.bullet.objects.PhysicsRigidBody;
+import com.jme3.math.Quaternion;
 import com.jme3.math.Vector3f;
+import jme3utilities.math.MyQuaternion;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
@@ -33,19 +35,29 @@ public final class MechaMotionInputs {
     private static final double MAX_RAW_ACCEL = 60.0;
     private static final double CREATIVE_MAX_TILT_DEGREES = 20.0;
 
-    /** 线速度（m/s）、控制偏航（度）和运动参考根绕世界 Y 轴的角速度（rad/s）随同一份呈现位姿入队。 */
-    public record Sample(float x, float y, float z, float yaw, float rootAngularY) {
+    /** 线速度（m/s）、控制偏航（度）、运动参考根实际偏航（度）和根绕世界 Y 轴的角速度（rad/s）随同一份呈现位姿入队。 */
+    public record Sample(float x, float y, float z, float yaw, float rootYaw, float rootAngularY) {
+        public Sample(float x, float y, float z, float yaw, float rootAngularY) {
+            this(x, y, z, yaw, yaw, rootAngularY);
+        }
+
         public static Sample read(ArmsCore core) {
             var data = core.getSyncedData();
             var v = data.get(ArmsCore.DATA_VEL);
+            float yaw = data.get(ArmsCore.DATA_YAW).getY();
+            var root = core.getRootSubPart();
+            float rootYaw = root != null && root.transform != null
+                    ? rootYawDegrees(root.transform.getRotation(), yaw) : yaw;
             // 客户端读取子件同步值。运动学镜像刚体只承载呈现位姿。
-            return new Sample(v.x, v.y, v.z, data.get(ArmsCore.DATA_YAW).getY(),
-                    core.getRootSubPart().getAngularVelocity().y);
+            return new Sample(v.x, v.y, v.z, yaw, rootYaw,
+                    root != null ? root.getAngularVelocity().y : 0f);
         }
     }
 
     private final MechaMolangContext molangContext;
     private final Vector3f velocity = new Vector3f();
+    private final Quaternion rootRotation = new Quaternion();
+    private final Vector3f rootForward = new Vector3f();
     private float lifeTime;
     private double groundSpeed;
     private double yawStage;
@@ -77,21 +89,34 @@ public final class MechaMotionInputs {
         hoverTiltStates.clear();
     }
 
-    /** 服务端物理线程。局部轴与客户端同用世界速度，步态速率和位移取支撑面相对速度。 */
+    /** 服务端物理线程。局部轴按实际根刚体朝向投影世界速度，使慢速转身起步期间即可先向侧面迈步。 */
     public void updateServerInputs(MechaCharacter body, PhysicsRigidBody root, float dt, boolean warped) {
         float yaw = (float) Math.toDegrees(body.getCurrentYaw());
+        float rootYaw = rootYawDegrees(root.getPhysicsRotation(rootRotation), rootForward, yaw);
         if (warped) resetMotionFilters();
         float angularY = warped ? 0f : root.getAngularVelocity(velocity).y;
         body.getLinearVelocity(velocity);
-        molangContext.setWorldVelocity(velocity.x, velocity.y, velocity.z, yaw);
+        molangContext.setWorldVelocity(velocity.x, velocity.y, velocity.z, rootYaw);
         body.getHorizontalVelocity(velocity);
         publishMotion(velocity.x, velocity.y, velocity.z, yaw, angularY, dt);
     }
 
     /** 客户端主线程每 tick 取一次呈现样本。 */
     public void updateClientInputs(Sample sample) {
-        molangContext.setWorldVelocity(sample.x(), sample.y(), sample.z(), sample.yaw());
+        molangContext.setWorldVelocity(sample.x(), sample.y(), sample.z(), sample.rootYaw());
         publishMotion(sample.x(), sample.y(), sample.z(), sample.yaw(), sample.rootAngularY(), 1f / TICKS_PER_SECOND);
+    }
+
+    /** 从根刚体物理旋转提取模型前轴（-Z）的水平偏航（度，右转为正），退化时回退控制器目标偏航。 */
+    static float rootYawDegrees(Quaternion rotation, float fallbackDegrees) {
+        return rootYawDegrees(rotation, new Vector3f(), fallbackDegrees);
+    }
+
+    private static float rootYawDegrees(Quaternion rotation, Vector3f scratch, float fallbackDegrees) {
+        if (rotation == null) return fallbackDegrees;
+        MyQuaternion.rotate(rotation, scratch.set(0f, 0f, -1f), scratch);
+        if (Math.hypot(scratch.x, scratch.z) <= 1e-4) return fallbackDegrees;
+        return (float) Math.toDegrees(Math.atan2(-scratch.x, scratch.z));
     }
 
     private void publishMotion(float x, float y, float z, float yaw, float angularY, float dt) {

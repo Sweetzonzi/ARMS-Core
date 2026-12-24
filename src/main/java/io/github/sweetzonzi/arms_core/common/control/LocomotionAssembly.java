@@ -120,14 +120,16 @@ public final class LocomotionAssembly {
     }
 
     private record Foot(Node knee, Support support, boolean wheel, LegIk ik) {}
-    private record FrameGaitData(Map<String, WalkCycle> cycles, Map<String, org.joml.Vector2f> restOffsets) {
-        static final FrameGaitData EMPTY = new FrameGaitData(Map.of(), Map.of());
+    private record FrameGaitData(Map<String, WalkCycle> cycles, WalkCycleLoader.IdleStand idleStand) {
+        static final FrameGaitData EMPTY = new FrameGaitData(Map.of(), WalkCycleLoader.IdleStand.EMPTY);
     }
     private final List<Foot> feet = new ArrayList<>();
     private final FootGaitCoordinator footGait = new FootGaitCoordinator();
     private final List<FootGaitCoordinator.FootInput> standingInputs = new ArrayList<>();
     /** 最近一次在步行或停步收步中处于摆动/落稳的腿挂点名，供下次从 idle 起步对齐起始半周期。 */
     private @Nullable String lastSwungHip;
+    /** 加载期从 idle 提取的最低鞋底相对根高度，供原地转向时保持直立站高、不受 turn_* 屈膝帧拖低骨盆。 */
+    private volatile float idleLowestSoleY = Float.NaN;
     // 仅保留已发布素体的共享数据，值中没有部件、世界或物理对象。
     private static final Map<ArmsFrame, FrameGaitData> FRAME_GAIT_DATA =
             Collections.synchronizedMap(new IdentityHashMap<>());
@@ -141,18 +143,26 @@ public final class LocomotionAssembly {
     /** 最近一次在步行或停步收步中摆动落稳的腿挂点名，供起步时选择另一条腿先迈出。 */
     public @Nullable String lastSwungHip() { return lastSwungHip; }
 
+    /** 按加载期 {@code idle} 静立脚底高度计算的目标站高偏移（m），未采样时返回 NaN。 */
+    float idleSupportOffsetY(float halfHeight) {
+        float low = idleLowestSoleY;
+        return Float.isFinite(low) ? -halfHeight - low : Float.NaN;
+    }
+
     /** 装配加载完成时调用，已入场的身体仅在物理线程重载。一次发布整份结果。 */
     public void loadWalkCycles(@Nullable ArmsFrame template) {
         try {
             var data = template == null ? buildGaitData()
                     : FRAME_GAIT_DATA.computeIfAbsent(template, ignored -> buildGaitData());
             walkCycles = data.cycles();
+            idleLowestSoleY = data.idleStand().lowestSoleY();
             for (var foot : feet) {
-                var rest = data.restOffsets().get(foot.ik.hipName());
+                var rest = data.idleStand().restOffsets().get(foot.ik.hipName());
                 if (rest != null) foot.ik.setRestOffset(rest.x, rest.y);
             }
         } catch (RuntimeException error) {
             walkCycles = Map.of();
+            idleLowestSoleY = Float.NaN;
             ARMS.LOGGER.warn("无法绑定步态分析所需的腿部关节", error);
         }
     }
@@ -175,7 +185,7 @@ public final class LocomotionAssembly {
         if (legs.isEmpty()) return FrameGaitData.EMPTY;
         return new FrameGaitData(
                 WalkCycleLoader.load(root.subPart, legs),
-                WalkCycleLoader.sampleRestOffsets(root.subPart, legs));
+                WalkCycleLoader.sampleIdleStand(root.subPart, legs));
     }
 
     /** 按部件归组，多个支持轮分摊同一条腿的出力，力臂取有效轮心的平均值。 */
@@ -336,7 +346,9 @@ public final class LocomotionAssembly {
             for (int i = 0; i < feet.size(); i++) {
                 feet.get(i).ik.prepareStandingInput(rig, standingInputs.get(i));
             }
-            footGait.advanceStanding(standingInputs, standingFrame.dt, standingFrame.ground);
+            footGait.advanceStanding(standingInputs, standingFrame.dt, standingFrame.ground,
+                    standingFrame.root.x, standingFrame.root.z, standingFrame.rootYaw,
+                    standingFrame.walkVelocity.x, standingFrame.walkVelocity.z, standingFrame.yawRate);
             int settled = footGait.lastSwungIndex();
             if (settled >= 0 && settled < feet.size()) {
                 lastSwungHip = feet.get(settled).ik.hipName();
