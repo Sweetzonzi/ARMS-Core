@@ -1,0 +1,90 @@
+{
+  "core": "core",
+  "camera": {
+    "first_person_offset_y": 0.45,
+    "third_person_offset_y": -0.35
+  },
+  "locomotion": {
+    "walk": {
+      "steering_torque": 700.0,
+      "steering_speed": 140.0,
+      "step_height": 0.7
+    },
+    "drive": {
+      "steering_torque": 180.0,
+      "steering_speed": 240.0,
+      "max_lateral_g": 2.0,
+      "lateral_assist": 0.5,
+      "step_height": 1.2
+    }
+  },
+  "parts": {
+    "core": {
+      "part": "arms_core:m18_core"
+    },
+    "left_leg": {
+      "part": "arms_core:m18_leg",
+      "variant": "left"
+    },
+    "right_leg": {
+      "part": "arms_core:m18_leg",
+      "variant": "right"
+    },
+    "turret": {
+      "part": "arms_core:m18_turret"
+    },
+    "m2": {
+      "part": "arms_core:m18_m2"
+    }
+  },
+  "connections": [
+    {
+      "a": {
+        "member": "core",
+        "sub_part": "core",
+        "connector": "left_hip_socket"
+      },
+      "b": {
+        "member": "left_leg",
+        "sub_part": "thigh",
+        "connector": "left_hip_plug"
+      }
+    },
+    {
+      "a": {
+        "member": "core",
+        "sub_part": "core",
+        "connector": "right_hip_socket"
+      },
+      "b": {
+        "member": "right_leg",
+        "sub_part": "thigh",
+        "connector": "right_hip_plug"
+      }
+    },
+    {
+      "a": {
+        "member": "right_leg",
+        "sub_part": "thigh",
+        "connector": "m18_turret_socket"
+      },
+      "b": {
+        "member": "turret",
+        "sub_part": "turret",
+        "connector": "m18_turret_ring"
+      }
+    },
+    {
+      "a": {
+        "member": "core",
+        "sub_part": "core",
+        "connector": "m18_m2_socket"
+      },
+      "b": {
+        "member": "m2",
+        "sub_part": "mount",
+        "connector": "m18_m2_ring"
+      }
+    }
+  ]
+}

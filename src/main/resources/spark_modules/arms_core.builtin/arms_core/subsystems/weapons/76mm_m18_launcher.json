@@ -1,0 +1,27 @@
+{
+  "type": "machine_max:launcher",
+  "basic_durability": 30,
+  "pass_damage": false,
+  "single_round_loading": true,
+  "control_inputs": [
+    "weapon.gun",
+    "weapon.gun.m18"
+  ],
+  "barrel": {
+    "recoil_multiplier": 0.004
+  },
+  "breech": {
+    "fire_rate": 30,
+    "required_tags": [
+      "arms_core:caliber/76mm"
+    ]
+  },
+  "sounds": {
+    "fire": {
+      "0.0": {
+        "sound_id": "machine_max:projectile.fire.50mm_kwk",
+        "range": 128
+      }
+    }
+  }
+}

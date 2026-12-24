@@ -2,5 +2,11 @@
     "id": "arms_core:builtin",
     "version": "1.0",
     "author": "Sweetzonzi",
-    "description": "ARMS-Core 内置内容包"
+    "description": "ARMS-Core 内置内容包",
+    "dependencies": [
+        {
+            "id": "machine_max:us_basic_kit",
+            "type": "hard"
+        }
+    ]
 }

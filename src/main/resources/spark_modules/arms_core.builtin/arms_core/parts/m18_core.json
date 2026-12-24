@@ -1,0 +1,88 @@
+{
+  "type": "arms_core:body",
+  "gravity_factor": 1.25,
+  "variants": {
+    "model": "arms_core:m18_exosuit",
+    "animations": "arms_core:m18_exosuit",
+    "scale": 0.7,
+    "textures": "arms_core:textures/part/m18_exosuit.png",
+    "tags": [
+      "arms_core:m18/core"
+    ],
+    "sub_parts": {
+      "core": {
+        "start_bone": "ARMS_Core",
+        "end_bones": [
+          "ARMS_LeftThigh",
+          "ARMS_RightThigh",
+          "shinegun"
+        ],
+        "block_collision": "ground",
+        "mass": 22,
+        "hit_boxes": {
+          "CoreHitBox": {
+            "type": "box",
+            "subsystem": "subsystem.arms_core.motion_control"
+          }
+        },
+        "connectors": {
+          "left_hip_socket": {
+            "locator": "left_hip_socket",
+            "definition": "arms_core:m18_hip",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:m18/leg",
+                "arms_core:m18/left"
+              ]
+            }
+          },
+          "right_hip_socket": {
+            "locator": "right_hip_socket",
+            "definition": "arms_core:m18_hip",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:m18/leg",
+                "arms_core:m18/right"
+              ]
+            }
+          },
+          "m18_m2_socket": {
+            "locator": "m18_m2_socket",
+            "definition": "arms_core:regular_plug",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:m18/m2"
+              ]
+            }
+          }
+        },
+        "subsystems": {
+          "subsystem.arms_core.left_hip_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:m18_leg_driver",
+            "connector": "left_hip_socket"
+          },
+          "subsystem.arms_core.right_hip_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:m18_leg_driver",
+            "connector": "right_hip_socket"
+          },
+          "subsystem.arms_core.motion_control": {
+            "type": "arms_core:mecha_controller",
+            "definition": "arms_core:regular_control",
+            "main_weapon_outputs": {
+              "main_weapon_control": [
+                "global"
+              ]
+            },
+            "secondary_weapon_outputs": {
+              "secondary_weapon_control": [
+                "global"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

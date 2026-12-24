@@ -1,0 +1,10 @@
+{
+  "type": "machine_max:regen_ammo_rack",
+  "basic_durability": 15,
+  "pass_damage": false,
+  "capacity": 12,
+  "regen_per_minute": 10,
+  "regen_round_by_round": true,
+  "energy_cost_per_round": 0,
+  "regen_delay": 0
+}

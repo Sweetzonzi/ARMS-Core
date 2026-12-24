@@ -1,0 +1,148 @@
+{
+  "type": "regular",
+  "gravity_factor": 1.25,
+  "share_durability": false,
+  "vehicle_damage_rate": 0.15,
+  "vehicle_damage_rate_destroyed": 0.05,
+  "variants": {
+    "model": "arms_core:m18_exosuit",
+    "animations": "arms_core:m18_turret",
+    "scale": 0.7,
+    "textures": "arms_core:textures/part/m18_exosuit.png",
+    "tags": [
+      "machine_max:category/weapon",
+      "arms_core:m18/turret"
+    ],
+    "sub_parts": {
+      "turret": {
+        "start_bone": "Mturret",
+        "end_bones": [
+          "Gun_All"
+        ],
+        "mass": 4,
+        "block_collision": "false",
+        "climb_assist": false,
+        "hit_boxes": {
+          "TurretHitBox": {
+            "type": "box"
+          }
+        },
+        "connectors": {
+          "m18_turret_ring": {
+            "locator": "m18_turret_ring",
+            "definition": "machine_max:turret_azimuth_axis",
+            "overwrite": {
+              "joint_attrs": {
+                "yr": {
+                  "lower_limit": -95,
+                  "upper_limit": 65,
+                  "damping": 0.18
+                }
+              }
+            }
+          },
+          "m18_gun_trunnion": {
+            "locator": "m18_gun_trunnion",
+            "definition": "machine_max:turret_elevation_axis",
+            "internal": true,
+            "overwrite": {
+              "joint_attrs": {
+                "xr": {
+                  "lower_limit": -35,
+                  "upper_limit": 65,
+                  "damping": 0.1
+                }
+              }
+            }
+          }
+        },
+        "subsystems": {
+          "subsystem.arms_core.m18_turret_yaw": {
+            "type": "machine_max:turret_driver",
+            "definition": "arms_core:m18_yaw_driver",
+            "connector": "m18_turret_ring"
+          },
+          "subsystem.arms_core.m18_turret_pitch": {
+            "type": "machine_max:turret_driver",
+            "definition": "arms_core:m18_pitch_driver",
+            "connector": "m18_gun_trunnion"
+          },
+          "subsystem.arms_core.m18_turret_controller": {
+            "type": "machine_max:weapon_controller",
+            "definition": "arms_core:m18_turret_controller",
+            "control_outputs": {
+              "weapon_control": [
+                "subsystem.arms_core.m18_turret_yaw",
+                "subsystem.arms_core.m18_turret_pitch"
+              ],
+              "weapon.gun.m18": [
+                "subsystem.arms_core.m18_turret_launcher"
+              ]
+            }
+          },
+          "subsystem.arms_core.m18_turret_rack": {
+            "type": "machine_max:regen_ammo_rack",
+            "definition": "arms_core:76mm_m18_regen_ammo_rack",
+            "belt_definition": {
+              "label": "76 AP",
+              "pattern": [
+                {
+                  "ammo": "arms_core:76mm_m18_ap",
+                  "count": 1
+                }
+              ],
+              "length": 1
+            },
+            "ammo_discovery_inputs": [
+              "ammo_76mm"
+            ]
+          },
+          "subsystem.arms_core.m18_turret_loader": {
+            "type": "machine_max:ammo_loader",
+            "definition": "arms_core:76mm_m18_ammo_loader",
+            "ammo_discovery_inputs": [
+              "ammo_76mm"
+            ],
+            "ammo_discovery_targets": {
+              "ammo_76mm": [
+                "subsystem.arms_core.m18_turret_rack"
+              ]
+            }
+          }
+        }
+      },
+      "gun": {
+        "start_bone": "Gun_All",
+        "mass": 2,
+        "block_collision": "false",
+        "climb_assist": false,
+        "hit_boxes": {
+          "GunHitBox": {
+            "type": "box",
+            "subsystem": "subsystem.arms_core.m18_turret_launcher"
+          }
+        },
+        "connectors": {
+          "m18_gun_pivot": {
+            "locator": "m18_gun_pivot",
+            "definition": "machine_max:fixed_back",
+            "internal": true
+          }
+        },
+        "subsystems": {
+          "subsystem.arms_core.m18_turret_launcher": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:76mm_m18_launcher",
+            "locator": "m18_gun_muzzle",
+            "fire_animation": "m18_recoil",
+            "ammo_discovery_targets": {
+              "ammo_76mm": [
+                "subsystem.arms_core.m18_turret_loader"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

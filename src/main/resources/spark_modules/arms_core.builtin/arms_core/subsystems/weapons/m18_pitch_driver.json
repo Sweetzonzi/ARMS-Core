@@ -1,0 +1,12 @@
+{
+  "type": "machine_max:turret_driver",
+  "basic_durability": 20,
+  "pass_damage": false,
+  "pitch": {
+    "max_force": 90,
+    "max_speed": 200
+  },
+  "control_inputs": [
+    "weapon_control"
+  ]
+}

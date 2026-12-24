@@ -1,0 +1,19 @@
+{
+  "arms_core.m18_turret": "M18 Main Turret",
+  "part.arms_core.m18_turret": "M18 Main Turret",
+  "arms_core.m18_m2": "M18 Roof-Mounted M2 Station",
+  "part.arms_core.m18_m2": "M18 Roof-Mounted M2 Station",
+  "arms_core.76mm_m18_ap": "76 mm AP",
+  "subsystem.arms_core.m18_turret_yaw": "Main Gun Traverse Drive",
+  "subsystem.arms_core.m18_turret_pitch": "Main Gun Elevation Drive",
+  "subsystem.arms_core.m18_turret_controller": "Main Gun Fire Control",
+  "subsystem.arms_core.m18_turret_launcher": "76 mm Main Gun",
+  "subsystem.arms_core.m18_turret_rack": "Main Gun Ammo Rack",
+  "subsystem.arms_core.m18_turret_loader": "Main Gun Autoloader",
+  "subsystem.arms_core.m18_m2_yaw": "M2 Traverse Drive",
+  "subsystem.arms_core.m18_m2_pitch": "M2 Elevation Drive",
+  "subsystem.arms_core.m18_m2_controller": "M2 Fire Control",
+  "subsystem.arms_core.m18_m2_launcher": "M2HB Heavy Machine Gun",
+  "subsystem.arms_core.m18_m2_rack": "M2 Ammo Box",
+  "subsystem.arms_core.m18_m2_loader": "M2 Belt Feeder"
+}

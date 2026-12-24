@@ -1,0 +1,11 @@
+{
+  "type": "machine_max:weapon_controller",
+  "basic_durability": 20,
+  "pass_damage": false,
+  "fire_mode": "SALVO",
+  "aim_tolerance_deg": 3,
+  "control_inputs": [
+    "secondary_weapon_control"
+  ],
+  "track_locked_target": true
+}

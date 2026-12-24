@@ -1,0 +1,19 @@
+{
+  "arms_core.m18_turret": "M18 主炮塔",
+  "part.arms_core.m18_turret": "M18 主炮塔",
+  "arms_core.m18_m2": "M18 顶置 M2 机枪站",
+  "part.arms_core.m18_m2": "M18 顶置 M2 机枪站",
+  "arms_core.76mm_m18_ap": "76 毫米穿甲弹",
+  "subsystem.arms_core.m18_turret_yaw": "主炮方向机",
+  "subsystem.arms_core.m18_turret_pitch": "主炮高低机",
+  "subsystem.arms_core.m18_turret_controller": "主炮火控",
+  "subsystem.arms_core.m18_turret_launcher": "76 毫米主炮",
+  "subsystem.arms_core.m18_turret_rack": "主炮弹药架",
+  "subsystem.arms_core.m18_turret_loader": "主炮自动装弹机",
+  "subsystem.arms_core.m18_m2_yaw": "机枪方向机",
+  "subsystem.arms_core.m18_m2_pitch": "机枪高低机",
+  "subsystem.arms_core.m18_m2_controller": "机枪火控",
+  "subsystem.arms_core.m18_m2_launcher": "M2HB 重机枪",
+  "subsystem.arms_core.m18_m2_rack": "机枪弹箱",
+  "subsystem.arms_core.m18_m2_loader": "机枪供弹机"
+}

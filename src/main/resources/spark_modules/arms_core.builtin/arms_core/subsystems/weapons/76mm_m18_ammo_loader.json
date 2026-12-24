@@ -1,0 +1,7 @@
+{
+  "type": "machine_max:ammo_loader",
+  "basic_durability": 10,
+  "pass_damage": false,
+  "reload_time": 3,
+  "can_supply_multiple": false
+}

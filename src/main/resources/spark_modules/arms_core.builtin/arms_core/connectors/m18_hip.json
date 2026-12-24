@@ -1,0 +1,27 @@
+{
+  "type": "advanced",
+  "direction": "yn",
+  "joint_attrs": {
+    "xr": {
+      "lower_limit": -60,
+      "upper_limit": 60,
+      "equilibrium": 0,
+      "stiffness": 1.2,
+      "damping": 0.3
+    },
+    "yr": {
+      "lower_limit": -45,
+      "upper_limit": 45,
+      "equilibrium": 0,
+      "stiffness": 0.5,
+      "damping": 0.1
+    },
+    "zr": {
+      "lower_limit": -45,
+      "upper_limit": 45,
+      "equilibrium": 0,
+      "stiffness": 0.9,
+      "damping": 0.25
+    }
+  }
+}

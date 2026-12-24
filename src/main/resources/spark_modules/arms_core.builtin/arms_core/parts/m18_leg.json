@@ -1,0 +1,276 @@
+{
+  "type": "arms_core:body",
+  "gravity_factor": 1.25,
+  "variants": {
+    "left": {
+      "model": "arms_core:m18_exosuit",
+      "animations": "arms_core:m18_exosuit",
+      "scale": 0.7,
+      "textures": "arms_core:textures/part/m18_exosuit.png",
+      "tags": [
+        "arms_core:drive_terrain",
+        "arms_core:m18/leg",
+        "arms_core:m18/left"
+      ],
+      "locomotion": {
+        "supports": {
+          "wheel": {
+            "sub_part": "wheel",
+            "hit_box": "LeftWheelHitBox"
+          }
+        },
+        "walk": {
+          "supports": [
+            "wheel"
+          ],
+          "max_force": 550,
+          "lift_power": 450,
+          "drag_limit": 550,
+          "walk_speed": 1.8,
+          "jog_speed": 4.5,
+          "sprint_speed": 6.2,
+          "brake_assist": 1.0
+        },
+        "drive": {
+          "supports": [
+            "wheel"
+          ],
+          "max_force": 650,
+          "drag_limit": 150,
+          "walk_speed": 3.5,
+          "jog_speed": 11.0,
+          "sprint_speed": 20.0,
+          "brake_force": 750,
+          "brake_assist": 0.35
+        }
+      },
+      "sub_parts": {
+        "thigh": {
+          "start_bone": "ARMS_LeftThigh",
+          "block_collision": "false",
+          "collision_height": 1.25,
+          "climb_assist": false,
+          "mass": 18,
+          "hit_boxes": {
+            "LeftThighHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_hip_plug": {
+              "locator": "left_hip_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:m18/core"
+                ]
+              }
+            },
+            "left_knee_socket": {
+              "locator": "left_knee_socket",
+              "definition": "arms_core:m18_knee",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.left_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:m18_leg_driver",
+              "connector": "left_knee_socket"
+            }
+          }
+        },
+        "shin": {
+          "start_bone": "ARMS_LeftShin",
+          "block_collision": "false",
+          "collision_height": 1.25,
+          "climb_assist": false,
+          "mass": 7,
+          "hit_boxes": {
+            "LeftShinHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_knee_plug": {
+              "locator": "left_knee_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            },
+            "left_wheel_socket": {
+              "locator": "left_wheel_socket",
+              "definition": "arms_core:regular_wheel",
+              "internal": true,
+              "overwrite": {
+                "direction": "xp"
+              }
+            }
+          }
+        },
+        "wheel": {
+          "start_bone": "ARMS_LeftWheel",
+          "block_collision": "ground",
+          "collision_height": 1.25,
+          "climb_assist": true,
+          "mass": 2,
+          "hit_boxes": {
+            "LeftWheelHitBox": {
+              "type": "wheel"
+            }
+          },
+          "connectors": {
+            "left_wheel_plug": {
+              "locator": "left_wheel_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true,
+              "overwrite": {
+                "direction": "xn"
+              }
+            }
+          }
+        }
+      }
+    },
+    "right": {
+      "model": "arms_core:m18_exosuit",
+      "animations": "arms_core:m18_exosuit",
+      "scale": 0.7,
+      "textures": "arms_core:textures/part/m18_exosuit.png",
+      "tags": [
+        "arms_core:drive_terrain",
+        "arms_core:m18/leg",
+        "arms_core:m18/right"
+      ],
+      "locomotion": {
+        "supports": {
+          "wheel": {
+            "sub_part": "wheel",
+            "hit_box": "RightWheelHitBox"
+          }
+        },
+        "walk": {
+          "supports": [
+            "wheel"
+          ],
+          "max_force": 550,
+          "lift_power": 450,
+          "drag_limit": 550,
+          "walk_speed": 1.8,
+          "jog_speed": 4.5,
+          "sprint_speed": 6.2,
+          "brake_assist": 1.0
+        },
+        "drive": {
+          "supports": [
+            "wheel"
+          ],
+          "max_force": 650,
+          "drag_limit": 150,
+          "walk_speed": 3.5,
+          "jog_speed": 11.0,
+          "sprint_speed": 20.0,
+          "brake_force": 750,
+          "brake_assist": 0.35
+        }
+      },
+      "sub_parts": {
+        "thigh": {
+          "start_bone": "ARMS_RightThigh",
+          "block_collision": "false",
+          "collision_height": 1.25,
+          "climb_assist": false,
+          "mass": 16,
+          "hit_boxes": {
+            "RightThighHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_hip_plug": {
+              "locator": "right_hip_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:m18/core"
+                ]
+              }
+            },
+            "right_knee_socket": {
+              "locator": "right_knee_socket",
+              "definition": "arms_core:m18_knee",
+              "internal": true
+            },
+            "m18_turret_socket": {
+              "locator": "m18_turret_socket",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:m18/turret"
+                ]
+              }
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.right_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:m18_leg_driver",
+              "connector": "right_knee_socket"
+            }
+          },
+          "end_bones": [
+            "Mturret"
+          ]
+        },
+        "shin": {
+          "start_bone": "ARMS_RightShin",
+          "block_collision": "false",
+          "collision_height": 1.25,
+          "climb_assist": false,
+          "mass": 7,
+          "hit_boxes": {
+            "RightShinHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_knee_plug": {
+              "locator": "right_knee_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            },
+            "right_wheel_socket": {
+              "locator": "right_wheel_socket",
+              "definition": "arms_core:regular_wheel",
+              "internal": true,
+              "overwrite": {
+                "direction": "xn"
+              }
+            }
+          }
+        },
+        "wheel": {
+          "start_bone": "ARMS_RightWheel",
+          "block_collision": "ground",
+          "collision_height": 1.25,
+          "climb_assist": true,
+          "mass": 2,
+          "hit_boxes": {
+            "RightWheelHitBox": {
+              "type": "wheel"
+            }
+          },
+          "connectors": {
+            "right_wheel_plug": {
+              "locator": "right_wheel_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true,
+              "overwrite": {
+                "direction": "xp"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

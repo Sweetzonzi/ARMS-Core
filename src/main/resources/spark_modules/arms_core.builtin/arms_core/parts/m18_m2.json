@@ -1,0 +1,148 @@
+{
+  "type": "regular",
+  "gravity_factor": 1.25,
+  "share_durability": false,
+  "vehicle_damage_rate": 0.15,
+  "vehicle_damage_rate_destroyed": 0.05,
+  "variants": {
+    "model": "arms_core:m18_exosuit",
+    "animations": "machine_max:empty",
+    "scale": 0.7,
+    "textures": "arms_core:textures/part/m18_exosuit.png",
+    "tags": [
+      "machine_max:category/weapon",
+      "arms_core:m18/m2"
+    ],
+    "sub_parts": {
+      "mount": {
+        "start_bone": "shinegun",
+        "end_bones": [
+          "shinegunP"
+        ],
+        "mass": 0.7,
+        "block_collision": "false",
+        "climb_assist": false,
+        "hit_boxes": {
+          "M2MountHitBox": {
+            "type": "box"
+          }
+        },
+        "connectors": {
+          "m18_m2_ring": {
+            "locator": "m18_m2_ring",
+            "definition": "machine_max:turret_azimuth_axis",
+            "overwrite": {
+              "joint_attrs": {
+                "yr": {
+                  "lower_limit": -120,
+                  "upper_limit": 120,
+                  "damping": 0.05
+                }
+              }
+            }
+          },
+          "m18_m2_trunnion": {
+            "locator": "m18_m2_trunnion",
+            "definition": "machine_max:turret_elevation_axis",
+            "internal": true,
+            "overwrite": {
+              "joint_attrs": {
+                "xr": {
+                  "lower_limit": -20,
+                  "upper_limit": 70,
+                  "damping": 0.04
+                }
+              }
+            }
+          }
+        },
+        "subsystems": {
+          "subsystem.arms_core.m18_m2_yaw": {
+            "type": "machine_max:turret_driver",
+            "definition": "arms_core:m18_yaw_driver",
+            "connector": "m18_m2_ring"
+          },
+          "subsystem.arms_core.m18_m2_pitch": {
+            "type": "machine_max:turret_driver",
+            "definition": "arms_core:m18_pitch_driver",
+            "connector": "m18_m2_trunnion"
+          },
+          "subsystem.arms_core.m18_m2_controller": {
+            "type": "machine_max:weapon_controller",
+            "definition": "arms_core:m18_m2_controller",
+            "control_outputs": {
+              "weapon_control": [
+                "subsystem.arms_core.m18_m2_yaw",
+                "subsystem.arms_core.m18_m2_pitch"
+              ],
+              "weapon.mg.m2hb": [
+                "subsystem.arms_core.m18_m2_launcher"
+              ]
+            }
+          },
+          "subsystem.arms_core.m18_m2_rack": {
+            "type": "machine_max:regen_ammo_rack",
+            "definition": "machine_max:12_7mm_m2hb_regen_ammo_rack",
+            "belt_definition": {
+              "label": "12.7 AP",
+              "pattern": [
+                {
+                  "ammo": "machine_max:12_7x99_m2_ap",
+                  "count": 1
+                }
+              ],
+              "length": 100
+            },
+            "ammo_discovery_inputs": [
+              "ammo_12_7mm"
+            ]
+          },
+          "subsystem.arms_core.m18_m2_loader": {
+            "type": "machine_max:ammo_loader",
+            "definition": "machine_max:12_7mm_m2hb_ammo_loader",
+            "ammo_discovery_inputs": [
+              "ammo_12_7mm"
+            ],
+            "ammo_discovery_targets": {
+              "ammo_12_7mm": [
+                "subsystem.arms_core.m18_m2_rack"
+              ]
+            }
+          }
+        }
+      },
+      "gun": {
+        "start_bone": "shinegunP",
+        "mass": 1.3,
+        "block_collision": "false",
+        "climb_assist": false,
+        "hit_boxes": {
+          "M2GunHitBox": {
+            "type": "box",
+            "subsystem": "subsystem.arms_core.m18_m2_launcher"
+          }
+        },
+        "connectors": {
+          "m18_m2_pivot": {
+            "locator": "m18_m2_pivot",
+            "definition": "machine_max:fixed_back",
+            "internal": true
+          }
+        },
+        "subsystems": {
+          "subsystem.arms_core.m18_m2_launcher": {
+            "type": "machine_max:launcher",
+            "definition": "machine_max:12_7mm_m2hb_launcher",
+            "locator": "m18_m2_muzzle",
+            "fire_animation": "",
+            "ammo_discovery_targets": {
+              "ammo_12_7mm": [
+                "subsystem.arms_core.m18_m2_loader"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
