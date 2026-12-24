@@ -334,6 +334,7 @@ Select-String -Path <文件> -Pattern '不再|不再需要|不再依赖|仍然|�
 | `docs/MoLang查询面接入实现计划.md` | MoLang 查询面的**接入方案与落地形态**：引擎现有 `q.*` 绑定与「查不到取 0」的降级行为、内容包实际用到的命名空间清单与全包实测（2323 条表达式里的 NaN 与异常）、`MechaMolangContext` 的十个查询及其来源与单位口径（运动量取自同步 `DATA_VEL`、每 tick 位移、头部朝向由渲染路径发布、逻辑状态两项取自变量容器）、全包有限性用例 `MechaPackMolangTest`、以及两个非目标（`ysm.*` / `ctrl.*`）。上游的引擎侧修正见 `../Spark-Core/docs/molang_compiled_path_defects_plan.md`。 |
 | `docs/MechaControl设计文档.md` | 早期 `MechaControl` 接口设计。 |
 | `docs/机娘武器接入-单手射击与武器站设计.md` | 机娘射击接入计划：ARMS-Core 输入与操作者身份、Machine-Max 武器控制器和发射器接口、regular 机娘单手瞄准及 YSM/TAC 动画验证、左肩火箭巢的独立站位验收。 |
+| `docs/机娘武器管理与操控布局设计备忘.md` | 多武器管理与操控布局设计备忘：物理槽位与四扳机槽（`LMB / RMB / Q / E`）解耦、1:N 多手编组、法环式双手借手与 Smart RMB 精瞄、慢配置 GUI + 长按 `Tab` GTA 快切轮盘、AC6 单槽装填、辅助设备自定义键位与底栏统一视图、多构型动力学布局与运动模式切换，以及留待后续专题设计的信号系统与 MM 控制组重构边界（不含持握力门槛）。 |
 | `docs/下一步开发TODO.md` | 当前里程碑、逐项待办、跨线程快照决策。 |
 | `docs/ArmsCore双端权威与网络同步实现计划.md` | `ArmsCore` 的服务端权威归属、创建 / 移除协议、上下行同步通道、实施阶段与验收判据。 |
 | `docs/宿主接入与伤害管线设计.md` | 玩家宿主形态、绑定字段与 Mixin 接线、位置权威与 tick 相位、伤害管线的解析端与投递端、装配接入前的临时区域、已知风险与实施顺序。 |

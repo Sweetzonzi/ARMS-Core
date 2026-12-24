@@ -56,6 +56,8 @@ import io.github.sweetzonzi.machine_max.common.mech.ray.RayHit;
 import io.github.sweetzonzi.machine_max.common.mech.ray.RayQueryContext;
 import io.github.sweetzonzi.machine_max.common.mech.ray.SubPartRayHit;
 import io.github.sweetzonzi.machine_max.common.mech.signal.ISignalSender;
+import io.github.sweetzonzi.machine_max.common.mech.signal.SignalPin;
+import io.github.sweetzonzi.machine_max.common.mech.signal.SignalPins;
 import io.github.sweetzonzi.machine_max.common.mech.signal.SignalTopology;
 import io.github.sweetzonzi.machine_max.common.mech.part.regular.RegularPartType;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
@@ -1659,8 +1661,11 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         }
 
         @Override
-        public void onSignalEvent(String channelName, ISignalSender sender, Object payload) {
-            core.broadcastInteractionEvent(channelName);
+        public void onSignalEvent(String channelName, SignalPin<?> pin, ISignalSender sender,
+                                  @Nullable Object payload, int priority) {
+            if (pin == SignalPins.ANIM_EVENT) {
+                core.broadcastInteractionEvent(channelName);
+            }
         }
     }
 

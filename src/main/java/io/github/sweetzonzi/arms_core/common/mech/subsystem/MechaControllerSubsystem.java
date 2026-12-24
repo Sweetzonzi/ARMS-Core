@@ -13,6 +13,7 @@ import io.github.sweetzonzi.arms_core.network.payload.MechaAcceptedInputPayload;
 import io.github.sweetzonzi.machine_max.common.mech.signal.AimInputSignal;
 import io.github.sweetzonzi.machine_max.common.mech.signal.EmptySignal;
 import io.github.sweetzonzi.machine_max.common.mech.signal.ISignalReceiver;
+import io.github.sweetzonzi.machine_max.common.mech.signal.SignalPins;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AbstractSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AbstractViewpointSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.BasicSubsystem;
@@ -226,6 +227,12 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         if (!(getSubPart().part.assembly instanceof ArmsCore core)) return null;
         IArmsHost host = core.getHost();
         return host != null && host.getHostEntity() instanceof Player player ? player : null;
+    }
+
+    @Override
+    public @Nullable Player getSignalOperator() {
+        Player player = targetSensorObserver();
+        return player != null && player.isAlive() ? player : null;
     }
 
     @Override
@@ -456,10 +463,10 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         AimInputSignal base = new AimInputSignal(aimPoint, Vec2.ZERO, AimTargetState.Mode.WORLD,
                 false, 0, target, origin);
         for (DiscoveredWeapon entry : mainWeapons) {
-            sendSignalToTarget(entry.channel(), entry.controller(), base.withFiring(weaponMainHeld));
+            sendSignalToTarget(entry.channel(), SignalPins.AIM_FIRE, entry.controller(), base.withFiring(weaponMainHeld));
         }
         for (DiscoveredWeapon entry : secondaryWeapons) {
-            sendSignalToTarget(entry.channel(), entry.controller(), base.withFiring(weaponSecondaryHeld));
+            sendSignalToTarget(entry.channel(), SignalPins.AIM_FIRE, entry.controller(), base.withFiring(weaponSecondaryHeld));
         }
         weaponSignalsPublished = true;
     }
@@ -467,10 +474,10 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     private void clearPublishedWeaponSignals() {
         if (!weaponSignalsPublished) return;
         for (DiscoveredWeapon entry : mainWeapons) {
-            sendSignalToTarget(entry.channel(), entry.controller(), EmptySignal.INSTANCE);
+            sendSignalToTarget(entry.channel(), SignalPins.AIM_FIRE, entry.controller(), EmptySignal.INSTANCE);
         }
         for (DiscoveredWeapon entry : secondaryWeapons) {
-            sendSignalToTarget(entry.channel(), entry.controller(), EmptySignal.INSTANCE);
+            sendSignalToTarget(entry.channel(), SignalPins.AIM_FIRE, entry.controller(), EmptySignal.INSTANCE);
         }
         weaponSignalsPublished = false;
     }
