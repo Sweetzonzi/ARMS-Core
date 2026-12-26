@@ -110,7 +110,7 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     private record WeaponDeliveryRoute(ISignalReceiver receiver, String arrivedChannel) {
     }
 
-    private record PendingWeaponDelivery(boolean firing, int priority) {
+    private record PendingWeaponDelivery(boolean firing, boolean mainFiring, int priority) {
     }
 
     public MechaControllerSubsystem(ISubsystemHost owner, String name, MechaControllerSubsystemAttr attr) {
@@ -640,12 +640,13 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
      * 按 view_targets（常驻只瞄）与第二层激活武器槽定向投递，并对退选控制器立刻写空释放操作权。
      */
     private void publishWeaponSignals(Player executor) {
-        Vec3 aimPoint = ArmAim.aimPoint(executor, weaponLook);
+        Vec3 eye = executor.getEyePosition();
+        Vec3 aimPoint = ArmAim.trace(executor, eye, eye.add(weaponLook.scale(ArmAim.VIEW_RANGE))).getLocation();
         Target target = targetLock.target();
         AimInputSignal.Origin origin = new AimInputSignal.Origin(
                 weaponSourceRevision, executor, null, true, false);
         AimInputSignal base = new AimInputSignal(aimPoint, Vec2.ZERO, AimTargetState.Mode.WORLD,
-                false, 0, target, origin);
+                false, 0, target, origin, eye, null);
 
         // 1. 常驻随动瞄准（view_targets）：恒为 firing=false
         Set<WeaponDeliveryRoute> viewCovered = new LinkedHashSet<>();
@@ -673,9 +674,10 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
             boolean firing = (mask & (1 << slot.index())) != 0;
             for (DiscoveredWeapon entry : getActiveWeapons(slot)) {
                 WeaponDeliveryRoute route = new WeaponDeliveryRoute(entry.controller(), entry.channel());
-                activeDeliveries.merge(route, new PendingWeaponDelivery(firing, entry.priority()),
+                boolean mainFiring = firing && slot == ActiveWeaponSelection.Slot.WEAPON_1;
+                activeDeliveries.merge(route, new PendingWeaponDelivery(firing, mainFiring, entry.priority()),
                         (a, b) -> new PendingWeaponDelivery(a.firing() || b.firing(),
-                                Math.max(a.priority(), b.priority())));
+                                a.mainFiring() || b.mainFiring(), Math.max(a.priority(), b.priority())));
             }
         }
 
@@ -692,9 +694,11 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         for (Map.Entry<WeaponDeliveryRoute, PendingWeaponDelivery> entry : activeDeliveries.entrySet()) {
             WeaponDeliveryRoute route = entry.getKey();
             PendingWeaponDelivery delivery = entry.getValue();
-            sendSignalToTarget(route.arrivedChannel(), SignalPins.AIM_FIRE, route.receiver(),
-                    base.withFiring(delivery.firing()).withPriority(delivery.priority()),
-                    delivery.priority());
+            // 只有实际按下的主手扳机提供主手容差。锁定、精瞄和视点路线不改变许可。
+            Float tolerance = delivery.mainFiring() ? mechaAttr.getMainWeaponAimToleranceDeg().orElse(null) : null;
+            var signal = new AimInputSignal(aimPoint, Vec2.ZERO, AimTargetState.Mode.WORLD, delivery.firing(),
+                    delivery.priority(), target, origin, eye, tolerance);
+            sendSignalToTarget(route.arrivedChannel(), SignalPins.AIM_FIRE, route.receiver(), signal, delivery.priority());
             lastWeaponSignalRoutes.add(route);
         }
         weaponSignalsPublished = !lastWeaponSignalRoutes.isEmpty() || !viewCovered.isEmpty();

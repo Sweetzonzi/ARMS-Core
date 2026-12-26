@@ -7,6 +7,7 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.ArmAim;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
@@ -18,6 +19,7 @@ import io.github.sweetzonzi.machine_max.common.mech.part.regular.RegularPart;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.LauncherSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.TurretDriverSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.static_attr.LauncherSubsystemStaticAttr.FireDirection;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
@@ -26,6 +28,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -99,6 +102,14 @@ public class M18WeaponGameTest {
         var host = core.getControllerSubsystem();
         var cannon = station(helper, core, false);
         var mg = station(helper, core, true);
+        var controller = host.getSecondaryWeapons().getFirst().controller();
+        var profile = System.getProperty("arms_core.m18Recoil", "local");
+        boolean logical = !profile.equals("local");
+        var model = mg.attr.getStaticAttribute();
+        helper.assertTrue(model.getFireDirection() == (logical ? FireDirection.LOGICAL : FireDirection.LOCAL)
+                        && model.getRecoil().isPresent() == logical && model.getBreech().fireRate() == 550,
+                "M2 连射试验配置未生效，期望 " + profile);
+        var burst = new ArrayList<LauncherSubsystem.Discharge>();
         var player = helper.makeMockPlayer(GameType.SURVIVAL);
         // Minecraft 零偏航沿世界 +Z，武器局部前向为 -Z。
         var look = new Vec3(0, 0, 1);
@@ -128,13 +139,22 @@ public class M18WeaponGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(core.getOperatorMode() == OperatorMode.COMBAT, "等待进入战斗模式"))
                 .thenWaitUntil(() -> helper.assertTrue(cannon.hasRoundToFire() && mg.hasRoundToFire(),
                         "两站应能自行供弹，主炮=" + cannon.hasRoundToFire() + " M2=" + mg.hasRoundToFire()))
+                .thenExecute(() -> helper.assertTrue(host.acceptServerWeaponInput(player, 0, look), "两站开始跟瞄"))
+                .thenWaitUntil(() -> {
+                    var p = controller.getTargetPosition();
+                    helper.assertTrue(p != null && p.equals(controller.getExecutionTarget())
+                                    && angle(mg.getMuzzleDirection(), p.subtract(mg.getMuzzleWorldPosition())) < 3,
+                            "等待第 3 槽实体炮架跟上远靶，炮轴=" + mg.getMuzzleDirection());
+                })
                 .thenExecute(() -> helper.assertTrue(host.acceptServerWeaponInput(player, 1 << 2, look), "扣 3 号槽（左肩 Q）扳机"))
                 .thenWaitUntil(() -> {
-                    var belt = mg.getLoadedBelt();
-                    helper.assertTrue(belt != null && belt.length() - belt.remaining() >= 5,
-                            "等待 M2 跟瞄并连射，枪口=" + mg.getEffectiveFireDirection());
+                    var shot = mg.getLastDischarge();
+                    if (shot != null && (burst.isEmpty() || burst.getLast() != shot)) burst.add(shot);
+                    helper.assertTrue(burst.size() >= 10, "等待 M2 连射十发，已观察 " + burst.size()
+                            + " 发，编号=" + mg.getShotIndex() + " 枪口=" + mg.getEffectiveFireDirection());
                 })
                 .thenExecute(() -> {
+                    verifyBurst(helper, profile, burst, mg, SparkLevel.getPhysicsLevel(level).getTps());
                     helper.assertTrue(cannon.hasRoundToFire(), "3 号槽扳机不得消耗主炮膛内弹");
                     helper.assertTrue(host.acceptServerWeaponInput(player, 1 << 0, elevated), "抬高视线，切换 1 号槽主扳机");
                 })
@@ -147,6 +167,43 @@ public class M18WeaponGameTest {
                     if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
                     player.discard();
                 }).thenSucceed();
+    }
+
+    /** 观察第 3 槽每发的冻结点与散布前射向。此处固定向 +Z 瞄准无遮挡远端点。 */
+    private static void verifyBurst(GameTestHelper helper, String profile, List<LauncherSubsystem.Discharge> shots,
+                                    LauncherSubsystem mg, int hz) {
+        boolean logical = !profile.equals("local");
+        double maxOffset = 0;
+        for (int i = 0; i < shots.size(); i++) {
+            var shot = shots.get(i);
+            double interval = i == 0 ? 0 : (shot.physicsTick() - shots.get(i - 1).physicsTick()) * 1000.0 / hz;
+            Vec3 delta = shot.execution().subtract(shot.target());
+            double offset = angle(new Vec3(0, 0, 1), delta.add(0, 0, ArmAim.VIEW_RANGE));
+            double error = angle(shot.direction(), shot.target().subtract(shot.muzzle()));
+            double executionError = angle(shot.direction(), shot.execution().subtract(shot.muzzle()));
+            ARMS.LOGGER.info("M18 M2 profile={} n={} intervalMs={} stationDeg={} muzzleDeg={} executionDeg={} lateral={}",
+                    profile, i + 1, interval, offset, error, executionError, delta.x);
+            if (logical) {
+                helper.assertTrue(executionError < .001, "M2 逻辑管必须沿本发执行点出膛");
+                helper.assertTrue(error < 3.1, "第 3 槽应遵守本站 3° 阈值");
+                if (i == 0) helper.assertTrue(offset < .001, "首发不应带自身后坐");
+                if (profile.equals("fixed") && i > 0) {
+                    helper.assertTrue(delta.y > 0 && Math.abs(delta.x) < 1e-6, "固定冲击只能向上");
+                }
+            } else {
+                helper.assertTrue(offset < .001, "实体炮架的执行点应与期望点相同");
+            }
+            maxOffset = Math.max(maxOffset, offset);
+        }
+        if (logical) {
+            helper.assertTrue(mg.getShotIndex() == shots.size(), "累计序号应等于本轮整发数");
+            helper.assertTrue(maxOffset > .01, "连射必须产生站级偏角");
+            if (profile.equals("fixed")) helper.assertTrue(maxOffset > 1, "固定冲击连射应高于单发峰值");
+        }
+    }
+
+    private static double angle(Vec3 a, Vec3 b) {
+        return Math.toDegrees(Math.atan2(a.cross(b).length(), a.dot(b)));
     }
 
     /** 验证机娘中枢自主持有 4 路控制组、人形正视元信息、第二层显式空选与跨槽重分配。 */

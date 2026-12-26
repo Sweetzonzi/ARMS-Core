@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.client.camera;
 
 import io.github.sweetzonzi.arms_core.common.control.ArmAim;
+import io.github.sweetzonzi.machine_max.client.input.CameraController;
 import net.minecraft.util.Mth;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -45,9 +46,18 @@ public final class MechaPicker {
         return cameraTarget(player, camera, ArmAim.VIEW_RANGE).subtract(eye).normalize();
     }
 
+    /**
+     * 客户端主线程沿主相机叠加武器后坐前的光轴取点。第一人称精瞄和后置选取都用这条射线，
+     * 防止将镜头偏移写入眼位方向，导致武器再次跟随自身后坐。
+     *
+     * @param player 本地操作者
+     * @param camera 已完成机位定位的主相机
+     * @param range 射线长度（格）
+     * @return 命中点的世界坐标，未命中时返回射线端点
+     */
     private static Vec3 cameraTarget(LocalPlayer player, Camera camera, double range) {
         Vec3 start = camera.getPosition();
-        Vec3 end = start.add(new Vec3(camera.getLookVector()).scale(range));
+        Vec3 end = start.add(CameraController.getLookBeforeRecoil().scale(range));
         return ArmAim.trace(player, start, end).getLocation();
     }
 

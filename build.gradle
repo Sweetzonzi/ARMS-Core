@@ -56,6 +56,13 @@ configurations {
 // ---- 仓库与依赖（独立文件，方便维护） ----
 apply from: 'repositories.gradle'
 
+// M18 顶置 M2 的连射试验只向独立 GameTest 目录写覆盖包，随包炮架保持 local。
+def m18Recoil = providers.gradleProperty('m18Recoil').orNull
+def m18Run = layout.buildDirectory.dir(m18Recoil == 'local' ? 'm18-local' : 'm18-gametest').get().asFile
+if (m18Recoil != null && !(m18Recoil in ['local', 'fixed', 'ramp', '2', '5', '6'])) {
+    throw new GradleException('m18Recoil 取 local、fixed、ramp、2、5 或 6')
+}
+
 neoForge {
     // Specify the version of NeoForge to use.
     version = project.neo_version
@@ -85,6 +92,10 @@ neoForge {
         gameTestServer {
             type = "gameTestServer"
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            if (m18Recoil != null) {
+                gameDirectory = m18Run
+                systemProperty 'arms_core.m18Recoil', m18Recoil
+            }
         }
 
         data {
@@ -127,6 +138,39 @@ neoForge {
     unitTest {
         enable()
         testedMod.set(mods.getByName(project.mod_id))
+    }
+}
+
+if (m18Recoil != null) {
+    def weapons = 'arms_core/subsystems/weapons'
+    def models = file("src/main/resources/spark_modules/arms_core.builtin/$weapons")
+    tasks.named('runGameTestServer') {
+        doFirst {
+            // GameTest 的业务 tick 可远快于现实时间。同步步进让每 tick 的射速与积分时间一致。
+            def config = new File(m18Run, 'config/spark_core-common.toml')
+            config.parentFile.mkdirs()
+            config.setText('singleThreadPhysics = true\n', 'UTF-8')
+            if (m18Recoil == 'local') return
+            def pack = new File(m18Run, 'spark_modules/arms_core.m18_recoil')
+            new File(pack, weapons).mkdirs()
+            def write = { path, data -> new File(pack, path).setText(groovy.json.JsonOutput.toJson(data), 'UTF-8') }
+            write('meta.json', [id: 'arms_core:m18_recoil', version: '1.0', author: 'GameTest',
+                    description: 'M18 M2', dependencies: [[id: 'arms_core:builtin', type: 'hard']]])
+            def read = { name -> new groovy.json.JsonSlurper().parse(new File(models, name), 'UTF-8') }
+            def controller = read('m18_m2_controller.json')
+            controller.aim = [max_angular_velocity: 180]
+            def launcher = read('m18_m2_launcher.json')
+            launcher.fire_direction = 'logical'
+            launcher.recoil = [vertical: 60, horizontal: 0, random_amount: [0, 0]]
+            if (m18Recoil == 'ramp') {
+                launcher.recoil = [vertical: [60, 85], horizontal: [15, 25], random_amount: [1, 0.1],
+                                   mean_shots_per_direction: 5, shots_to_full: 6]
+            } else if (m18Recoil != 'fixed') {
+                launcher.recoil = [horizontal: 20, mean_shots_per_direction: m18Recoil.toInteger()]
+            }
+            write("$weapons/m18_m2_controller.json", controller)
+            write("$weapons/m18_m2_launcher.json", launcher)
+        }
     }
 }
 

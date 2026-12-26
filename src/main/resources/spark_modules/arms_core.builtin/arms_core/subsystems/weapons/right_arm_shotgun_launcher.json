@@ -6,8 +6,12 @@
   "control_inputs": [
     "weapon.shotgun"
   ],
-  "fire_correction_max_angle": 90.0,
-  "fire_correction_max_angular_velocity": 180.0,
+  "fire_direction": "logical",
+  "recoil": {
+    "vertical": 180,
+    "horizontal": 0,
+    "random_amount": [0, 0]
+  },
   "barrel": {
     "velocity_multiplier": 1.0,
     "horizontal_accuracy_multiplier": 1.0,

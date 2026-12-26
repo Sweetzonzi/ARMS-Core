@@ -13,6 +13,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
+import io.github.sweetzonzi.machine_max.common.entity.MMProjectileEntity;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import io.github.sweetzonzi.machine_max.common.mech.part.connector.AdvancedConnector;
@@ -60,8 +61,11 @@ public final class ArmAim {
         var block = player.level().clip(new ClipContext(start, end, ClipContext.Block.OUTLINE,
                 ClipContext.Fluid.NONE, player));
         Vec3 stop = block.getLocation();
+        // 刚出膛的可拦截弹丸可能包住射手眼位，选中它会把跟瞄距离瞬间压到零。
         var entity = ProjectileUtil.getEntityHitResult(player, start, stop,
-                new AABB(start, stop).inflate(1), e -> !e.isSpectator() && e.isPickable(), start.distanceToSqr(stop));
+                new AABB(start, stop).inflate(1), e -> !e.isSpectator() && e.isPickable()
+                        && !(e instanceof MMProjectileEntity round && round.getOwner() == player),
+                start.distanceToSqr(stop));
         return entity == null ? block : entity;
     }
 
@@ -141,7 +145,7 @@ public final class ArmAim {
     private Vec3 weaponAimPoint(ArmsCore core, Vec3 manual) {
         for (var weapon : core.getControllerSubsystem().getMainWeapons()) {
             var controller = weapon.controller();
-            var point = controller.getTargetPosition();
+            var point = controller.getExecutionTarget();
             if (point == null || !Double.isFinite(point.x) || !Double.isFinite(point.y) || !Double.isFinite(point.z)) {
                 continue;
             }

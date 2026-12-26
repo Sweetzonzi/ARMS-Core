@@ -192,7 +192,9 @@ public final class MechaCameraController {
     }
 
     /**
-     * 从与模型同一时刻的中心开始跟随，离散跳变直接重建历史。
+     * 客户端主线程从与模型同一时刻的中心开始跟随，离散跳变直接重建历史。
+     * 战斗机位确定后由 MM 叠加各受控武器站的逻辑后坐，画面偏转不驱动跟随弹簧或避障。
+     *
      * @param event 原版设置眼位后、执行第三人称后退前的位置事件
      */
     @SubscribeEvent(priority = EventPriority.HIGH)
@@ -223,10 +225,16 @@ public final class MechaCameraController {
         double dt = mc.isPaused() ? 0 : (now - current.lastTime) * 1e-9;
         current.lastTime = now;
         event.setCameraPos(current.update(mc, camera, center, dt));
+        if (ARMSClient.isLocalCombatMode()) event.setRecoilHost(core.getControllerSubsystem());
         positioned = camera;
     }
 
-    /** 与模型取同一帧的根位置。镜头高度沿世界竖直方向量取，角度沿用玩家视向。 */
+    /**
+     * 客户端主线程与模型取同一帧的根位置。先按玩家视向摆放眼位，再指定镜头跟随的武器宿主。
+     *
+     * @param mc 本地客户端
+     * @param event 主相机的机位与刻间插值比例
+     */
     private static void positionFirstPerson(Minecraft mc, ComputeCameraPosEvent event) {
         ArmsCore core = controlledCore(mc);
         if (core == null || !core.lerpPresentationRootPosition((float) event.getPartialTick(), SAMPLE)
@@ -248,6 +256,7 @@ public final class MechaCameraController {
             }
         }
         event.setCameraPos(position);
+        if (ARMSClient.isLocalCombatMode()) event.setRecoilHost(core.getControllerSubsystem());
     }
 
     /** 仅在主相机成功取得本帧第一人称呈现样本时允许绘制自身。 */

@@ -48,6 +48,7 @@ import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.presentation.PoseMotionBuffer;
 import io.github.sweetzonzi.machine_max.common.entity.MMVehicleEntity;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyTopology;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
@@ -874,6 +875,11 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             if (bodyAnimation != null) {
                 bodyAnimation.ensureModel();
                 if (authoritative) bodyAnimation.updateServerPosition(control);
+            }
+            if (warped) {
+                for (var subsystem : subsystemController.getAllSubsystems()) {
+                    if (subsystem instanceof WeaponControllerSubsystem weapon) weapon.resetAim();
+                }
             }
             subsystemController.prePhysicsTick();
             boolean active = !warped && controllerState == ControllerState.ACTIVE;

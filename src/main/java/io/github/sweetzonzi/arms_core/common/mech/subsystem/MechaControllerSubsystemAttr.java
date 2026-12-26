@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.mech.subsystem;
 
+import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AbstractSubsystem;
@@ -14,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * 运动控制中枢的安装属性。{@code definition} 引用共享型号；可选的 {@code control_group_preset}
@@ -28,18 +30,28 @@ public final class MechaControllerSubsystemAttr extends BasicSubsystemDynamicAtt
             ResourceLocation.CODEC.optionalFieldOf("control_group_preset", NO_CONTROL_GROUP_PRESET)
                     .forGetter(MechaControllerSubsystemAttr::getControlGroupPreset),
             AbstractSubsystemAttr.SIGNAL_TARGETS_CODEC.optionalFieldOf("control_outputs", Map.of())
-                    .forGetter(MechaControllerSubsystemAttr::getControlOutputs)
+                    .forGetter(MechaControllerSubsystemAttr::getControlOutputs),
+            Codec.floatRange(0, 180).optionalFieldOf("main_weapon_aim_tolerance_deg")
+                    .forGetter(MechaControllerSubsystemAttr::getMainWeaponAimToleranceDeg)
     ).apply(instance, MechaControllerSubsystemAttr::new));
 
     /** 构造期绑定的控制组预设 ID；缺省为 {@link #NO_CONTROL_GROUP_PRESET}。 */
     private final ResourceLocation controlGroupPreset;
     /** 非武器控制输出频道到目标名列表的只读声明。 */
     private final Map<String, List<String>> controlOutputs;
+    /** 手动主手扳机允许的总偏角（度），缺省沿用武器站阈值。 */
+    private final Optional<Float> mainWeaponAimToleranceDeg;
 
     public MechaControllerSubsystemAttr(ResourceLocation modelName,
                                         ResourceLocation controlGroupPreset,
                                         Map<String, List<String>> controlOutputs) {
+        this(modelName, controlGroupPreset, controlOutputs, Optional.empty());
+    }
+
+    private MechaControllerSubsystemAttr(ResourceLocation modelName, ResourceLocation controlGroupPreset,
+                                         Map<String, List<String>> controlOutputs, Optional<Float> mainWeaponAimToleranceDeg) {
         super(modelName);
+        this.mainWeaponAimToleranceDeg = mainWeaponAimToleranceDeg;
         this.controlGroupPreset = controlGroupPreset != null ? controlGroupPreset : NO_CONTROL_GROUP_PRESET;
         this.controlOutputs = copyTargets(controlOutputs, "control_outputs");
     }

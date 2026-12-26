@@ -2,26 +2,37 @@ package io.github.sweetzonzi.arms_core.common.gametest;
 
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.util.PPhase;
+import cn.solarmoon.spark_core.physics.body.CollisionGroups;
+import com.jme3.bullet.collision.shapes.BoxCollisionShape;
+import com.jme3.bullet.objects.PhysicsRigidBody;
+import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.ArmAim;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimGroups;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPreset;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
+import io.github.sweetzonzi.machine_max.common.control.aim.AimTargetState;
 import io.github.sweetzonzi.machine_max.common.mech.projectile.type.BallisticProjectileType;
+import io.github.sweetzonzi.machine_max.common.mech.signal.AimInputSignal;
+import io.github.sweetzonzi.machine_max.common.mech.signal.SignalPins;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AmmoLoaderSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.LauncherSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.RegenAmmoRackSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
 import io.github.sweetzonzi.machine_max.external.MMDynamicRes;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
@@ -63,15 +74,33 @@ public class MechaShotgunGameTest {
                 "12 号鹿弹投射物应已装载为 BallisticProjectileType");
     }
 
-    @GameTest(template = "empty_platform", batch = "armsShotgun", timeoutTicks = 400)
+    @GameTest(template = "empty_platform", batch = "armsShotgun", timeoutTicks = 600)
     public static void heldTriggerFiresAndReleaseStops(GameTestHelper helper) {
+        checkFireCycle(helper, "regular", 36);
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsShotgunWheel", timeoutTicks = 600)
+    public static void wheelFiresFromReadyAndDuringTraverse(GameTestHelper helper) {
+        checkFireCycle(helper, "regular_wheel", 68);
+    }
+
+    /** 两种素体均从低持枪起步，连续观察静止首发和转火中的下一发。 */
+    private static void checkFireCycle(GameTestHelper helper, String frameName, int x) {
         var level = helper.getLevel();
-        var frame = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular");
+        var frame = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frameName);
+        var forward = new Vec3(0, 0, 1);
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var floor = new PhysicsRigidBody(new BoxCollisionShape(new Vector3f(4, .5f, 4)), 0f);
+        floor.setCollisionGroup(CollisionGroups.TERRAIN);
+        var first = new CompletableFuture<LauncherSubsystem.Discharge>();
         var core = ArmsCore.fromFrame(level, UUID.randomUUID(), frame, new Transform());
         var entered = new CompletableFuture<Void>();
-        SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.ALL, () -> {
+        physics.submitImmediateTask(PPhase.ALL, () -> {
             try {
-                core.enterPhysicsSpace(new Vector3f(36f, 180f, 12f));
+                core.enterPhysicsSpace(new Vector3f(x, 180f, 12f));
+                floor.setPhysicsLocation(core.getBody().getPhysicsLocation(null)
+                        .addLocal(0, -core.getControlAttr().height() * .5f - .5f, 0));
+                physics.getWorld().addCollisionObject(floor);
                 entered.complete(null);
             } catch (Throwable failure) {
                 entered.completeExceptionally(failure);
@@ -84,10 +113,11 @@ public class MechaShotgunGameTest {
                     entered.join();
                     checkWeaponWiring(helper, core);
                     var player = helper.makeMockPlayer(GameType.SURVIVAL);
+                    player.setPos(x, 179, 12);
                     level.addFreshEntity(player);
                     ArmsCore.bindHostOf(player, core);
                     helper.assertTrue(MechaCoreRegistry.addServer(core, player.getId()), "登记机体");
-                    core.writeConditionSnapshot(MechaConditionSnapshot.EMPTY);
+                    core.writeConditionSnapshot(MechaConditionSnapshot.builder().lookWorld(forward).aiming(false).build());
                 })
                 .thenWaitUntil(() -> helper.assertTrue(core.getLogicState() != null, "等待首个逻辑快照"))
                 .thenExecute(() -> core.getMechaControl().postEvent(MechaEvent.TOGGLE_OPERATOR_MODE))
@@ -96,8 +126,17 @@ public class MechaShotgunGameTest {
                         "等待进入战斗模式，当前=" + core.getOperatorMode() + " 快照=" + core.getLogicState()
                                 + " inLevel=" + core.isInLevel() + " active=" + core.getControllerSubsystem().isActive()
                                 + " runtime=" + (core.getControllerSubsystem().getRuntime() != null)))
-                .thenWaitUntil(() -> helper.assertTrue(launcherOf(core).hasRoundToFire(),
-                        "等待自动装弹机送入第一发"))
+                .thenExecute(() -> {
+                    var player = (net.minecraft.world.entity.player.Player) core.getHost().getHostEntity();
+                    helper.assertTrue(core.getControllerSubsystem().acceptServerWeaponInput(player, 0, forward),
+                            "战斗模式应接受松开扳机时的观察输入");
+                })
+                .thenWaitUntil(() -> {
+                    var wc = core.getControllerSubsystem().getMainWeapons().getFirst().controller();
+                    helper.assertTrue(wc.getTargetPosition() != null && wc.getTargetPosition().equals(wc.getExecutionTarget())
+                                    && launcherOf(core).hasRoundToFire() && core.getLogicState().combatPose() == CombatPose.READY,
+                            "等待低持枪状态跟瞄收敛和首发就绪");
+                })
                 .thenExecute(() -> {
                     var host = core.getControllerSubsystem();
                     var player = (net.minecraft.world.entity.player.Player) core.getHost().getHostEntity();
@@ -126,18 +165,177 @@ public class MechaShotgunGameTest {
                             anim.getOrigin() == animations.getOriginAnimations().getValidAnimation(MechaAnimPreset.FIRE)),
                             "主武器出膛应触发一次腰射动作");
                 })
+                .thenWaitUntil(() -> helper.assertTrue(launcherOf(core).getLastDischarge() != null, "等待实际出膛"))
+                .thenExecute(() -> {
+                    checkDischarge(helper, core, frameName, false);
+                    first.complete(launcherOf(core).getLastDischarge());
+                })
+                .thenWaitUntil(() -> {
+                    var wc = core.getControllerSubsystem().getMainWeapons().getFirst().controller();
+                    var p = wc.getTargetPosition();
+                    var q = wc.getExecutionTarget();
+                    helper.assertTrue(p != null && q != null, "等待出膛后的执行点");
+                    double pitch = Math.toDegrees(Math.asin((q.y - p.y) / ArmAim.VIEW_RANGE));
+                    helper.assertTrue(pitch > .5 && pitch < 3, "单发应带动执行点上跳，实测 " + pitch + "°");
+                })
+                .thenExecute(() -> helper.assertTrue(launcherOf(core).getShotIndex() == 1, "九丸鹿弹只计一发"))
                 .thenWaitUntil(() -> helper.assertTrue(launcherOf(core).hasRoundToFire(),
                         "松开后装弹机仍应补回下一发，等待下一轮就绪"))
                 .thenWaitUntil(() -> helper.assertTrue(core.getLogicState().combatPose() == CombatPose.READY,
                         "松开扳机后应回到低持枪姿态"))
                 .thenExecute(() -> {
+                    var host = core.getControllerSubsystem();
+                    var player = (net.minecraft.world.entity.player.Player) core.getHost().getHostEntity();
+                    helper.assertTrue(!host.isMainWeaponHeld() && launcherOf(core).getLastDischarge() == first.join(),
+                            "松开期间不能继续发射");
+                    var wc = host.getMainWeapons().getFirst().controller();
+                    helper.assertTrue(wc.getExecutionTarget().distanceTo(wc.getTargetPosition()) < .5,
+                            "停火装填期间应回正");
+                    helper.assertTrue(host.acceptServerWeaponInput(player, 1, new Vec3(1, 0, 0)), "转火并按下扳机");
+                })
+                .thenWaitUntil(() -> helper.assertTrue(launcherOf(core).getLastDischarge() != first.join(),
+                        "允许在大角度转向途中发射"))
+                .thenExecute(() -> {
                     try {
                         var host = core.getControllerSubsystem();
-                        helper.assertTrue(!host.isMainWeaponHeld(), "补弹后就绪不应自行恢复按住");
+                        var player = (net.minecraft.world.entity.player.Player) core.getHost().getHostEntity();
+                        host.acceptServerWeaponInput(player, 0, forward);
+                        checkDischarge(helper, core, frameName, true);
+                        helper.assertTrue(launcherOf(core).getShotIndex() == 2, "转火第二发单独编号");
                     } finally {
                         var player = core.getHost().getHostEntity();
                         ArmsCore.bindHostOf(player, null);
                         if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
+                        player.discard();
+                        physics.submitImmediateTask(PPhase.ALL, () -> {
+                            if (floor.isInWorld()) physics.getWorld().removeCollisionObject(floor);
+                            return null;
+                        });
+                    }
+                }).thenSucceed();
+    }
+
+    /** 检查实际传给散布算法的中心线，避免用九粒鹿弹的落点反推枪口方向。 */
+    private static void checkDischarge(GameTestHelper helper, ArmsCore core, String frameName, boolean turning) {
+        var shot = launcherOf(core).getLastDischarge();
+        helper.assertTrue(shot.shooterId() == core.getHost().getHostEntity().getId(), "出膛归属应为扣弹时的操作者");
+        Vec3 toDesired = shot.target().subtract(shot.muzzle()).normalize();
+        Vec3 toExecution = shot.execution().subtract(shot.muzzle()).normalize();
+        double error = angle(shot.direction(), toDesired);
+        double executionError = angle(shot.direction(), toExecution);
+        helper.assertTrue(executionError < .001, "实际枪口未指向本发执行点，偏差 " + executionError + "°");
+        if (turning) {
+            helper.assertTrue(error > 2, "应在小圈未追上期望点时开火，实际偏差 " + error + "°");
+        } else {
+            helper.assertTrue(shot.muzzle().distanceTo(shot.target()) > 50, "首发验收应使用无遮挡远靶");
+            helper.assertTrue(error < .5, "低持枪抬臂带偏首发，偏差 " + error + "°");
+        }
+        ARMS.LOGGER.info("霰弹实测 frame={} turning={} tick={} desiredDeg={} executionDeg={}",
+                frameName, turning, shot.physicsTick(), error, executionError);
+    }
+
+    private static double angle(Vec3 direction, Vec3 reference) {
+        return Math.toDegrees(Math.atan2(direction.cross(reference).length(), direction.dot(reference)));
+    }
+
+    /** 不把试验机体注册进自动步进队列，精确安排扣弹与换人之间的先后次序。 */
+    @GameTest(template = "empty_platform", batch = "armsShotQueue", timeoutTicks = 200)
+    public static void coverReleaseAndHandoverRespectCommittedShot(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var frame = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular");
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(), frame,
+                new Transform(new Vector3f(96, 180, 12), Quaternion.IDENTITY));
+        var sender = core.getControllerSubsystem();
+        var main = sender.getMainWeapons().getFirst();
+        var wc = main.controller();
+        var launcher = launcherOf(core);
+        var a = helper.makeMockPlayer(GameType.SURVIVAL);
+        var b = helper.makeMockPlayer(GameType.SURVIVAL);
+        var channel = wc.getSignalChannel(main.channel(), SignalPins.AIM_FIRE);
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var ready = new CompletableFuture<Vec3>();
+        var committed = new CompletableFuture<Void>();
+        var ammo = MMDynamicRes.SERVER_PROJECTILE_TYPES.get(ResourceLocation.fromNamespaceAndPath(
+                ARMS.MOD_ID, "12g_00_buckshot"));
+        helper.assertTrue(launcher.loadRound(ammo), "试验管应有一发可用");
+        Vec3 muzzle = launcher.getMuzzleWorldPosition();
+        Vec3 eye = muzzle.add(0, 0, -3);
+        Vec3 point = eye.add(0, 0, 64);
+        var fire = new AimInputSignal(point, Vec2.ZERO, AimTargetState.Mode.WORLD, true, 0, null,
+                new AimInputSignal.Origin(1, a, null, true, false), eye, 180f);
+        channel.put(sender, fire);
+        wc.onPostTick();
+        physics.submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                wc.onPrePhysicsTick();
+                launcher.onPrePhysicsTick();
+                ready.complete(wc.getExecutionTarget());
+            } catch (Throwable error) {
+                ready.completeExceptionally(error);
+            }
+            return null;
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(ready.isDone(), "等待射手 A 获得开火授权"))
+                .thenExecute(() -> {
+                    helper.assertTrue(point.equals(ready.join()), "第一次有效输入直接对准 A 的目标");
+                    var wall = BlockPos.containing(muzzle.add(0, 0, -1.5));
+                    helper.assertTrue(level.isEmptyBlock(wall), "遮挡试验必须在空处");
+                    try {
+                        level.setBlockAndUpdate(wall, Blocks.STONE.defaultBlockState());
+                        launcher.onTick();
+                        helper.assertTrue(launcher.hasRoundToFire() && launcher.getShotIndex() == 0, "枪口越墙不能扣弹或编号");
+                    } finally {
+                        level.removeBlock(wall, false);
+                    }
+                    channel.put(sender, fire.withFiring(false));
+                    launcher.onTick();
+                    helper.assertTrue(launcher.hasRoundToFire() && launcher.getShotIndex() == 0, "扣弹前松手应停火且不编号");
+                    channel.put(sender, fire);
+                    launcher.onTick();
+                    helper.assertTrue(!launcher.hasRoundToFire() && launcher.getShotIndex() == 1, "无遮挡且获准时应扣弹并编号");
+                    launcher.onTick();
+                    helper.assertTrue(launcher.getShotIndex() == 1, "空膛不能推进序号");
+                    channel.put(sender, new AimInputSignal(eye.add(64, 0, 0), Vec2.ZERO, AimTargetState.Mode.WORLD,
+                            false, 0, null, new AimInputSignal.Origin(2, b, null, true, false), eye, 1f));
+                    wc.onPostTick();
+                    physics.submitImmediateTask(PPhase.ALL, () -> {
+                        try {
+                            wc.onPrePhysicsTick();
+                            launcher.onPrePhysicsTick();
+                            wc.onPostPhysicsTick();
+                            for (int i = 1; i <= physics.getTps() * 4 / 5; i++) {
+                                wc.onPrePhysicsTick();
+                                wc.onPostPhysicsTick();
+                                if (i == physics.getTps() / 20 || i == physics.getTps() * 4 / 5) {
+                                    var line = wc.getExecutionTarget().subtract(eye);
+                                    double pitch = Math.toDegrees(Math.asin(line.y / line.length()));
+                                    double expected = i == physics.getTps() / 20 ? 2.894 : .044;
+                                    ARMS.LOGGER.info("霰弹后坐 step={} hz={} stationDeg={}", i, physics.getTps(), pitch);
+                                    if (Math.abs(pitch - expected) > .01) {
+                                        throw new AssertionError("换人后本站应继承一发后坐，实际 " + pitch + "°");
+                                    }
+                                }
+                            }
+                            committed.complete(null);
+                        } catch (Throwable error) {
+                            committed.completeExceptionally(error);
+                        }
+                        return null;
+                    });
+                })
+                .thenWaitUntil(() -> helper.assertTrue(committed.isDone(), "等待 B 接管后出膛"))
+                .thenExecute(() -> {
+                    try {
+                        committed.join();
+                        var shot = launcher.getLastDischarge();
+                        helper.assertTrue(wc.getExecutionTarget() != null && !point.equals(wc.getExecutionTarget()),
+                                "B 应接管后续跟瞄");
+                        helper.assertTrue(shot != null && shot.shooterId() == a.getId() && shot.execution().equals(point)
+                                        && angle(shot.direction(), point.subtract(shot.muzzle())) < .001,
+                                "已扣弹的一发必须保留 A 的归属和执行点");
+                    } finally {
+                        core.disposeBody();
                     }
                 }).thenSucceed();
     }

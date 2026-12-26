@@ -66,7 +66,8 @@
           "subsystem.arms_core.motion_control": {
             "type": "arms_core:mecha_controller",
             "definition": "arms_core:regular_control",
-            "control_group_preset": "arms_core:mecha_default"
+            "control_group_preset": "arms_core:mecha_default",
+            "main_weapon_aim_tolerance_deg": 180.0
           }
         }
       },

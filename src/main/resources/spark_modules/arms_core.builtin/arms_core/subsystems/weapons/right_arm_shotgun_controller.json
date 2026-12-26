@@ -3,7 +3,12 @@
   "basic_durability": 20,
   "pass_damage": false,
   "fire_mode": "SALVO",
-  "aim_tolerance_deg": 90.0,
+  "aim": {
+    "max_angular_velocity": 180.0,
+    "recoil_kick_half_life": 0.015,
+    "recoil_recovery_half_life": 0.12
+  },
+  "aim_tolerance_deg": 2.0,
   "control_inputs": [
     "main_weapon_control"
   ],
