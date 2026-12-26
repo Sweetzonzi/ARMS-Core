@@ -1,0 +1,43 @@
+{
+  "type": "machine_max:launcher",
+  "basic_durability": 20,
+  "pass_damage": false,
+  "single_round_loading": false,
+  "control_inputs": [
+    "weapon.mg",
+    "weapon.mg.m2hb"
+  ],
+  "barrel": {
+    "horizontal_accuracy_multiplier": 2,
+    "vertical_accuracy_multiplier": 2,
+    "recoil_multiplier": 0.03
+  },
+  "breech": {
+    "fire_rate": 550,
+    "required_tags": [
+      "machine_max:caliber/12_7mm"
+    ]
+  },
+  "sounds": {
+    "fire": {
+      "0.0": {
+        "sound_id": "machine_max:projectile.fire.small",
+        "range": 128.0
+      }
+    },
+    "shell": {
+      "0.0": {
+        "sound_id": "machine_max:projectile.shell.fall",
+        "range": 16.0
+      },
+      "550.0": {
+        "sound_id": "machine_max:projectile.shell.shells_fall",
+        "range": 16.0
+      }
+    },
+    "fmod": {
+      "bank": "machine_max:abrams",
+      "fire": "event:/Abrams/Armament/mg_127_abrams"
+    }
+  }
+}

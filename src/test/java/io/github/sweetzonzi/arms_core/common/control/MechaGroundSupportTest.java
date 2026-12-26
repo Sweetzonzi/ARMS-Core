@@ -573,6 +573,24 @@ class MechaGroundSupportTest {
     }
 
     @Test
+    void idleWalkBrakesSmallRecoilToRest() {
+        var floor = new CompoundCollisionShape();
+        floor.addChildShape(new BoxCollisionShape(new Vector3f(20f, 0.5f, 20f)), new Vector3f(0f, -0.5f, 0f));
+        terrain(space, floor);
+        rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.setPhysicsLocation(new Vector3f(0f, H, 0f));
+        rig.enter();
+        step();
+        assertTrue(rig.isSupported());
+
+        rig.root.applyCentralImpulse(new Vector3f(0f, 0f, -0.009f * rig.root.getMass()));
+        step();
+        assertTrue(rig.getLastAppliedForce().z > 0f, "微小后坐也应触发反向制动");
+        for (int i = 0; i < 100; i++) step();
+        assertEquals(0f, rig.root.getLinearVelocity(null).z, 1e-5f, "接地松键后应消散残余速度");
+    }
+
+    @Test
     void disabledControllerStopsDriveAssistanceAndSuspendsRootConstraint() {
         var shape = new CompoundCollisionShape();
         shape.addChildShape(new BoxCollisionShape(new Vector3f(20f, 0.5f, 20f)), new Vector3f(0f, -0.5f, 0f));

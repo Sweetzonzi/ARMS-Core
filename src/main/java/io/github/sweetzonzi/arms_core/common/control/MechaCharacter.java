@@ -1540,8 +1540,9 @@ public class MechaCharacter extends PhysicsRigidBody {
                 float force = (float) plan.forceAlong() * controlForceScale();
                 float side = (float) plan.forceSide();
                 lastAppliedForce.set(force * dx - side * dz, 0f, force * dz + side * dx);
-            } else if (speed > EPSILON) {
-                float brake = (float) plan.brakeMagnitude() / speed;
+            } else if (speed > 0f) {
+                // 制动力已按本步相对动量限幅。只在零速时跳过归一化，避免微小后坐持续滑移。
+                float brake = (float) (plan.brakeMagnitude() / speed);
                 lastAppliedForce.set(-x * brake, 0f, -z * brake);
             }
             applyGroundForce(dt, motion, friction);

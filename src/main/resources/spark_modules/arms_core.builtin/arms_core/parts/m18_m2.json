@@ -132,7 +132,7 @@
         "subsystems": {
           "subsystem.arms_core.m18_m2_launcher": {
             "type": "machine_max:launcher",
-            "definition": "machine_max:12_7mm_m2hb_launcher",
+            "definition": "arms_core:m18_m2_launcher",
             "locator": "m18_m2_muzzle",
             "fire_animation": "",
             "ammo_discovery_targets": {

@@ -8,7 +8,7 @@
     "weapon.gun.m18"
   ],
   "barrel": {
-    "recoil_multiplier": 0.004
+    "recoil_multiplier": 0.008
   },
   "breech": {
     "fire_rate": 30,
