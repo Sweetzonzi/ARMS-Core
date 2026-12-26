@@ -6,16 +6,18 @@ import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.gas.GameplayTagContainer;
+import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.util.PPhase;
 import cn.solarmoon.spark_core.util.SparkMathKt;
 import com.jme3.bullet.RotationOrder;
+import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.joints.JointEnd;
 import com.jme3.bullet.joints.New6Dof;
 import com.jme3.bullet.joints.motors.MotorParam;
-import io.github.sweetzonzi.machine_max.common.control.ServoControl;
+import com.jme3.bullet.objects.PhysicsRigidBody;
+import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
-import jme3utilities.math.MyMath;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
@@ -45,12 +47,14 @@ import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrameModule;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
+import io.github.sweetzonzi.machine_max.common.control.ServoControl;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
 import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
 import io.netty.buffer.Unpooled;
+import jme3utilities.math.MyMath;
 import jme3utilities.math.MyQuaternion;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -499,6 +503,100 @@ public final class RegularFrameGameTest {
         } catch (RuntimeException | Error error) {
             core.disposeBody();
             throw error;
+        }
+    }
+
+    /** 在同一物理任务内隔离求解器，直接核对抬臂时送入 Bullet 的肩、肘力矩及离地释放。 */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 300)
+    public static void supportedArmCompensatesGravityEveryStep(GameTestHelper helper) {
+        var id = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular");
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(), id, new Transform());
+        var shoulder = driverAt(core, "right_shoulder_socket");
+        var elbow = driverAt(core, "right_elbow_socket");
+        enterFirstFrame(shoulder, "run");
+        enterFirstFrame(elbow, "run");
+        var result = new CompletableFuture<Void>();
+        var physics = SparkLevel.getPhysicsLevel(helper.getLevel());
+        physics.submitImmediateTask(PPhase.ALL, () -> {
+            var floor = new PhysicsRigidBody(new BoxCollisionShape(new Vector3f(2, .5f, 2)), 0f);
+            floor.setCollisionGroup(CollisionGroups.TERRAIN);
+            try {
+                core.enterPhysicsSpace(new Vector3f(160, 180, 12));
+                core.prePhysicsTick(.01f);
+                var upper = shoulder.connector.joint.getBodyB();
+                var lower = elbow.connector.joint.getBodyB();
+                floor.setPhysicsLocation(core.getBody().getPhysicsLocation(null)
+                        .addLocal(0, -core.getControlAttr().height() * .5f - .5f, 0));
+                physics.getWorld().addCollisionObject(floor);
+                var root = Objects.requireNonNull(core.getBodyPhysics()).rootConstraint();
+                Runnable step = () -> {
+                    upper.clearForces();
+                    lower.clearForces();
+                    core.prePhysicsTick(.01f);
+                };
+                // 动画目标固定。测初始姿态，再绕肩抬起整条手臂并保持两步。
+                step.run();
+                checkGravityTorque(elbow, lower);
+                checkGravityTorque(shoulder, upper, lower);
+                var pivot = worldPivotB(shoulder.connector.joint);
+                var lift = new Quaternion().fromAngleNormalAxis((float) Math.PI / 2, Vector3f.UNIT_X);
+                for (var body : List.of(upper, lower)) {
+                    var arm = body.getPhysicsLocation(null).subtractLocal(pivot);
+                    body.setPhysicsLocation(MyQuaternion.rotate(lift, arm, arm).addLocal(pivot));
+                    body.setPhysicsRotation(lift.mult(body.getPhysicsRotation(null)));
+                }
+                for (int i = 0; i < 2; i++) {
+                    step.run();
+                    if (!root.isSupporting()) throw new AssertionError("根约束未承重");
+                    checkGravityTorque(elbow, lower);
+                    checkGravityTorque(shoulder, upper, lower);
+                }
+                // 被动前臂的自重仍由肩承担。
+                elbow.setActive(false);
+                step.run();
+                if (lower.totalAppliedTorque(null).lengthSquared() > 1e-8f) {
+                    throw new AssertionError("肘部驱动释放后仍在施力");
+                }
+                checkGravityTorque(shoulder, upper, lower);
+                elbow.setActive(true);
+                floor.setPhysicsLocation(new Vector3f(160, 160, 12));
+                step.run();
+                if (root.isSupporting() || upper.totalAppliedTorque(null).lengthSquared() > 1e-8f
+                        || lower.totalAppliedTorque(null).lengthSquared() > 1e-8f) {
+                    throw new AssertionError("离地后应停止重力补偿");
+                }
+                result.complete(null);
+            } catch (RuntimeException | Error error) {
+                result.completeExceptionally(error);
+            } finally {
+                if (floor.isInWorld()) physics.getWorld().removeCollisionObject(floor);
+            }
+            return null;
+        });
+        var done = result.handle((ignored, error) -> core.disposeBody())
+                .thenCompose(released -> released).thenApply(ignored -> result.join());
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待重力补偿检查和卸载"))
+                .thenExecute(done::join).thenSucceed();
+    }
+
+    private static Vector3f worldPivotB(New6Dof joint) {
+        var b = joint.getBodyB();
+        var offset = joint.getFrameTransform(JointEnd.B, null).getTranslation();
+        return MyQuaternion.rotate(b.getPhysicsRotation(null), offset, offset).addLocal(b.getPhysicsLocation(null));
+    }
+
+    /** 直接对各段重力取矩。累加子树收到的力矩时，内部关节的作用与反作用相消。 */
+    private static void checkGravityTorque(JointDriverSubsystem driver, PhysicsRigidBody... bodies) {
+        var pivot = worldPivotB(driver.connector.joint);
+        var expected = new Vector3f();
+        var applied = new Vector3f();
+        for (var body : bodies) {
+            var weight = body.getGravity(null).multLocal(body.getMass());
+            expected.addLocal(pivot.subtract(body.getPhysicsLocation(null)).cross(weight));
+            applied.addLocal(body.totalAppliedTorque(null));
+        }
+        if (!(expected.length() > .5f && applied.distance(expected) < .002f)) {
+            throw new AssertionError(driver.connector.name + " 重力补偿应为 " + expected + " 实际 " + applied);
         }
     }
 

@@ -1,6 +1,9 @@
 {
   "type": "machine_max:joint_driver",
   "rotation_order": "XYZ",
+  "angular": {
+    "max_feedforward": 100
+  },
   "axes": {
     "XR": {
       "spring": true,

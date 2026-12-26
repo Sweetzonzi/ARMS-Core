@@ -22,6 +22,7 @@ import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyTopology;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.JointGraph;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
 import jme3utilities.math.MyQuaternion;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
@@ -41,6 +42,8 @@ public final class LocomotionAssembly {
     private static final class Node {
         final SubPart subPart;
         final Matrix4f pose = new Matrix4f();
+        final GravityLoad gravity = new GravityLoad();
+        final @Nullable JointDriverSubsystem gravityDriver;
         Node parent;
         JointGraph.Edge incoming;
         JointTargetPose solver;
@@ -53,6 +56,22 @@ public final class LocomotionAssembly {
             subPart = node.part;
             parent = node.parent == null ? null : order[node.parent.index];
             incoming = node.incoming;
+            gravityDriver = findGravityDriver(node);
+        }
+
+        /** 只有桥边有唯一的下游负载。闭环内部及驱动器冲突的挂点均不分配前馈。 */
+        private static @Nullable JointDriverSubsystem findGravityDriver(JointGraph.Node node) {
+            if (!node.isBridge()) return null;
+            var drive = node.incoming.drive();
+            var assembly = node.part.part.assembly;
+            if (drive == null || assembly == null) return null;
+            var drivers = assembly.getSubsystemController().jointDrivers(drive);
+            if (drivers.size() != 1) return null;
+            var driver = drivers.getFirst();
+            for (var axis : driver.attr.staticAttribute.axes.values()) {
+                if (axis.maxFeedforward() > 0f) return driver;
+            }
+            return null;
         }
 
         boolean available(Node root) {
@@ -217,6 +236,12 @@ public final class LocomotionAssembly {
     private final List<HoverDriveAttr> hoverAttrView = Collections.unmodifiableList(hoverAttrs);
     private JointGraph graph;
     private Node[] order = new Node[0];
+    /** 树形装配直接复用 order，闭环装配按当前物理连通路径填充。 */
+    private Node[] loadOrder = order;
+    private int loadCount;
+    private final Quaternion loadRotation = new Quaternion();
+    private final Vector3f pivotOffset = new Vector3f();
+    private boolean hasGravityDrivers;
     private boolean cyclic;
     private Node root;
     private final Matrix4f initialPose = new Matrix4f();
@@ -233,6 +258,7 @@ public final class LocomotionAssembly {
         var tree = graph.rootedAt(reference);
         cyclic = !tree.extraEdges().isEmpty();
         members.clear();
+        hasGravityDrivers = false;
         supports.clear();
         wheelLegs.clear();
         feet.clear();
@@ -241,10 +267,13 @@ public final class LocomotionAssembly {
         lastSwungHip = null;
         walkCycles = Map.of();
         order = new Node[tree.order().size()];
+        loadOrder = cyclic ? new Node[order.length] : order;
+        loadCount = cyclic ? 0 : order.length;
         for (var source : tree.order()) {
             var node = new Node(source, order);
             order[source.index] = node;
             members.put(node.subPart, node);
+            hasGravityDrivers |= node.gravityDriver != null;
         }
         root = order[0];
         for (var part : topology.nodes()) {
@@ -389,7 +418,7 @@ public final class LocomotionAssembly {
                         && node.incoming.joint() != null;
                 node.powered = node.connected && (node == root || node.parent.powered) && !node.subPart.isDestroyed();
             }
-            if (node.connected) motion.add(node.subPart.body);
+            if (node.connected) motion.add(node.subPart.body, node.gravity.weight);
             if (!node.powered) continue;
             var child = node.subPart;
             if (child.part instanceof BodyPart body && child == body.rootSubPart) {
@@ -443,6 +472,7 @@ public final class LocomotionAssembly {
 
     /** 有闭环时分别求物理连通与完好路径。几何沿一条有效路径传递，供能可绕开受损节点。 */
     private void refreshLoop() {
+        loadCount = 0;
         for (var node : order) {
             node.connected = node.powered = false;
             node.parent = null;
@@ -460,6 +490,8 @@ public final class LocomotionAssembly {
         pending.add(root);
         while (!pending.isEmpty()) {
             var node = pending.removeFirst();
+            // 绕行后父子顺序可能改变。负载沿物理连通路径归并，不能沿供能路径重复计重。
+            if (!power) loadOrder[loadCount++] = node;
             for (var edge : graph.incidentEdges(node.subPart)) {
                 var next = members.get(edge.a().subPart == node.subPart ? edge.b().subPart : edge.a().subPart);
                 if (power ? next.powered || !next.connected || next.subPart.isDestroyed() : next.connected) continue;
@@ -473,6 +505,35 @@ public final class LocomotionAssembly {
                 }
                 pending.addLast(next);
             }
+        }
+    }
+
+    /**
+     * 物理线程在本步关节目标和根支撑写入后调用。损坏件和自由轮仍向上游传递重力，
+     * 只有完好的驱动路径可以主动补偿。目标轴、逐轴限幅和双端反作用由关节驱动器处理。
+     */
+    void applyGravityFeedforward() {
+        if (!hasGravityDrivers) return;
+        for (int i = 0; i < loadCount; i++) {
+            var node = loadOrder[i];
+            if (!node.connected) continue;
+            node.subPart.body.getPhysicsLocationDp(node.gravity.center);
+            node.gravity.reset();
+        }
+        for (int i = loadCount - 1; i > 0; i--) {
+            var node = loadOrder[i];
+            if (!node.connected) continue;
+            var parent = node.parent;
+            parent.gravity.include(node.gravity);
+            if (!node.powered || node.gravityDriver == null) continue;
+            var joint = node.incoming.joint();
+            if (joint == null) continue;
+            boolean fromA = node.incoming.a().subPart == parent.subPart;
+            var b = fromA ? node : parent;
+            joint.getPivotB(pivotOffset);
+            MyQuaternion.rotate(b.subPart.body.getPhysicsRotation(loadRotation), pivotOffset, pivotOffset);
+            node.gravity.atPivotB(b.gravity.center, pivotOffset, fromA);
+            node.gravityDriver.applyFeedforward(joint, node.gravity.force, node.gravity.torque);
         }
     }
 

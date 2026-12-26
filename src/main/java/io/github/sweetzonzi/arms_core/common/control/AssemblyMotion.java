@@ -13,7 +13,7 @@ import java.util.List;
 final class AssemblyMotion {
     private final List<PhysicsRigidBody> bodies = new ArrayList<>();
     private final Vector3f tmp = new Vector3f();
-    /** 各连通动态成员所受重力按质量累加的合力加速度（m/s²）。 */
+    /** 各连通动态成员所受重力的合力（N）。 */
     private final Vector3f gravitySum = new Vector3f();
     private float mass;
 
@@ -26,12 +26,20 @@ final class AssemblyMotion {
 
     /** 收录有惯性的成员。静态挂点和运动学代理没有可供控制的动量。 */
     void add(PhysicsRigidBody body) {
-        if (!body.isDynamic()) return;
+        add(body, tmp);
+    }
+
+    /** 整机运动和关节前馈共用本步采样。weight 写回该成员实际所受的世界空间重力（N）。 */
+    void add(PhysicsRigidBody body, Vector3f weight) {
+        if (!body.isDynamic()) {
+            weight.zero();
+            return;
+        }
         float bodyMass = body.getMass();
         bodies.add(body);
         mass += bodyMass;
-        body.getGravity(tmp);
-        gravitySum.addLocal(tmp.multLocal(bodyMass));
+        body.getGravity(weight).multLocal(bodyMass);
+        gravitySum.addLocal(weight);
     }
 
     /** 排除扫掠命中的自身肢体，避免把鞋底误判成甲板。 */

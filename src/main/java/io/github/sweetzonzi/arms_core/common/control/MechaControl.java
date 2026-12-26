@@ -608,6 +608,10 @@ public class MechaControl {
         body.prePhysicsTick(dt, locomotion.motion, root.body, constraint, pose, rawOffset,
                 canSupport, mode.availableIn(variables.get(LOCOMOTION_MODES)),
                 riddenAssembly, mode, state);
+        // 仅根约束承重时，肢体的自重需要经关节传给根。悬浮升力按质量直接分配到各刚体。
+        if (constraint.isSupporting() && riddenAssembly == null && !resetLocomotion()) {
+            locomotion.applyGravityFeedforward();
+        }
     }
 
     /**
