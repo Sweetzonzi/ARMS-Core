@@ -648,26 +648,20 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         AimInputSignal base = new AimInputSignal(aimPoint, Vec2.ZERO, AimTargetState.Mode.WORLD,
                 false, 0, target, origin, eye, null);
 
-        // 1. 常驻随动瞄准（view_targets）：恒为 firing=false
-        Set<WeaponDeliveryRoute> viewCovered = new LinkedHashSet<>();
-        Map<String, List<String>> viewTargets = controlGroupSet.getMergedViewTargets();
-        for (Map.Entry<String, List<String>> entry : viewTargets.entrySet()) {
-            String outChannel = entry.getKey();
-            if (outChannel.isEmpty()) continue;
-            int priority = controlGroupSet.priorityOf(outChannel);
-            AimInputSignal viewSignal = base.viewOnly().withPriority(priority);
-            for (Map.Entry<String, List<ISignalReceiver>> arrival : resolveTargets(outChannel, entry.getValue()).entrySet()) {
-                String arrivedChannel = arrival.getKey();
-                for (ISignalReceiver receiver : arrival.getValue()) {
-                    sendSignalToTarget(arrivedChannel, SignalPins.AIM_FIRE, receiver, viewSignal, priority);
-                    if (receiver instanceof WeaponControllerSubsystem) {
-                        viewCovered.add(new WeaponDeliveryRoute(receiver, arrivedChannel));
-                    }
+        // 按实际到达的频道收集，确保常驻只瞄和武器槽重合时只写一次。
+        Map<WeaponDeliveryRoute, Integer> views = new LinkedHashMap<>();
+        for (var entry : controlGroupSet.getMergedViewTargets().entrySet()) {
+            String out = entry.getKey();
+            if (out.isEmpty()) continue;
+            int priority = controlGroupSet.priorityOf(out);
+            resolveTargets(out, entry.getValue()).forEach((channel, receivers) -> {
+                for (var receiver : receivers) {
+                    views.merge(new WeaponDeliveryRoute(receiver, channel), priority, Math::max);
                 }
-            }
+            });
         }
 
-        // 2. 收集全部 4 路武器槽的第二层激活控制器（跨槽命中同一控制器时合并扳机位与最高越级量）
+        // 收集全部 4 路武器槽的第二层激活控制器（跨槽命中同一控制器时合并扳机位与最高越级量）
         Map<WeaponDeliveryRoute, PendingWeaponDelivery> activeDeliveries = new LinkedHashMap<>();
         int mask = weaponTriggerMask;
         for (ActiveWeaponSelection.Slot slot : ActiveWeaponSelection.Slot.values()) {
@@ -681,15 +675,21 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
             }
         }
 
-        // 3. 退选且不在 view_targets 覆盖集的路线立即写空信号，释放操作权
+        // 退选且不在 view_targets 覆盖集的路线立即写空信号，释放操作权
         for (WeaponDeliveryRoute previous : lastWeaponSignalRoutes) {
-            if (!activeDeliveries.containsKey(previous) && !viewCovered.contains(previous)) {
+            if (!activeDeliveries.containsKey(previous) && !views.containsKey(previous)) {
                 sendSignalToTarget(previous.arrivedChannel(), SignalPins.AIM_FIRE,
                         previous.receiver(), EmptySignal.INSTANCE, 0);
             }
         }
 
-        // 4. 向第二层激活控制器定向写入复合信号
+        views.forEach((route, priority) -> {
+            if (!activeDeliveries.containsKey(route)) {
+                sendSignalToTarget(route.arrivedChannel(), SignalPins.AIM_FIRE, route.receiver(),
+                        base.viewOnly().withPriority(priority), priority);
+            }
+        });
+        // 激活武器的完整请求覆盖同路只瞄请求。
         lastWeaponSignalRoutes.clear();
         for (Map.Entry<WeaponDeliveryRoute, PendingWeaponDelivery> entry : activeDeliveries.entrySet()) {
             WeaponDeliveryRoute route = entry.getKey();
@@ -701,7 +701,7 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
             sendSignalToTarget(route.arrivedChannel(), SignalPins.AIM_FIRE, route.receiver(), signal, delivery.priority());
             lastWeaponSignalRoutes.add(route);
         }
-        weaponSignalsPublished = !lastWeaponSignalRoutes.isEmpty() || !viewCovered.isEmpty();
+        weaponSignalsPublished = !lastWeaponSignalRoutes.isEmpty() || !views.isEmpty();
     }
 
     private void clearInactiveWeaponSignalRoutes() {

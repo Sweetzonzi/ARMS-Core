@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 右腿随动的主炮与机背机枪共享视线，各自负责驱动、供弹和扳机。 */
 @GameTestHolder(ARMS.MOD_ID)
@@ -114,6 +115,7 @@ public class M18WeaponGameTest {
         // Minecraft 零偏航沿世界 +Z，武器局部前向为 -Z。
         var look = new Vec3(0, 0, 1);
         var elevated = new Vec3(0, Math.tan(Math.toRadians(20)), 1).normalize();
+        var aligned = new AtomicBoolean();
         var entered = new CompletableFuture<Void>();
         SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.ALL, () -> {
             try {
@@ -141,10 +143,16 @@ public class M18WeaponGameTest {
                         "两站应能自行供弹，主炮=" + cannon.hasRoundToFire() + " M2=" + mg.hasRoundToFire()))
                 .thenExecute(() -> helper.assertTrue(host.acceptServerWeaponInput(player, 0, look), "两站开始跟瞄"))
                 .thenWaitUntil(() -> {
-                    var p = controller.getTargetPosition();
-                    helper.assertTrue(p != null && p.equals(controller.getExecutionTarget())
-                                    && angle(mg.getMuzzleDirection(), p.subtract(mg.getMuzzleWorldPosition())) < 3,
-                            "等待第 3 槽实体炮架跟上远靶，炮轴=" + mg.getMuzzleDirection());
+                    // 移动眼位的目标、执行点和炮轴必须在同一物理步末比较。
+                    if (!aligned.get()) {
+                        SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.POST, () -> {
+                            var p = controller.getTargetPosition();
+                            aligned.set(p != null && p.equals(controller.getExecutionTarget())
+                                    && angle(mg.getMuzzleDirection(), p.subtract(mg.getMuzzleWorldPosition())) < 3);
+                            return null;
+                        });
+                    }
+                    helper.assertTrue(aligned.getAndSet(false), "等待第 3 槽实体炮架跟上远靶，炮轴=" + mg.getMuzzleDirection());
                 })
                 .thenExecute(() -> helper.assertTrue(host.acceptServerWeaponInput(player, 1 << 2, look), "扣 3 号槽（左肩 Q）扳机"))
                 .thenWaitUntil(() -> {

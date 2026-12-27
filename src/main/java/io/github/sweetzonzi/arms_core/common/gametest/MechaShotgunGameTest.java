@@ -24,6 +24,7 @@ import io.github.sweetzonzi.machine_max.common.mech.signal.SignalPins;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AmmoLoaderSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.LauncherSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.RegenAmmoRackSubsystem;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
 import io.github.sweetzonzi.machine_max.external.MMDynamicRes;
 import net.minecraft.core.BlockPos;
@@ -39,6 +40,7 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 右手霰弹的主武器接线、自动装填与按住/松开扳机开火闭环。 */
 @GameTestHolder(ARMS.MOD_ID)
@@ -94,6 +96,7 @@ public class MechaShotgunGameTest {
         floor.setCollisionGroup(CollisionGroups.TERRAIN);
         var first = new CompletableFuture<LauncherSubsystem.Discharge>();
         var core = ArmsCore.fromFrame(level, UUID.randomUUID(), frame, new Transform());
+        var aligned = new AtomicBoolean();
         var entered = new CompletableFuture<Void>();
         physics.submitImmediateTask(PPhase.ALL, () -> {
             try {
@@ -133,8 +136,16 @@ public class MechaShotgunGameTest {
                 })
                 .thenWaitUntil(() -> {
                     var wc = core.getControllerSubsystem().getMainWeapons().getFirst().controller();
-                    helper.assertTrue(wc.getTargetPosition() != null && wc.getTargetPosition().equals(wc.getExecutionTarget())
-                                    && launcherOf(core).hasRoundToFire() && core.getLogicState().combatPose() == CombatPose.READY,
+                    // 主线程每刻根据移动的眼位更新 P。等物理步完成本次跟瞄后再精确比较 P 与 Q。
+                    if (!aligned.get()) {
+                        physics.submitImmediateTask(PPhase.POST, () -> {
+                            Vec3 target = wc.getTargetPosition();
+                            aligned.set(target != null && target.equals(wc.getExecutionTarget()));
+                            return null;
+                        });
+                    }
+                    helper.assertTrue(aligned.getAndSet(false) && launcherOf(core).hasRoundToFire()
+                                    && core.getLogicState().combatPose() == CombatPose.READY,
                             "等待低持枪状态跟瞄收敛和首发就绪");
                 })
                 .thenExecute(() -> {
@@ -223,7 +234,8 @@ public class MechaShotgunGameTest {
         Vec3 toExecution = shot.execution().subtract(shot.muzzle()).normalize();
         double error = angle(shot.direction(), toDesired);
         double executionError = angle(shot.direction(), toExecution);
-        helper.assertTrue(executionError < .001, "实际枪口未指向本发执行点，偏差 " + executionError + "°");
+        helper.assertTrue(executionError < .001, frameName + " 转火=" + turning
+                + "，实际枪口未指向本发执行点，偏差 " + executionError + "°，" + shot);
         if (turning) {
             helper.assertTrue(error > 2, "应在小圈未追上期望点时开火，实际偏差 " + error + "°");
         } else {
@@ -259,16 +271,19 @@ public class MechaShotgunGameTest {
                 ARMS.MOD_ID, "12g_00_buckshot"));
         helper.assertTrue(launcher.loadRound(ammo), "试验管应有一发可用");
         Vec3 muzzle = launcher.getMuzzleWorldPosition();
-        Vec3 eye = muzzle.add(0, 0, -3);
-        Vec3 point = eye.add(0, 0, 64);
+        Vec3 eye = muzzle.add(0, 0, -4);
+        Vec3 point = muzzle.add(0, 0, -1);
         var fire = new AimInputSignal(point, Vec2.ZERO, AimTargetState.Mode.WORLD, true, 0, null,
-                new AimInputSignal.Origin(1, a, null, true, false), eye, 180f);
-        channel.put(sender, fire);
-        wc.onPostTick();
+                new AimInputSignal.Origin(1, a, null, true, false), eye, 1f);
+        // 独立驱动主线程与物理步。首个物理步只跟瞄，随后均在同一份姿态采样上判定。
+        var simulation = new SubsystemController(level);
+        simulation.addSubsystems(java.util.List.of(launcher, wc));
+        channel.put(sender, fire.withFiring(false));
+        simulation.tick();
         physics.submitImmediateTask(PPhase.ALL, () -> {
             try {
-                wc.onPrePhysicsTick();
-                launcher.onPrePhysicsTick();
+                simulation.prePhysicsTick();
+                simulation.postPhysicsTick();
                 ready.complete(wc.getExecutionTarget());
             } catch (Throwable error) {
                 ready.completeExceptionally(error);
@@ -279,31 +294,36 @@ public class MechaShotgunGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(ready.isDone(), "等待射手 A 获得开火授权"))
                 .thenExecute(() -> {
                     helper.assertTrue(point.equals(ready.join()), "第一次有效输入直接对准 A 的目标");
-                    var wall = BlockPos.containing(muzzle.add(0, 0, -1.5));
+                    channel.put(sender, new AimInputSignal(eye.add(64, 0, 0), Vec2.ZERO, AimTargetState.Mode.WORLD,
+                            true, 0, null, fire.origin, eye, 1f));
+                    simulation.tick();
+                    helper.assertTrue(launcher.hasRoundToFire() && launcher.getShotIndex() == 0, "转火超过 1° 容差时应保留膛内弹");
+                    channel.put(sender, fire.withFiring(false));
+                    simulation.tick();
+                    helper.assertTrue(launcher.hasRoundToFire() && launcher.getShotIndex() == 0, "扣弹前松手应停火且不编号");
+                    var wall = BlockPos.containing(muzzle.add(0, 0, -2.5));
                     helper.assertTrue(level.isEmptyBlock(wall), "遮挡试验必须在空处");
                     try {
                         level.setBlockAndUpdate(wall, Blocks.STONE.defaultBlockState());
-                        launcher.onTick();
-                        helper.assertTrue(launcher.hasRoundToFire() && launcher.getShotIndex() == 0, "枪口越墙不能扣弹或编号");
+                        channel.put(sender, fire);
+                        simulation.tick();
+                        helper.assertTrue(!launcher.hasRoundToFire() && launcher.getShotIndex() == 1,
+                                "目标与执行点重合时符合 1° 容差，眼位到枪口间的方块和目标在枪口后方均不阻止扣弹");
                     } finally {
                         level.removeBlock(wall, false);
                     }
-                    channel.put(sender, fire.withFiring(false));
-                    launcher.onTick();
-                    helper.assertTrue(launcher.hasRoundToFire() && launcher.getShotIndex() == 0, "扣弹前松手应停火且不编号");
-                    channel.put(sender, fire);
-                    launcher.onTick();
-                    helper.assertTrue(!launcher.hasRoundToFire() && launcher.getShotIndex() == 1, "无遮挡且获准时应扣弹并编号");
-                    launcher.onTick();
+                    simulation.tick();
                     helper.assertTrue(launcher.getShotIndex() == 1, "空膛不能推进序号");
                     channel.put(sender, new AimInputSignal(eye.add(64, 0, 0), Vec2.ZERO, AimTargetState.Mode.WORLD,
                             false, 0, null, new AimInputSignal.Origin(2, b, null, true, false), eye, 1f));
-                    wc.onPostTick();
+                    simulation.tick();
                     physics.submitImmediateTask(PPhase.ALL, () -> {
                         try {
-                            wc.onPrePhysicsTick();
-                            launcher.onPrePhysicsTick();
-                            wc.onPostPhysicsTick();
+                            // 排队后将枪口横移一格，出膛方向必须重新指向 A 的近目标。
+                            var body = launcher.getSubPart().getBody();
+                            body.setPhysicsLocation(body.getPhysicsLocation(new Vector3f()).add(1, 0, 0));
+                            simulation.prePhysicsTick();
+                            simulation.postPhysicsTick();
                             for (int i = 1; i <= physics.getTps() * 4 / 5; i++) {
                                 wc.onPrePhysicsTick();
                                 wc.onPostPhysicsTick();
@@ -332,8 +352,89 @@ public class MechaShotgunGameTest {
                         helper.assertTrue(wc.getExecutionTarget() != null && !point.equals(wc.getExecutionTarget()),
                                 "B 应接管后续跟瞄");
                         helper.assertTrue(shot != null && shot.shooterId() == a.getId() && shot.execution().equals(point)
-                                        && angle(shot.direction(), point.subtract(shot.muzzle())) < .001,
+                                        && shot.muzzle().distanceTo(muzzle.add(1, 0, 0)) < .001
+                                    && angle(shot.direction(), point.subtract(shot.muzzle())) < .001,
                                 "已扣弹的一发必须保留 A 的归属和执行点");
+                    } finally {
+                        core.disposeBody();
+                    }
+                }).thenSucceed();
+    }
+
+    /** 一根管先逻辑跟瞄，再用同来源的无起点输入试射。切换期间不插入物理步。 */
+    @GameTest(template = "empty_platform", batch = "armsShotFallback", timeoutTicks = 200)
+    public static void missingOriginUsesLocalAim(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(), ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular"),
+                new Transform(new Vector3f(108, 180, 12), Quaternion.IDENTITY));
+        var sender = core.getControllerSubsystem();
+        var main = sender.getMainWeapons().getFirst();
+        var wc = main.controller();
+        var launcher = launcherOf(core);
+        var channel = wc.getSignalChannel(main.channel(), SignalPins.AIM_FIRE);
+        var simulation = new SubsystemController(level);
+        simulation.addSubsystems(java.util.List.of(launcher, wc));
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var ammo = MMDynamicRes.SERVER_PROJECTILE_TYPES.get(ResourceLocation.fromNamespaceAndPath(
+                ARMS.MOD_ID, "12g_00_buckshot"));
+        helper.assertTrue(launcher.loadRound(ammo), "无起点测试需要膛内有弹");
+        Vec3 muzzle = launcher.getMuzzleWorldPosition();
+        Vec3 bore = launcher.getMuzzleDirection();
+        Vec3 side = bore.cross(Math.abs(bore.y) < .9 ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0)).normalize();
+        Vec3 point = muzzle.add(side.scale(32));
+        Vec3 next = muzzle.subtract(side.scale(32));
+        var origin = new AimInputSignal.Origin(1, helper.makeMockPlayer(GameType.SURVIVAL), null, true, false);
+        channel.put(sender, new AimInputSignal(point, Vec2.ZERO, AimTargetState.Mode.WORLD,
+                false, 0, null, origin, muzzle, 1f));
+        simulation.tick();
+        var ready = new CompletableFuture<Void>();
+        var done = new CompletableFuture<Void>();
+        physics.submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                simulation.prePhysicsTick();
+                simulation.postPhysicsTick();
+                ready.complete(null);
+            } catch (Throwable error) {
+                ready.completeExceptionally(error);
+            }
+            return null;
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(ready.isDone(), "等待逻辑射向"))
+                .thenExecute(() -> {
+                    ready.join();
+                    helper.assertTrue(angle(launcher.getEffectiveFireDirection(), side) < .001, "有起点时应指向执行点");
+                    channel.put(sender, new AimInputSignal(point, Vec2.ZERO, AimTargetState.Mode.WORLD,
+                            true, 0, null, origin, null, 1f));
+                    simulation.tick();
+                    helper.assertTrue(launcher.hasRoundToFire() && launcher.getShotIndex() == 0,
+                            "无起点时以炮轴复核 1° 容差，不能套用逻辑射向");
+                    channel.put(sender, new AimInputSignal(next, Vec2.ZERO, AimTargetState.Mode.WORLD,
+                            true, 0, null, origin, null, 180f));
+                    simulation.tick();
+                    helper.assertTrue(!launcher.hasRoundToFire() && launcher.getShotIndex() == 1, "无起点且不限偏角时应扣弹");
+                    physics.submitImmediateTask(PPhase.ALL, () -> {
+                        try {
+                            simulation.prePhysicsTick();
+                            simulation.postPhysicsTick();
+                            simulation.prePhysicsTick();
+                            simulation.postPhysicsTick();
+                            done.complete(null);
+                        } catch (Throwable error) {
+                            done.completeExceptionally(error);
+                        }
+                        return null;
+                    });
+                })
+                .thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待局部射向出膛"))
+                .thenExecute(() -> {
+                    try {
+                        done.join();
+                        var shot = launcher.getLastDischarge();
+                        helper.assertTrue(next.equals(wc.getExecutionTarget()), "无起点时执行点直接取新目标");
+                        helper.assertTrue(shot != null && next.equals(shot.execution()) && angle(shot.direction(), bore) < .001
+                                        && angle(launcher.getEffectiveFireDirection(), bore) < .001,
+                                "无起点时实际射向和准星均沿本管炮轴");
                     } finally {
                         core.disposeBody();
                     }
