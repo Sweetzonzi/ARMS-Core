@@ -38,7 +38,7 @@ public final class MechaMotionInputs {
     /** 线速度（m/s）、控制偏航（度）、运动参考根实际偏航（度）和根绕世界 Y 轴的角速度（rad/s）随同一份呈现位姿入队。 */
     public record Sample(float x, float y, float z, float yaw, float rootYaw, float rootAngularY) {
         public Sample(float x, float y, float z, float yaw, float rootAngularY) {
-            this(x, y, z, yaw, yaw, rootAngularY);
+            this(x, y, z, yaw, Float.NaN, rootAngularY);
         }
 
         public static Sample read(ArmsCore core) {
@@ -47,7 +47,7 @@ public final class MechaMotionInputs {
             float yaw = data.get(ArmsCore.DATA_YAW).getY();
             var root = core.getRootSubPart();
             float rootYaw = root != null && root.transform != null
-                    ? rootYawDegrees(root.transform.getRotation(), yaw) : yaw;
+                    ? rootYawDegrees(root.transform.getRotation(), Float.NaN) : Float.NaN;
             // 客户端读取子件同步值。运动学镜像刚体只承载呈现位姿。
             return new Sample(v.x, v.y, v.z, yaw, rootYaw,
                     root != null ? root.getAngularVelocity().y : 0f);
@@ -60,6 +60,7 @@ public final class MechaMotionInputs {
     private final Vector3f rootForward = new Vector3f();
     private float lifeTime;
     private double groundSpeed;
+    private float previousRootYaw = Float.NaN;
     private double yawStage;
     private double yawSpeed;
     private double driveLean;
@@ -84,6 +85,7 @@ public final class MechaMotionInputs {
     /** 传送或重新跟踪后，下一份运动样本从静止开始滤波。 */
     public void resetMotionFilters() {
         groundSpeed = yawStage = yawSpeed = driveLean = 0;
+        previousRootYaw = Float.NaN;
         hasPrevVelocity = false;
         smoothAx = smoothAy = smoothAz = 0;
         hoverTiltStates.clear();
@@ -103,8 +105,17 @@ public final class MechaMotionInputs {
 
     /** 客户端主线程每 tick 取一次呈现样本。 */
     public void updateClientInputs(Sample sample) {
-        molangContext.setWorldVelocity(sample.x(), sample.y(), sample.z(), sample.rootYaw());
-        publishMotion(sample.x(), sample.y(), sample.z(), sample.yaw(), sample.rootAngularY(), 1f / TICKS_PER_SECOND);
+        float rootYaw = sample.rootYaw();
+        molangContext.setWorldVelocity(sample.x(), sample.y(), sample.z(),
+                Float.isFinite(rootYaw) ? rootYaw : sample.yaw());
+        // 同步包里的瞬时角速度只覆盖一个物理子步。相邻实际位姿的短弧差给出整个游戏刻的平均转速。
+        float angularY = sample.rootAngularY();
+        if (Float.isFinite(rootYaw) && Float.isFinite(previousRootYaw)) {
+            double delta = Math.IEEEremainder(rootYaw - previousRootYaw, 360.0);
+            angularY = (float) -Math.toRadians(delta * TICKS_PER_SECOND);
+        }
+        previousRootYaw = rootYaw;
+        publishMotion(sample.x(), sample.y(), sample.z(), sample.yaw(), angularY, 1f / TICKS_PER_SECOND);
     }
 
     /** 从根刚体物理旋转提取模型前轴（-Z）的水平偏航（度，右转为正），退化时回退控制器目标偏航。 */
@@ -162,10 +173,18 @@ public final class MechaMotionInputs {
      */
     public void updateHoverPresentation(ArmsCore core, float vx, float vy, float vz, float yawDegrees,
                                         float worldY, double clearance, boolean onWater, float dt) {
+        var control = core.getMechaControl();
+        updateHoverPresentation(core, vx, vy, vz, yawDegrees, worldY, clearance, onWater, dt,
+                control != null ? control.getCurrentLocomotionMode() : LocomotionMode.WALK,
+                control != null && control.getCurrentPosture() == Posture.WATER,
+                control != null ? control.getCurrentGait() : Gait.JOG);
+    }
+
+    private void updateHoverPresentation(ArmsCore core, float vx, float vy, float vz, float yawDegrees,
+                                         float worldY, double clearance, boolean onWater, float dt,
+                                         LocomotionMode mode, boolean inWater, Gait gait) {
         if (!(dt > 0f) || !Float.isFinite(dt)) return;
         updateSmoothedAcceleration(vx, vy, vz, dt);
-        var control = core.getMechaControl();
-        var mode = control != null ? control.getCurrentLocomotionMode() : LocomotionMode.WALK;
         boolean skim = mode == LocomotionMode.SKIM;
         boolean hover = mode == LocomotionMode.HOVER;
         if (!skim && !hover) {
@@ -185,7 +204,6 @@ public final class MechaMotionInputs {
         double velFwd = vx * fwdX + vz * fwdZ;
         double velRight = vx * rightX + vz * rightZ;
 
-        boolean inWater = control != null && control.getCurrentPosture() == Posture.WATER;
         hoverSpecScratch.clear();
         hoverPrevScratch.clear();
         hoverPartScratch.clear();
@@ -235,7 +253,6 @@ public final class MechaMotionInputs {
             return;
         }
 
-        Gait gait = control != null ? control.getCurrentGait() : Gait.JOG;
         var est = HoverDrive.estimatePresentation(
                 hoverSpecScratch, hoverPrevScratch,
                 accelFwd, accelRight, smoothAy,
@@ -270,11 +287,13 @@ public final class MechaMotionInputs {
     /** 客户端按主线程 tick 采样脚下离地高度与水面，再运行与服务端同源的悬浮表现推算。 */
     public void updateClientHoverPresentation(ArmsCore core, Sample sample) {
         var control = core.getMechaControl();
-        var mode = control != null ? control.getCurrentLocomotionMode() : LocomotionMode.WALK;
+        // 主线程只读同一份同步快照，避免在物理步切换状态时读取可变状态容器。
+        var state = control != null ? control.getSyncedLogicState() : null;
+        var mode = state != null ? state.locomotionMode() : LocomotionMode.WALK;
         var pos = core.getSyncedData().get(ArmsCore.DATA_POS);
         double clearance = Double.NaN;
         boolean onWater = false;
-        boolean inWater = control != null && control.getCurrentPosture() == Posture.WATER;
+        boolean inWater = state != null && state.posture() == Posture.WATER;
         if (mode == LocomotionMode.SKIM || mode == LocomotionMode.HOVER) {
             float probeRange = clientHoverProbeRange(core, mode);
             if (probeRange > 0f && core.getLevel() != null) {
@@ -286,7 +305,8 @@ public final class MechaMotionInputs {
             }
         }
         updateHoverPresentation(core, sample.x(), sample.y(), sample.z(), sample.yaw(),
-                pos.y, clearance, onWater, 1f / TICKS_PER_SECOND);
+                pos.y, clearance, onWater, 1f / TICKS_PER_SECOND,
+                mode, inWater, state != null ? state.gait() : Gait.JOG);
     }
 
     private void updateSmoothedAcceleration(float vx, float vy, float vz, float dt) {

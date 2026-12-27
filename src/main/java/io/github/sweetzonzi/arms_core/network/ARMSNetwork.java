@@ -7,6 +7,7 @@ import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreRemovePayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsEntityMirrorReadyPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaAcceptedInputPayload;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
+import io.github.sweetzonzi.arms_core.network.payload.WalkDebugPayload;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
@@ -55,5 +56,10 @@ public final class ARMSNetwork {
                 ArmsEntityMirrorReadyPayload.TYPE,
                 ArmsEntityMirrorReadyPayload.STREAM_CODEC,
                 new MainThreadPayloadHandler<>(ArmsEntityMirrorReadyPayload::handle));
+
+        registrar.optional().playToServer(WalkDebugPayload.Toggle.TYPE, WalkDebugPayload.Toggle.CODEC,
+                new MainThreadPayloadHandler<>(WalkDebugPayload.Toggle::handle));
+        registrar.optional().playToClient(WalkDebugPayload.TYPE, WalkDebugPayload.CODEC,
+                new MainThreadPayloadHandler<>(WalkDebugPayload::handle));
     }
 }

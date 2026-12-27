@@ -83,12 +83,41 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
         return 1f;
     }
 
+    /**
+     * 允许腾空时，控制器给出速度比 r，步频和步幅满足 rate × scale = r。
+     * 在对数空间等分变化可使两项离原片的相对偏差（平方和）最小。
+     * 倍率触限时让另一项接手，最终的世界行程始终来自实际速度。
+     */
+    float flightRate(double speed) {
+        if (!Double.isFinite(speed) || speed < 0 || !(naturalSpeed > 0f) || !Float.isFinite(naturalSpeed)) return 1f;
+        double ratio = speed / naturalSpeed;
+        return (float) Math.clamp(Math.max(Math.sqrt(ratio), ratio / MAX_STRIDE_SCALE), MIN_RATE, MAX_RATE);
+    }
+
+    /** 给定实际播放倍率，计算可用的水平步幅。只改变足端相对髋的摆动，不改根速度。 */
+    public float strideAtRate(double speed, float rate) {
+        if (!Double.isFinite(speed) || speed < 0 || !(naturalSpeed > 0f) || !Float.isFinite(naturalSpeed)
+                || !(rate > 0f) || !Float.isFinite(rate)) return 1f;
+        return (float) Math.min(MAX_STRIDE_SCALE, speed / naturalSpeed / rate);
+    }
+
     private static float overspeedStride(float ratio) {
         return Math.min(MAX_STRIDE_SCALE, (float) Math.sqrt(ratio / OVERSPEED_SPLIT_RATIO));
     }
 
     /** 按自然速度前进时，同一脚两次落地之间的行程（m）。 */
     public float stride() { return period * naturalSpeed; }
+
+    /** 前一组落地到本脚落地的相位差。并足落地共用同一个时间窗。 */
+    float landingInterval(Foot foot) {
+        float gap = 1f;
+        for (int i = 0; i < feet.size(); i++) {
+            float d = foot.stance.landingPhase() - feet.get(i).stance.landingPhase();
+            if (d < 0f) d += 1f;
+            if (d > 0f) gap = Math.min(gap, d);
+        }
+        return gap;
+    }
 
     /** 按髋部挂点名查单脚轨迹，未匹配时返回空。 */
     public @Nullable Foot foot(String hip) {
@@ -164,31 +193,26 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
         float s = Float.isFinite(strideScale) ? Math.clamp(strideScale, 0f, MAX_STRIDE_SCALE) : 1f;
         float seconds = remaining * period / rate;
         float turnAngle = Math.clamp(omega * seconds, -MAX_PREDICT_TURN, MAX_PREDICT_TURN);
-        float rootDx = 0f;
-        float rootDz = 0f;
-        if (hasLinear) {
-            float scale = rate <= MIN_RATE || rate >= MAX_RATE || Math.abs(s - 1f) > 1e-4f
-                    ? seconds : remaining * stride() / (speed * pathScale);
-            if (Math.abs(turnAngle) < 1e-4f) {
-                rootDx = vx * scale;
-                rootDz = vz * scale;
-            } else {
-                float sinc = (float) (Math.sin(turnAngle) / turnAngle);
-                float cosc = (float) ((1.0 - Math.cos(turnAngle)) / turnAngle);
-                rootDx = scale * (vx * sinc - vz * cosc);
-                rootDz = scale * (vx * cosc + vz * sinc);
-            }
-        }
+        float scale = !hasLinear ? 0f : rate <= MIN_RATE || rate >= MAX_RATE || Math.abs(s - 1f) > 1e-4f
+                ? seconds : remaining * stride() / (speed * pathScale);
         var track = foot.samples();
-        var landing = track.get(Math.round(stance.landingPhase() * track.size()));
+        var landing = track.get(Math.round(stance.landingPhase() * track.size()) % track.size());
         float lx = Float.isFinite(restX) ? restX + s * (landing.x() - restX) : landing.x();
         float lz = Float.isFinite(restZ) ? restZ + s * (landing.z() - restZ) : landing.z();
-        // 根目标把模型 -Z 对准控制器前方，样本已包含根动画本身的旋转。
-        float futureYaw = yaw + turnAngle;
+        project(scale, turnAngle, vx, vz, yaw + turnAngle, lx, lz, offset);
+        return seconds;
+    }
+
+    /** 匀角速率的平面刚体积分。根目标把模型 -Z 对准控制器前方。 */
+    static void project(float seconds, float turnAngle, float vx, float vz, float futureYaw,
+                        float lx, float lz, Vector2f offset) {
+        float sinc = Math.abs(turnAngle) < 1e-4f ? 1f : (float) (Math.sin(turnAngle) / turnAngle);
+        float cosc = Math.abs(turnAngle) < 1e-4f ? 0f : (float) ((1.0 - Math.cos(turnAngle)) / turnAngle);
+        float rootDx = seconds * (vx * sinc - vz * cosc);
+        float rootDz = seconds * (vx * cosc + vz * sinc);
         float sin = (float) Math.sin(futureYaw), cos = (float) Math.cos(futureYaw);
         offset.set(rootDx - cos * lx + sin * lz,
                 rootDz - sin * lx - cos * lz);
-        return seconds;
     }
 
     /**
@@ -202,6 +226,23 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
         public Foot {
             samples = List.copyOf(samples);
         }
+
+        /** 按归一化摆动进度重采样原片净空，消掉两端残余的触地误差。 */
+        float lift(float u) {
+            if (samples.isEmpty() || !(u > 0f && u < 1f)) return 0f;
+            float start = stance.liftOffPhase();
+            float span = 1f - stance.fraction();
+            float baseline = (1f - u) * clearance(start) + u * clearance(stance.landingPhase());
+            return Math.max(0f, clearance(start + u * span) - baseline);
+        }
+
+        private float clearance(float phase) {
+            int n = samples.size();
+            float t = phase * n;
+            int i = (int) t;
+            float a = samples.get(i % n).clearance();
+            return a + (t - i) * (samples.get((i + 1) % n).clearance() - a);
+        }
     }
 
     /**
@@ -211,6 +252,11 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
      * @param x 末端横向位置（m），向右为正
      * @param y 末端竖向位置（m），向上为正
      * @param z 末端纵向位置（m），向后为正
+     * @param clearance 本脚支撑形状最低点相对于同帧最低脚底的净空（m）
      */
-    public record Sample(float x, float y, float z) {}
+    public record Sample(float x, float y, float z, float clearance) {
+        public Sample(float x, float y, float z) {
+            this(x, y, z, 0f);
+        }
+    }
 }

@@ -117,6 +117,8 @@ class DirectionalWalkTest {
         step(x, z, 0f, false, events);
     }
 
+    private float requestedYaw;
+
     private void stepTurn(float yawSpeed, boolean reset) {
         step(0, 0, yawSpeed, reset);
     }
@@ -125,7 +127,7 @@ class DirectionalWalkTest {
         var previous = stand.getCurrentNode();
         context.setWorldVelocity(x, 0, z, 0);
         context.setMotion((float) Math.hypot(x, z), 0f);
-        context.setFacing(0, yawSpeed);
+        context.setFacing(requestedYaw, yawSpeed);
         TurnInPlace previousTurn = TurnInPlace.current(stand);
         TurnInPlace nextTurn = TurnInPlace.update(stand, context, 1f / 60, reset);
         WalkDirection.advance(stand, context, reset);
@@ -541,6 +543,11 @@ class DirectionalWalkTest {
         assertSame(initialIdle, stand.getActiveAnimInstances().getFirst());
         assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
 
+        requestedYaw = -12f;
+        stepTurn(-90f, false);
+        assertSame(initialIdle, stand.getActiveAnimInstances().getFirst());
+        assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
+        requestedYaw = -90f;
         // 左转（负角速度）切入 turn_left，缺片目标保留原 idle 实例且不改速度。
         stepTurn(-90f, false);
         var left = stand.getActiveAnimInstances().getFirst();

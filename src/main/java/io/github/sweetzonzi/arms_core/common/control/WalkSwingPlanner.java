@@ -12,6 +12,8 @@ import org.jetbrains.annotations.Nullable;
  * </ul>
  */
 final class WalkSwingPlanner {
+    /** 末端最大伸展比例，给膝关节留出求解余量。 */
+    static final float MAX_REACH_RATIO = 0.999f;
     /** 视为平地、无需主动摆动修正的踏面高差阈值（m）。 */
     static final float FLAT_THRESHOLD = 0.03f;
     /** 区分不同踏面高度的滞回容差（m）。 */
@@ -28,10 +30,6 @@ final class WalkSwingPlanner {
     static final float DROP_CLEARANCE = 0.03f;
     /** 摆动规划权重淡入时长（s）。 */
     static final float FADE_IN = 0.06f;
-    /** 摆动规划异常中断时的淡出时长（s）。 */
-    static final float FADE_OUT = 0.07f;
-    /** 支撑锁脚转入摆动时水平锚点平滑归还给动画的时长（s）。 */
-    static final float HORIZONTAL_RELEASE = 0.05f;
     /** 抬脚目标末端相对髋枢轴保留的最小向下余量（m，基准腿长 1 m，大机体按比例放大），防止高阶将膝盖折入躯干。 */
     static final float MIN_HIP_CLEARANCE = 0.14f;
 
@@ -43,7 +41,6 @@ final class WalkSwingPlanner {
     private @Nullable WalkCycle activeCycle;
     private boolean initialized;
     private boolean active;
-    private boolean hasTarget;
     private float startGroundY = Float.NaN;
     private float committedGroundY = Float.NaN;
     private float smoothedGroundY = Float.NaN;
@@ -56,8 +53,6 @@ final class WalkSwingPlanner {
 
     boolean isActive() { return active; }
 
-    boolean hasTarget() { return hasTarget; }
-
     float plannedTipY() { return plannedTipY; }
 
     float targetGroundY() { return smoothedGroundY; }
@@ -66,7 +61,6 @@ final class WalkSwingPlanner {
         activeCycle = null;
         initialized = false;
         active = false;
-        hasTarget = false;
         startGroundY = Float.NaN;
         committedGroundY = Float.NaN;
         smoothedGroundY = Float.NaN;
@@ -78,19 +72,11 @@ final class WalkSwingPlanner {
         plannedTipY = Float.NaN;
     }
 
-    /** 摆动权重淡出归零后清理残留目标，等待下一次起摆。 */
-    void clearTarget() {
-        hasTarget = false;
-        active = false;
-        plannedTipY = Float.NaN;
-    }
-
-    /** 支撑锁脚期间持续同步当前踩实的踏面高度，供下一次起摆作为精确的起始高度。 */
-    void onStance(WalkCycle cycle, float groundY) {
+    /** 每次起摆继承实际支撑面的高度，切片不重置摆动进度。 */
+    void onStance(@Nullable WalkCycle cycle, float groundY) {
         activeCycle = cycle;
         initialized = false;
         active = false;
-        hasTarget = false;
         candidateGroundY = Float.NaN;
         candidateStreak = 0;
         treadLocked = false;
@@ -196,7 +182,6 @@ final class WalkSwingPlanner {
         }
         plannedTipY = targetTipY;
         active = true;
-        hasTarget = true;
         return true;
     }
 
@@ -284,7 +269,7 @@ final class WalkSwingPlanner {
         float hipClearance = Math.min(MIN_HIP_CLEARANCE * scaleForLeg(chainLength), 0.25f * chainLength);
         float maxY = (float) hipY - hipClearance;
         float clamped = Math.min(tipY, maxY);
-        double maxReach = WalkFootLock.MAX_REACH_RATIO * chainLength;
+        double maxReach = MAX_REACH_RATIO * chainLength;
         double horiz2 = hipDx * hipDx + hipDz * hipDz;
         double avail2 = maxReach * maxReach - horiz2;
         if (avail2 <= 0.0) return maxY;

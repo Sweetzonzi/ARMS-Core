@@ -105,7 +105,7 @@ class WalkSwingPlannerTest {
 
         // 极低目标不能超出链长下探极限
         float low = WalkSwingPlanner.clampReach(9.50f, 0.0, 10.70, 0.0, CHAIN);
-        assertEquals(10.70f - WalkFootLock.MAX_REACH_RATIO * CHAIN, low, 1e-4f);
+        assertEquals(10.70f - WalkSwingPlanner.MAX_REACH_RATIO * CHAIN, low, 1e-4f);
     }
 
     @Test

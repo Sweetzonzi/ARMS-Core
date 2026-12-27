@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 从控制参考根沿关节汇总运动能力。宿主在装配变更时调用 {@link #bind}，
@@ -144,7 +145,45 @@ public final class LocomotionAssembly {
     }
     private final List<Foot> feet = new ArrayList<>();
     private final FootGaitCoordinator footGait = new FootGaitCoordinator();
-    private final List<FootGaitCoordinator.FootInput> standingInputs = new ArrayList<>();
+
+    // 主线程每刻至多预约一次。只有物理线程访问协调器和地形探针，跨线程只传不可变快照。
+    private @Nullable UUID footprintViewer;
+    private volatile boolean footprintRequested;
+    private volatile List<WalkFootprint> footprints = List.of();
+
+    public void setFootprintViewer(@Nullable UUID viewer) {
+        footprintViewer = viewer;
+        footprints = List.of();
+        footprintRequested = viewer != null;
+    }
+
+    public @Nullable List<WalkFootprint> pollFootprints(@Nullable UUID host) {
+        if (footprintViewer == null) return null;
+        if (!footprintViewer.equals(host)) {
+            setFootprintViewer(null);
+            return null;
+        }
+        if (footprintRequested) return null;
+        var snapshot = footprints;
+        footprintRequested = true;
+        return snapshot;
+    }
+
+    private @Nullable List<WalkFootprint> stepFootprints = List.of();
+
+    /** 物理线程在提交 IK 后读取。调试录制和显示取同一物理步时只需一次地形采样。 */
+    public List<WalkFootprint> debugWalkFootprints() {
+        if (stepFootprints == null) stepFootprints = WalkFootprint.capture(footGait, walkInputs);
+        return stepFootprints;
+    }
+
+    private void clearGait() {
+        footGait.clear();
+        stepFootprints = List.of();
+        footprints = List.of();
+        footprintRequested = false;
+    }
+    private final List<FootGaitCoordinator.FootInput> walkInputs = new ArrayList<>();
     /** 最近一次在步行或停步收步中处于摆动/落稳的腿挂点名，供下次从 idle 起步对齐起始半周期。 */
     private @Nullable String lastSwungHip;
     /** 加载期从 idle 提取的最低鞋底相对根高度，供原地转向时保持直立站高、不受 turn_* 屈膝帧拖低骨盆。 */
@@ -158,6 +197,11 @@ public final class LocomotionAssembly {
 
     /** 按实际播放片段名查询，缺片或无法推断时没有条目。 */
     public Map<String, WalkCycle> walkCycles() { return walkCycles; }
+
+    /** 上一物理步的支撑行程对同一片段的步频约束。 */
+    public float fitWalkRate(WalkCycle clip, double speed, float base) {
+        return footGait.plan.fitRate(clip, speed, base);
+    }
 
     /** 最近一次在步行或停步收步中摆动落稳的腿挂点名，供起步时选择另一条腿先迈出。 */
     public @Nullable String lastSwungHip() { return lastSwungHip; }
@@ -262,8 +306,8 @@ public final class LocomotionAssembly {
         supports.clear();
         wheelLegs.clear();
         feet.clear();
-        footGait.clear();
-        standingInputs.clear();
+        clearGait();
+        walkInputs.clear();
         lastSwungHip = null;
         walkCycles = Map.of();
         order = new Node[tree.order().size()];
@@ -344,11 +388,10 @@ public final class LocomotionAssembly {
     boolean hasFeet() { return !feet.isEmpty(); }
 
     void prepareFeet(LegIk.Frame frame, boolean enabled) {
-        if (!enabled || frame.mode != LocomotionMode.WALK) {
-            footGait.clear();
+        stepFootprints = List.of();
+        if (!enabled || frame.mode != LocomotionMode.WALK || (!frame.plant && !frame.walking)) {
+            clearGait();
             lastSwungHip = null;
-        } else if (!frame.plant) {
-            footGait.onMoving();
         }
         for (int i = 0; i < feet.size(); i++) {
             var foot = feet.get(i);
@@ -361,39 +404,42 @@ public final class LocomotionAssembly {
     }
 
     public void submitFootTargets(SkeletonInstance rig) {
-        LegIk.Frame standingFrame = null;
+        LegIk.Frame frame = null;
         for (int i = 0; i < feet.size(); i++) {
             var ik = feet.get(i).ik;
-            if (ik.isWalkStandingRequested()) {
-                standingFrame = ik.currentFrame();
+            if (ik.isWalkRequested()) {
+                frame = ik.currentFrame();
                 break;
             }
         }
-        if (standingFrame != null) {
-            while (standingInputs.size() < feet.size()) standingInputs.add(new FootGaitCoordinator.FootInput());
-            if (standingInputs.size() > feet.size()) standingInputs.subList(feet.size(), standingInputs.size()).clear();
+        if (frame != null) {
+            while (walkInputs.size() < feet.size()) walkInputs.add(new FootGaitCoordinator.FootInput());
+            if (walkInputs.size() > feet.size()) walkInputs.subList(feet.size(), walkInputs.size()).clear();
             for (int i = 0; i < feet.size(); i++) {
-                feet.get(i).ik.prepareStandingInput(rig, standingInputs.get(i));
+                feet.get(i).ik.prepareWalkInput(rig, walkInputs.get(i));
             }
-            footGait.advanceStanding(standingInputs, standingFrame.dt, standingFrame.ground,
-                    standingFrame.root.x, standingFrame.root.z, standingFrame.rootYaw,
-                    standingFrame.walkVelocity.x, standingFrame.walkVelocity.z, standingFrame.yawRate);
+            var plan = footGait.plan;
+            plan.motion(frame.root.x, frame.root.z, frame.rootYaw, frame.walkVelocity.x,
+                    frame.walkVelocity.z, frame.yawRate, frame.yaw, frame.steeringSpeed);
+            plan.rhythm(frame.walkCycle(), walkCycles.get("walk"), frame.walkPhase(), frame.walkRate(),
+                    frame.walkPathScale, frame.hasWalkPrediction, frame.running, frame.dt);
+            footGait.advance(walkInputs, frame.dt, frame.ground);
+            stepFootprints = null;
+            if (footprintRequested) {
+                footprints = debugWalkFootprints();
+                footprintRequested = false;
+            }
             int settled = footGait.lastSwungIndex();
             if (settled >= 0 && settled < feet.size()) {
                 lastSwungHip = feet.get(settled).ik.hipName();
             }
             for (int i = 0; i < feet.size(); i++) {
-                feet.get(i).ik.applyStandingState(rig, footGait.state(i));
+                feet.get(i).ik.applyWalkState(rig, footGait.state(i));
             }
             return;
         }
         for (int i = 0; i < feet.size(); i++) feet.get(i).ik.submitTarget(rig);
-        if (feet.size() == 2) {
-            boolean locked0 = feet.get(0).ik.isWalkLocked();
-            boolean locked1 = feet.get(1).ik.isWalkLocked();
-            if (locked0 && !locked1) lastSwungHip = feet.get(1).ik.hipName();
-            else if (locked1 && !locked0) lastSwungHip = feet.get(0).ik.hipName();
-        }
+        clearGait();
     }
 
     public void evaluateFeet(SkeletonInstance rig) {

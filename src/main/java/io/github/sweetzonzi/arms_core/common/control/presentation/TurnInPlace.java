@@ -37,6 +37,9 @@ enum TurnInPlace {
     private static final StateVariableKey<TurnInPlace> DIRECTION = new StateVariableKey<>(
             ResourceLocation.fromNamespaceAndPath("arms_core", "turn_in_place"),
             JvmClassMappingKt.getKotlinClass(TurnInPlace.class), NONE);
+    private static final StateVariableKey<Float> REST_YAW = new StateVariableKey<>(
+            ResourceLocation.fromNamespaceAndPath("arms_core", "turn_in_place_rest_yaw"),
+            JvmClassMappingKt.getKotlinClass(Float.class), Float.NaN);
     private static final StateVariableKey<Float> HOLD_REMAINING = new StateVariableKey<>(
             ResourceLocation.fromNamespaceAndPath("arms_core", "turn_in_place_hold"),
             JvmClassMappingKt.getKotlinClass(Float.class), 0f);
@@ -99,12 +102,22 @@ enum TurnInPlace {
         if (!walkMode || !ground || !v.get(IS_STANDING) || !v.get(IS_IDLE)) {
             v.set(DIRECTION, NONE);
             v.set(HOLD_REMAINING, 0f);
+            v.set(REST_YAW, Float.NaN);
             return NONE;
         }
         float safeDt = Float.isFinite(dt) && dt > 0f ? dt : 0f;
         float remaining = reset ? 0f : Math.max(0f, v.get(HOLD_REMAINING) - safeDt);
         TurnInPlace base = reset ? NONE : previous;
-        TurnInPlace next = select(context.queryYawSpeed(), base, remaining, ENTRY_YAW_SPEED, EXIT_YAW_SPEED);
+        float yaw = (float) context.queryBodyYRotation();
+        float rest = reset ? Float.NaN : v.get(REST_YAW);
+        double speed = context.queryYawSpeed();
+        // 小幅快速回望可能瞬间超过转速阈值。按上次站定时的朝向累计，避免触发整段转身动作。
+        boolean smallLook = Float.isFinite(rest) && Math.abs(Mth.wrapDegrees(yaw - rest)) < 18f;
+        TurnInPlace next = base == NONE && smallLook ? NONE
+                : select(speed, base, remaining, ENTRY_YAW_SPEED, EXIT_YAW_SPEED);
+        if (next == NONE && (base != NONE || !Float.isFinite(rest) && Math.abs(speed) < EXIT_YAW_SPEED)) {
+            v.set(REST_YAW, yaw);
+        }
         float nextHold = next == NONE ? 0f : (next != base ? MIN_HOLD_SECONDS : remaining);
         v.set(DIRECTION, next);
         v.set(HOLD_REMAINING, nextHold);

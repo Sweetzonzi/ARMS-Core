@@ -10,6 +10,7 @@ import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
+import io.github.sweetzonzi.arms_core.common.control.WalkFootprint;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import io.github.sweetzonzi.machine_max.util.QueuedCsvWriter;
 import net.minecraft.core.Rotations;
@@ -323,8 +324,7 @@ public final class MechaTelemetry {
                         + "|pose_root_height=" + controller.getPoseRootHeight()
                         + "|leg_height_offset=" + controller.getLegHeightOffset()
                         + "|planted_legs=" + controller.getPlantedLegCount()
-                        + footDiagnostic(control)
-                        + walkDiagnostic(control, dt, warped)
+                        + footDiagnostic(control, warped)
                         + "|min_root_height=" + (controller.isMinRootHeightValid() ? controller.getMinRootHeight() : Float.NaN)
                         + "|min_root_y=" + controller.getLastMinRootY()
                         + "|landing_speed=" + controller.getLandingSpeed()
@@ -332,39 +332,37 @@ public final class MechaTelemetry {
                         + "|motion_events=" + controller.motionEvents());
     }
 
-    /** 仅在录制时外推水平落点，不写入 IK 目标。与本行根位姿同一物理步。 */
-    private static String walkDiagnostic(MechaControl control, float dt, boolean warped) {
-        var presenter = control.getPresentation();
-        var cycle = presenter.activeWalkCycle();
-        if (cycle == null || warped) return "";
-        float phase = presenter.walkPhase(), rate = presenter.getWalkRate();
-        var result = new StringBuilder("|walk_rate=").append(rate).append("|walk_phase=").append(phase);
-        var velocity = new Vector3f();
-        var body = control.getBody();
-        var root = control.getLocomotion().reference();
-        if (root == null || !body.walkPredictionVelocity(velocity)) return result.toString();
-        // Spark 的步相已经推进，根刚体还在积分前。先按本步速度把根位置外推到同一个时刻。
-        var position = root.body.getPhysicsLocationDp(null);
-        double rootX = position.x + velocity.x * dt;
-        double rootZ = position.z + velocity.z * dt;
-        var offset = new org.joml.Vector2f();
-        for (var foot : cycle.feet()) {
-            float seconds = cycle.predictLanding(foot, phase, rate, body.getCurrentYaw(), velocity.x, velocity.z, offset);
-            if (!Float.isFinite(seconds)) continue;
-            result.append("|landing_").append(foot.hip()).append('=').append(dt + seconds)
-                    .append('/').append(rootX + offset.x).append('/').append(rootZ + offset.y);
-        }
-        return result.toString();
-    }
-
-    /** 每个足端的物理 Y 取自本步积分前的刚体，与目标差包含关节驱动的跟随延迟。 */
-    private static String footDiagnostic(MechaControl control) {
+    /** 足端物理 Y 取自积分前的刚体。落点时间相对本物理步，支撑锚点、在途目标和预估与 F3+B 同源。 */
+    private static String footDiagnostic(MechaControl control, boolean warped) {
         var result = new StringBuilder();
-        for (var foot : control.getLocomotion().footSamples()) {
+        var locomotion = control.getLocomotion();
+        var samples = locomotion.footSamples();
+        for (var foot : samples) {
             result.append("|foot_").append(foot.name()).append('=')
                     .append(foot.weight()).append('/').append(foot.jointWeight()).append('/').append(foot.status())
                     .append('/').append(foot.baseY()).append('/').append(foot.targetY())
                     .append('/').append(foot.solvedY()).append('/').append(foot.physicalY());
+        }
+        if (warped) return result.toString();
+        var presenter = control.getPresentation();
+        if (presenter.activeWalkCycle() != null) {
+            result.append("|walk_rate=").append(presenter.getWalkRate()).append("|walk_phase=").append(presenter.walkPhase());
+        }
+        var marks = locomotion.debugWalkFootprints();
+        long reported = 0;
+        for (int i = 0; i < marks.size(); i++) {
+            var m = marks.get(i);
+            var hip = samples.get(m.leg()).name();
+            result.append("|walk_mark_").append(i).append('=').append(m.kind()).append('/').append(hip)
+                    .append('/').append(m.seconds()).append('/').append(m.x()).append('/').append(m.y())
+                    .append('/').append(m.z()).append('/').append(m.yaw());
+            // 保留每条腿最近一次未来触地的秒数/X/Z 字段。
+            long bit = 1L << m.leg();
+            if (m.kind() != WalkFootprint.Kind.SUPPORT && (reported & bit) == 0) {
+                result.append("|landing_").append(hip).append('=').append(m.seconds())
+                        .append('/').append(m.x()).append('/').append(m.z());
+                reported |= bit;
+            }
         }
         return result.toString();
     }

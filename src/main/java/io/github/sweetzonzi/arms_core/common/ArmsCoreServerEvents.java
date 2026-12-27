@@ -25,6 +25,7 @@ import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
 import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
+import io.github.sweetzonzi.arms_core.network.payload.WalkDebugPayload;
 import net.minecraft.core.Rotations;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
@@ -171,6 +172,7 @@ public final class ArmsCoreServerEvents {
             if (!core.isInLevel()) continue;
             core.tickBody();
             syncToClients(core);
+            WalkDebugPayload.sendIfRequested(core);
             MechaTelemetry.onServerMainTick(core);
             // Machine-Max 在同一 Post 相位的 NORMAL 优先级结算全部 SubPart 并回调 onPartDamage；
             // 本订阅者是 LOW，因此到这里本 tick 的零件伤害已经全部入账，可以汇总投递回壳。

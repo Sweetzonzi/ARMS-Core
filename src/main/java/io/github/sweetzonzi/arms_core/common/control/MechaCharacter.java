@@ -708,13 +708,11 @@ public class MechaCharacter extends PhysicsRigidBody {
                 && gait != Gait.DODGE && !jumpHeld && !isBoosting();
         idleFeet = enabled && !driving && standing && !inputHasMove
                 && getHSpeed() < (idleFeet ? 0.20f : 0.10f);
-        boolean walkGait = gait == Gait.CREEP || gait == Gait.JOG || gait == Gait.SPRINT || gait == Gait.DRIFT;
-        boolean walking = enabled && !driving && standing && !idleFeet && walkGait
-                && presenter != null && presenter.hasActiveWalk();
+        boolean walking = enabled && !driving && standing && !idleFeet;
         boolean hasWalkPrediction = walking && walkPredictionVelocity(legFrame.walkVelocity);
-        if (idleFeet) {
-            getHorizontalVelocity(legFrame.walkVelocity);
-        }
+        if (!hasWalkPrediction) getHorizontalVelocity(legFrame.walkVelocity);
+        legFrame.running = gait == Gait.JOG || gait == Gait.SPRINT;
+        legFrame.steeringSpeed = controlAttr.locomotion().walk().steeringSpeed();
         float walkPathScale = hasWalkPrediction ? getWalkPathScale() : 1f;
         float walkClimbRate = hasWalkPrediction ? walkClimbRate(legFrame.walkVelocity) : 0f;
         boolean acceptHeight = idleFeet || (!followingSteps && !trackingDriveStep());
@@ -825,8 +823,9 @@ public class MechaCharacter extends PhysicsRigidBody {
             var rise = tryStepUp(dt, motion, stepHeight, powered);
             if (driving) driveSteps(dt, motion, rootY, rise);
             else followSteps(dt, motion, stepHeight, rise);
-            // 扣除爬升冲量后本步可能够不到上沿。只在足底实际将跨过立面时换层。
-            if (rise != null && -velocity.dot(faceNormal) * dt >= rise.normalGap()) {
+            // 整机质心提供水平行程上限。步行时探针跟随根刚体，只有根也能在本步越过立面才换层。
+            if (rise != null && -velocity.dot(faceNormal) * dt >= rise.normalGap()
+                    && (driving || -root.getLinearVelocity(tmp1).dot(faceNormal) * dt >= rise.normalGap())) {
                 groundY = rise.top();
                 if (supported) controllerBottomY = groundY;
                 // 根刚体随关节摆动，求解后的行程会略短于质心预测。仅在复核已获准的
@@ -1836,11 +1835,11 @@ public class MechaCharacter extends PhysicsRigidBody {
         getLinearVelocity(storeResult).subtractLocal(deckVelocity);
     }
 
-    /** 仅在静态地面持续行走时提供落点外推速度。松键、反向制动和离地立即撤销预测。 */
+    /** 换向时沿控制器实测速度预测，不按输入方向截断。松键切入收步，剩余行程仍用实测速度。 */
     public boolean walkPredictionVelocity(Vector3f velocity) {
         if (!supported || deckSupport != null || !inputHasMove || jumpHeld || isBoosting()) return false;
         getHorizontalVelocity(velocity);
-        return velocity.x * inputDirX + velocity.z * inputDirZ > 0f;
+        return velocity.x * velocity.x + velocity.z * velocity.z > EPSILON * EPSILON;
     }
 
     /** 相对于支撑面的水平速率（m/s）。 */

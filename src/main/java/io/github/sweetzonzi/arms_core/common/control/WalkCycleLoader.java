@@ -211,7 +211,7 @@ final class WalkCycleLoader {
         var rotation = new org.joml.Quaternionf();
         BiFunction<SubPart, String, KeyAnimData> pose = this::local;
         var samples = new WalkCycle.Sample[legs.size()][COUNT];
-        // 仅分析时保留。每帧先写各脚支撑形状最低 Y，等所有脚采完再原地换算相对净空。
+        // 每帧先写各脚支撑形状最低 Y，等所有脚采完再原地换算相对净空。
         float[][] soleClearance = new float[legs.size()][COUNT];
         for (index = 0; index < COUNT; index++) {
             var r = rootPose.sample(root, bone -> local(root, bone)).getRotation();
@@ -238,6 +238,7 @@ final class WalkCycleLoader {
         for (int j = 0; j < legs.size(); j++) {
             for (int i = 0; i < COUNT; i++) {
                 var p = samples[j][i];
+                samples[j][i] = new WalkCycle.Sample(p.x(), p.y(), p.z(), soleClearance[j][i]);
                 // 无偏航的装配质心系里，前进沿 -Z，左移沿 -X。
                 along[i] = switch (name) {
                     case WALK_BACK, "combat_walk_back" -> p.z();

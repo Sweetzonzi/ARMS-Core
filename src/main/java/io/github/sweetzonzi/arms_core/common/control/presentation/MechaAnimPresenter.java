@@ -319,8 +319,10 @@ public final class MechaAnimPresenter {
                         activeWalk = anim;
                         boolean activeMove = !Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_DRIFTING));
                         double speed = context.queryGroundSpeed() * walkSpeedScale;
-                        walkRate = cycle.playbackRate(speed, activeMove);
-                        float targetStride = cycle.strideScale(speed, activeMove);
+                        float baseRate = cycle.playbackRate(speed, activeMove);
+                        walkRate = activeMove ? locomotion.fitWalkRate(cycle, speed, baseRate) : baseRate;
+                        float targetStride = activeMove ? cycle.strideAtRate(speed, walkRate)
+                                : cycle.strideScale(speed, false);
                         if (reset || !strideInitialized || !Float.isFinite(dt) || dt <= 0f) {
                             walkStrideScale = targetStride;
                             strideInitialized = true;

@@ -5,131 +5,175 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static io.github.sweetzonzi.arms_core.common.control.FootGaitCoordinator.Mode.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+/** 用同一组世界锚点覆盖接触、换片、地形失效和收步。 */
 class WalkFootLockTest {
-    private static final WalkCycle.Foot FOOT = new WalkCycle.Foot(
-            "right_hip", new Stance(0.50f, 0.90f, 1.5f), List.of(new WalkCycle.Sample(0, -0.6f, 0)));
-    private static final WalkCycle CYCLE = new WalkCycle(1f, 1.5f, List.of(FOOT));
-    private static final WalkCycle OTHER_CYCLE = new WalkCycle(0.67f, 4.5f, List.of(FOOT));
-    private static final float CHAIN_LENGTH = 0.70f;
+    private static final float DT = 0.01f;
+    private final FootGaitCoordinator gait = new FootGaitCoordinator();
+    private final List<FootGaitCoordinator.FootInput> feet = List.of(foot(-0.14f, "a"), foot(0.14f, "b"));
 
-    @Test
-    void locksWorldPointDuringStanceAndReleasesForSwing() {
-        var lock = new WalkFootLock();
-        WalkFootLock.SurfaceSampler flat = (x, z) -> 10.0f;
+    private static FootGaitCoordinator.FootInput foot(float offset, String hip) {
+        var in = new FootGaitCoordinator.FootInput();
+        in.hip = hip;
+        in.available = in.hasRestOffset = true;
+        in.restOffsetX = offset;
+        in.hipX = in.animX = in.restX = -offset;
+        in.hipY = 0.85;
+        in.chainLength = 1f;
+        in.surfaceSampler = (x, z) -> 0f;
+        return in;
+    }
 
-        assertFalse(lock.update(CYCLE, FOOT, 0.20f, 0f, 0, 10.01, 0, 0, 10.6, 0, CHAIN_LENGTH, 0f, 10.0f, flat));
-        assertFalse(lock.hasAnchor());
-
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 0f, 1.2, 10.02, 2.5, 1.2, 10.6, 2.3, CHAIN_LENGTH, 0f, 10.0f, flat));
-        assertTrue(lock.isLocked());
-        assertEquals(1.2, lock.lockX(), 1e-9);
-        assertEquals(10.0, lock.lockGroundY(), 1e-6);
-        assertEquals(2.5, lock.lockZ(), 1e-9);
-
-        // 根与动画前移时，世界锁点保持不变。
-        assertTrue(lock.update(CYCLE, FOOT, 0.70f, 0f, 1.25, 10.0, 2.62, 1.2, 10.6, 2.55, CHAIN_LENGTH, 0f, 10.0f, flat));
-        assertEquals(1.2, lock.lockX(), 1e-9);
-        assertEquals(2.5, lock.lockZ(), 1e-9);
-
-        // 接近尾段释放阈值时平滑解锁，并保留锚点供淡出插值。
-        assertFalse(lock.update(CYCLE, FOOT, 0.89f, 0f, 1.2, 10.0, 2.65, 1.2, 10.6, 2.65, CHAIN_LENGTH, 0f, 10.0f, flat));
-        assertFalse(lock.isLocked());
-        assertTrue(lock.hasAnchor());
-
-        // 同一次支撑期内不会因仍在候选段而重新锁定。
-        assertFalse(lock.update(CYCLE, FOOT, 0.895f, 0f, 1.2, 10.0, 2.65, 1.2, 10.6, 2.65, CHAIN_LENGTH, 0f, 10.0f, flat));
-        lock.clearAnchor();
-        assertFalse(lock.hasAnchor());
-
-        // 进入摆动期后再回到下一次支撑期可重新锁定。
-        assertFalse(lock.update(CYCLE, FOOT, 0.10f, 0f, 1.2, 10.1, 3.0, 1.2, 10.6, 3.0, CHAIN_LENGTH, 0f, 10.0f, flat));
-        assertTrue(lock.update(CYCLE, FOOT, 0.52f, 0f, 1.2, 10.01, 3.5, 1.2, 10.6, 3.35, CHAIN_LENGTH, 0f, 10.0f, flat));
-        assertEquals(3.5, lock.lockZ(), 1e-9);
+    private static WalkCycle cycle(float fraction, float second) {
+        return new WalkCycle(1f, 1f, List.of(
+                new WalkCycle.Foot("a", new Stance(0f, fraction, 1f), List.of()),
+                new WalkCycle.Foot("b", new Stance(second, (second + fraction) % 1f, 1f), List.of())));
     }
 
     @Test
-    void accountsForTiltedSoleLiftSoTipDoesNotOverreachGround() {
-        var lock = new WalkFootLock();
-        WalkFootLock.SurfaceSampler flat = (x, z) -> 10.0f;
-
-        // 脚掌倾斜导致末端中心高出最低角点 0.02 m，地面在 10.0、髋在 10.70（直接压到 10.0 会超 0.70 链长）。
-        // 计入 tipAboveSole = 0.02 后，末端目标在 10.02（距髋 0.68 < 0.999 * 0.70），可平稳锁定。
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 0f, 0, 10.02, 0, 0, 10.70, 0, CHAIN_LENGTH, 0.02f, 10.0f, flat));
-        assertEquals(10.0, lock.lockGroundY(), 1e-6);
+    void keepsWorldSupportAcrossBlendAndStopEvenWhenClipHasContactGaps() {
+        var cycle = cycle(0.36f, 0.5f);
+        int landings = 0;
+        for (int step = 0; step < 320; step++) {
+            float z = 0.01f * Math.min(step, 240);
+            boolean travel = step < 240;
+            var clip = step > 60 && step < 69 ? null : cycle;
+            gait.plan.motion(0, z, 0, 0, travel ? 1 : 0, 0, 0, 2);
+            gait.plan.rhythm(clip, cycle, step % 100 * DT, 1, 1, travel, false, DT);
+            for (var in : feet) in.hipZ = in.animZ = in.restZ = z;
+            var a = gait.state(0);
+            var b = gait.state(1);
+            var prev = a.mode;
+            double oldZ = a.targetZ;
+            gait.advance(feet, DT, 0);
+            assertTrue(a.mode == PLANTED || b.mode == PLANTED);
+            if (prev == PLANTED && a.mode == PLANTED) assertEquals(oldZ, a.targetZ, 1e-9);
+            if (prev == SWINGING && a.mode == PLANTED) landings++;
+        }
+        assertTrue(landings >= 2);
+        assertEquals(PLANTED, gait.state(0).mode);
+        assertEquals(PLANTED, gait.state(1).mode);
     }
 
     @Test
-    void respectsSprintClearanceGatesAndSuppressesBounceRelock() {
-        var lock = new WalkFootLock();
-        WalkFootLock.SurfaceSampler flat = (x, z) -> 0.0f;
-
-        // 冲刺候选起点离地 8.5 cm > TOUCH_CLEARANCE，不硬锁。
-        assertFalse(lock.update(CYCLE, FOOT, 0.50f, 0f, 0, 0.085, 0, 0, 0.6, 0, CHAIN_LENGTH, 0f, 0.0f, flat));
-        // 下落到 4 cm 时触发锁定。
-        assertTrue(lock.update(CYCLE, FOOT, 0.58f, 0f, 0, 0.04, 0.1, 0, 0.6, 0.05, CHAIN_LENGTH, 0f, 0.0f, flat));
-        // 冲刺末段脚抬离地面 11 cm > LIFT_CLEARANCE，提前解锁。
-        assertFalse(lock.update(CYCLE, FOOT, 0.78f, 0f, 0, 0.11, 0.15, 0, 0.6, 0.25, CHAIN_LENGTH, 0f, 0.0f, flat));
-        // 同一次支撑期内即使短暂压低回 2 cm 也不重锁，防止抽搐。
-        assertFalse(lock.update(CYCLE, FOOT, 0.80f, 0f, 0, 0.02, 0.15, 0, 0.6, 0.26, CHAIN_LENGTH, 0f, 0.0f, flat));
+    void contactPreservesWorldPrecisionSoleThicknessAndIndependentTreads() {
+        double base = 16_000_000.1234;
+        for (var in : feet) {
+            in.hipX += base;
+            in.restX += base;
+            in.tipAboveSole = 0.02f;
+            in.surfaceSampler = (x, z) -> x > base ? 0.12f : -0.12f;
+        }
+        gait.advance(feet, DT, 0f);
+        assertEquals(0.14, gait.state(0).targetX - base, 1e-6);
+        assertEquals(0.14, gait.state(0).targetTipY, 1e-6);
+        assertEquals(-0.10, gait.state(1).targetTipY, 1e-6);
+        feet.getFirst().surfaceSampler = (x, z) -> Float.NaN;
+        gait.advance(feet, DT, 0f);
+        assertEquals(INACTIVE, gait.state(0).mode);
+        assertEquals(PLANTED, gait.state(1).mode);
     }
 
     @Test
-    void handlesUphillAndDownhillSlopes() {
-        var lock = new WalkFootLock();
-        // 下坡：脚下地面比中央参考面低 0.12 m，动画贴近参考面且腿够得着时应锁到低处坡面。
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 0f, 0, 10.02, 0.2, 0, 10.50, 0.1, CHAIN_LENGTH, 0f, 10.0f,
-                (x, z) -> 9.88f));
-        assertEquals(9.88, lock.lockGroundY(), 1e-6);
-
-        lock.clear();
-        // 上坡：脚下地面比中央参考面高 0.12 m，动画虽高于参考面 0.10 m 但已穿入上坡面，应立即锁定。
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 0f, 0, 10.10, 0.2, 0, 10.60, 0.1, CHAIN_LENGTH, 0f, 10.0f,
-                (x, z) -> 10.12f));
-        assertEquals(10.12, lock.lockGroundY(), 1e-6);
+    void smallLookKeepsSupportAndSnapOpensInsideFootBeforeRootCatchesUp() {
+        gait.advance(feet, DT, 0f);
+        gait.plan.motion(0, 0, 0, 0, 0, 0, 0.21f, 2.1f);
+        gait.advance(feet, DT, 0f);
+        assertEquals(PLANTED, gait.state(0).mode);
+        assertEquals(PLANTED, gait.state(1).mode);
+        gait.plan.motion(0, 0, 0, 0, 0, 0, 1.57f, 2.1f);
+        gait.advance(feet, DT, 0f);
+        assertEquals(PLANTED, gait.state(0).mode);
+        assertEquals(SWINGING, gait.state(1).mode);
+        assertTrue(gait.state(1).targetYaw > 0.7f);
     }
 
     @Test
-    void releasesOnOverreachDriftTurnSurfaceJumpAndClipChange() {
-        var lock = new WalkFootLock();
-        WalkFootLock.SurfaceSampler flat = (x, z) -> 0.0f;
-
-        // 接近直腿落地应正常锁定，达到物理行程极限（>= 0.999 L）时超行程释放
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 0f, 0, 0.01, 0, 0, 0.69, 0, CHAIN_LENGTH, 0f, 0f, flat));
-        assertFalse(lock.update(CYCLE, FOOT, 0.60f, 0f, 0, 0.01, 0, 0, 0.6, 0.45, CHAIN_LENGTH, 0f, 0f, flat));
-
-        // 水平偏离动画过大释放
-        lock.clear();
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 0f, 0, 0.01, 0, 0, 0.6, 0, CHAIN_LENGTH, 0f, 0f, flat));
-        assertFalse(lock.update(CYCLE, FOOT, 0.60f, 0f, 0.35, 0.01, 0, 0, 0.6, 0, CHAIN_LENGTH, 0f, 0f, flat));
-
-        // 急转弯跨 ±π 释放
-        lock.clear();
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 2.8f, 0, 0.01, 0, 0, 0.6, 0, CHAIN_LENGTH, 0f, 0f, flat));
-        assertTrue(lock.update(CYCLE, FOOT, 0.60f, -2.9f, 0, 0.01, 0, 0, 0.6, 0, CHAIN_LENGTH, 0f, 0f, flat));
-        assertFalse(lock.update(CYCLE, FOOT, 0.65f, -2.0f, 0, 0.01, 0, 0, 0.6, 0, CHAIN_LENGTH, 0f, 0f, flat));
-
-        // 锁点地面突变释放
-        lock.clear();
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 0f, 0, 0.01, 0, 0, 0.6, 0, CHAIN_LENGTH, 0f, 0f, flat));
-        assertFalse(lock.update(CYCLE, FOOT, 0.60f, 0f, 0, 0.01, 0, 0, 0.6, 0, CHAIN_LENGTH, 0f, 0f, (x, z) -> -0.2f));
-
-        // 切换片段后解锁并在新片段有效支撑期重新锁定
-        lock.clear();
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 0f, 0, 0.01, 0, 0, 0.6, 0, CHAIN_LENGTH, 0f, 0f, flat));
-        assertTrue(lock.update(OTHER_CYCLE, FOOT, 0.55f, 0f, 0.1, 0.01, 0.2, 0.1, 0.6, 0.2, CHAIN_LENGTH, 0f, 0f, flat));
-        assertEquals(0.1, lock.lockX(), 1e-9);
-        assertEquals(0.2, lock.lockZ(), 1e-9);
+    void shorteningSupportAdvancesCadenceWithoutChangingAuthoredPhases() {
+        var clip = cycle(0.36f, 0.5f);
+        gait.plan.rhythm(clip, null, 0.1f, 1, 1, true, false, DT);
+        gait.plan.measureStride(feet);
+        assertEquals(1.5f, gait.plan.fitRate(clip, 1.8f, 1f), 1e-5f);
+        assertEquals(1f, gait.plan.fitRate(clip, 0.8f, 1f));
+        assertEquals(1f, gait.plan.fitRate(cycle(0.36f, 0.5f), 1.8f, 1f));
+        assertEquals(0.36f, clip.foot("a").stance().fraction(), 1e-5f);
+        gait.clear();
+        assertEquals(1f, gait.plan.fitRate(clip, 1.8f, 1f));
     }
 
     @Test
-    void preservesDoublePrecisionAtLargeWorldCoordinates() {
-        var lock = new WalkFootLock();
-        double base = 1.0e7;
-        assertTrue(lock.update(CYCLE, FOOT, 0.55f, 0f, base + 0.1234, 64.01, -base + 0.5678,
-                base, 64.6, -base + 0.5, CHAIN_LENGTH, 0f, 64.0f, (x, z) -> 64.0f));
-        assertEquals(0.1234, lock.lockX() - base, 1e-6);
-        assertEquals(0.5678, lock.lockZ() + base, 1e-6);
+    void snapStopsAtRequestedYawWhileContinuousInputLeadsAcrossWrap() {
+        var p = gait.plan;
+        p.motion(0, 0, 0f, 0, 0, 0f, 1.57f, 2f);
+        p.motion(0, 0, 1.52f, 0, 0, 1.8f, 1.57f, 2f);
+        assertEquals(0.05f, p.turnAhead(0.4f), 1e-5f);
+        p.motion(0, 0, 3.02f, 0, 0, 1.5f, 3.10f, 2f);
+        p.motion(0, 0, 3.1f, 0, 0, 1.5f, -3.11f, 2f);
+        assertEquals(0.6f, p.turnAhead(0.4f), 1e-5f);
+        p.rhythm(null, null, Float.NaN, 1f, 1f, false, false, 0.13f);
+        assertEquals(0.0f, p.turnAhead(0.4f) - p.turnError(), 1e-5f);
+    }
+
+    @Test
+    void turningPastAnUnreachableLandingContinuesFromCurrentFootPosition() {
+        gait.advance(feet, DT, 0);
+        var leg = gait.state(0);
+        leg.mode = SWINGING;
+        leg.travel = true;
+        leg.targetYaw = 0f;
+        leg.targetZ = -0.68;
+        leg.targetTipY = 0.24;
+        leg.endZ = -0.8;
+        leg.duration = 0.3f;
+        leg.progress = 0.99f;
+        gait.plan.motion(0, 0, 0, 0, 1, 0, 0, 2);
+        gait.plan.rhythm(null, null, Float.NaN, 1, 1, true, false, DT);
+        gait.advance(feet, DT, 0);
+        assertEquals(SWINGING, leg.mode);
+        assertEquals(-0.68, leg.targetZ, 1e-6);
+        assertEquals(0.24f, leg.targetTipY, 1e-6);
+        assertTrue(leg.endZ > 0f);
+        for (int i = 0; i < 30 && leg.mode == SWINGING; i++) gait.advance(feet, DT, 0);
+        assertEquals(PLANTED, leg.mode);
+    }
+
+    @Test
+    void brakingMidTurnKeepsTheMovingFootOnItsSideUntilContact() {
+        gait.advance(feet, DT, 0);
+        var leg = gait.state(0);
+        leg.mode = SWINGING;
+        leg.travel = true;
+        leg.startX = leg.targetX = 0.14;
+        leg.endX = -0.25;
+        leg.targetYaw = 0;
+        leg.duration = 0.2f;
+        leg.progress = 0.81f;
+        gait.plan.motion(0, 0, 0, 0, 0, 0, 0, 2);
+        gait.plan.rhythm(null, null, Float.NaN, 1, 1, false, false, DT);
+        for (int i = 0; i < 8; i++) {
+            gait.advance(feet, DT, 0);
+            assertTrue(leg.targetX >= 0.13);
+        }
+        assertEquals(PLANTED, leg.mode);
+    }
+
+    @Test
+    void asymmetricEventsAndClearanceAreReadFromClip() {
+        var clip = cycle(0.3f, 0.42f);
+        var a = clip.foot("a");
+        var b = clip.foot("b");
+        gait.plan.rhythm(clip, null, 0, 1.5f, 1, true, false, DT);
+        assertEquals(0.58, gait.plan.swingSpan(a), 1e-6);
+        assertEquals(0.42, gait.plan.swingSpan(b), 1e-6);
+        assertEquals(0.28, gait.plan.seconds(gait.plan.swingSpan(b)), 1e-6);
+        gait.plan.rhythm(clip, null, 0, 1f, 1, true, true, DT);
+        assertEquals(0.7, gait.plan.swingSpan(a), 1e-6);
+        var low = new WalkCycle.Sample(0f, 0f, 0f, 0.01f);
+        var high = new WalkCycle.Sample(0f, 0f, 0f, 0.13f);
+        var foot = new WalkCycle.Foot("c", new Stance(0.25f, 0.75f, 1f), List.of(high, low, low, low));
+        assertEquals(0.12, foot.lift(0.5f), 1e-6);
+        assertEquals(0f, foot.lift(1f));
     }
 }

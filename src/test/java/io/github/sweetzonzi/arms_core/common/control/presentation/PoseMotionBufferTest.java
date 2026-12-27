@@ -123,6 +123,20 @@ class PoseMotionBufferTest {
     }
 
     @Test
+    void clientAveragesSubstepsAcrossYawWrapAndResetsOnWarp() {
+        var context = new MechaMolangContext();
+        var inputs = new MechaMotionInputs(context);
+        for (int tick = 0; tick < 40; tick++) {
+            float root = (float) Math.IEEEremainder(170f + tick * 1.5f, 360);
+            inputs.updateClientInputs(new MechaMotionInputs.Sample(0, 0, 0, 90, root, -1.2f));
+        }
+        assertEquals(30, context.queryYawSpeed(), 1e-4);
+        inputs.resetMotionFilters();
+        inputs.updateClientInputs(new MechaMotionInputs.Sample(0, 0, 0, 90, 0, 0));
+        assertEquals(0, context.queryYawSpeed(), 1e-6);
+    }
+
+    @Test
     void fixedHeadingCommandDoesNotHideTheRootsTurn() {
         var context = new MechaMolangContext();
         var inputs = new MechaMotionInputs(context);

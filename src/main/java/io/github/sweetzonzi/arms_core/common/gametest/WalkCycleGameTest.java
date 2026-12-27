@@ -456,6 +456,7 @@ public final class WalkCycleGameTest {
             final int[] lockedWindows = new int[2];
             final int[] currentRun = new int[2];
             float peakSolvedYError, peakPhysicalYError, peakFootSpanZ;
+            int peakStep;
             final float[] minZ = new float[2];
             final float[] maxZ = new float[2];
             int stopPlanted;
@@ -497,7 +498,11 @@ public final class WalkCycleGameTest {
                             lockSteps[i]++;
                             currentRun[i]++;
                             peakSolvedYError = Math.max(peakSolvedYError, Math.abs(foot.solvedY() - foot.targetY()));
-                            peakPhysicalYError = Math.max(peakPhysicalYError, Math.abs(foot.physicalY() - foot.targetY()));
+                            float error = Math.abs(foot.physicalY() - foot.targetY());
+                            if (error > peakPhysicalYError) {
+                                peakPhysicalYError = error;
+                                peakStep = step;
+                            }
                             float z = foot.physicalZ();
                             if (currentRun[i] == 1) {
                                 minZ[i] = maxZ[i] = z;
@@ -511,7 +516,8 @@ public final class WalkCycleGameTest {
                                 peakFootSpanZ = Math.max(peakFootSpanZ, maxZ[i] - minZ[i]);
                             }
                             currentRun[i] = 0;
-                            if (foot.weight() == 0f) swingSteps[i]++;
+                            // 规划摆动全程保留 IK。按实际鞋底参考点或轮底离地判断摆腿。
+                            if (!foot.locked() && foot.physicalY() - foot.radius() > start.getY() + 0.02f) swingSteps[i]++;
                         }
                     }
                 } else if (step >= 480 && body.getPlantedLegCount() == 2) {
@@ -529,6 +535,7 @@ public final class WalkCycleGameTest {
                             + " windows=" + lockedWindows[0] + "/" + lockedWindows[1]
                             + " peakSolvedY=" + peakSolvedYError
                             + " peakPhysY=" + peakPhysicalYError
+                            + " peakStep=" + peakStep
                             + " peakFootSpanZ=" + peakFootSpanZ
                             + " stopPlanted=" + stopPlanted
                             + " z=" + core.getRootSubPart().body.getPhysicsLocation(null).z;

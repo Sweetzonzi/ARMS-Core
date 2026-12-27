@@ -20,7 +20,6 @@ import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Quaternionf;
-import org.joml.Vector2f;
 import org.joml.Vector3f;
 
 /** 每条独立腿一项末端定位。物理线程只向关节驱动提交动画目标。 */
@@ -39,7 +38,8 @@ final class LegIk {
         LocomotionMode mode;
         @Nullable MechaAnimPresenter presenter;
         float ground, range, dt, yaw, rootYaw, yawRate, dx, dz, walkPathScale, walkClimbRate;
-        boolean plant, walking, hasWalkPrediction, acceptHeight;
+        boolean plant, walking, hasWalkPrediction, acceptHeight, running;
+        float steeringSpeed;
 
         void begin(SubPart reference, PhysicsSpace space, GroundProbe probe, LocomotionMode mode,
                    float dt, float ground, float range, boolean plant, boolean walking,
@@ -99,21 +99,9 @@ final class LegIk {
         float walkRate() {
             return walking && presenter != null ? presenter.getWalkRate() : 1f;
         }
-
-        /** 部件动画推进后读取当前 WALK 摆动步幅缩放系数，常规匀速为 1。 */
-        float walkStrideScale() {
-            return walking && presenter != null ? presenter.walkStrideScale() : 1f;
-        }
     }
 
     private static final float FADE = 0.2f;
-    private static final float STRIDE_WARP_EPSILON = 0.02f;
-    /** 触发弯道摆动水平弧线追踪的最小偏航角速度（rad/s，约 14°/s），直行保持零干预。 */
-    private static final float CURVE_SWING_MIN_YAW_RATE = 0.25f;
-    /** 弯道摆动水平弧线追踪达到满权重所需的偏航角速度（rad/s，约 43°/s）。 */
-    private static final float CURVE_SWING_FULL_YAW_RATE = 0.75f;
-    /** 弯道外侧腿摆动中段相对腿长的额外外摆净空，避免急转时擦过承重内侧腿。 */
-    private static final float OUTER_ARC_CLEARANCE = 0.06f;
     private static final float STRAIGHT_TOLERANCE = (float) Math.toRadians(3);
     private static final float FOLDED_TOLERANCE = (float) Math.toRadians(2);
     private final AdvancedConnector hip;
@@ -123,30 +111,30 @@ final class LegIk {
     private final float radius;
     private final float footprintReach;
     private final LegHeight.Contact contact = new LegHeight.Contact();
-    private final WalkFootLock walkLock = new WalkFootLock();
-    private final WalkSwingPlanner swingPlanner = new WalkSwingPlanner();
-    private final WalkFootLock.SurfaceSampler surfaceSampler = this::sampleWalkSurface;
-    private final FootGaitCoordinator.SurfaceSampler standingSurfaceSampler = this::sampleWalkSurface;
-    private final FootGaitCoordinator.FloorSampler standingFloorSampler = this::sampleSwingFloor;
+    private final FootGaitCoordinator.LandingSampler landingSampler = this::samplePredictedWalkSurface;
+    private final FootGaitCoordinator.SurfaceSampler surfaceSampler = this::sampleWalkSurface;
+    private final FootGaitCoordinator.FloorSampler floorSampler = this::sampleSwingFloor;
     private final Matrix4f endWorldRotation = new Matrix4f();
-    private final Vector2f landingOffset = new Vector2f();
     private final Vector3f animated = new Vector3f();
     private final Vector3f solved = new Vector3f();
     private final Vector3f pivot = new Vector3f();
     private final Vector3f target = new Vector3f();
     private final Vector3f pole = new Vector3f();
+    private final Vector3f kneePoint = new Vector3f(), ray = new Vector3f(), bend = new Vector3f();
+    private final Vector3f lower = new Vector3f(), axis = new Vector3f();
+    private final Quaternionf basis = new Quaternionf(), orientation = new Quaternionf();
+    private final IKTarget walkTarget = new IKTarget(target, orientation, 1f, 1f);
     private final IKTarget standingTarget = new IKTarget(target, null, 1f, 0f, pole);
-    private final IKTarget rollingTarget = new IKTarget(target, null, 1f, 0f);
+    private final IKTarget positionTarget = new IKTarget(target, null, 1f, 0f);
     private int kneeSlot;
+    private boolean fixedBend;
     private AssemblyIK.Chain chain;
     private Frame frame;
     private LocomotionMode mode;
     private boolean hasRestOffset;
     private float restOffsetX, restOffsetZ;
-    private float weight, anchorBlend, targetY, foldLimit, goalDx, goalDz, lastTipAboveSole;
-    private boolean evaluate, standingPlanted, walkStandingRequested, strideWarping, hasSwingLiftoff;
-    private double lastWarpX, lastWarpTipY, lastWarpZ;
-    private float swingLiftoffDeltaX, swingLiftoffDeltaZ;
+    private float weight, targetY, foldLimit, goalDx, goalDz, lastTipAboveSole;
+    private boolean evaluate, plantedContact, walkRequested;
     private float jointWeight;
     private IKStatus result;
 
@@ -158,12 +146,8 @@ final class LegIk {
         }
     }
 
-    boolean isWalkStandingRequested() {
-        return walkStandingRequested;
-    }
-
-    boolean isWalkLocked() {
-        return walkLock.isLocked();
+    boolean isWalkRequested() {
+        return walkRequested;
     }
 
     @Nullable Frame currentFrame() {
@@ -182,7 +166,7 @@ final class LegIk {
                 valid ? (float) (frame.root.x + solved.x) : Float.NaN,
                 valid ? (float) (frame.root.y + solved.y) : Float.NaN,
                 valid ? (float) (frame.root.z + solved.z) : Float.NaN,
-                physical.x, physical.y, physical.z, radius, walkLock.isLocked() || standingPlanted);
+                physical.x, physical.y, physical.z, radius, plantedContact);
     }
 
     LegIk(AdvancedConnector hip, SubPart end, Vector3f tip, LocomotionAssembly.SupportShape shape) {
@@ -199,7 +183,9 @@ final class LegIk {
     @Nullable
     AssemblyIK.Chain bindChain(boolean live) {
         var ik = end.part.assembly.getSubsystemController().ik();
-        var bound = live ? ik.bindPosition(hip, end, tip) : ik.bindAnimation(hip, end, tip);
+        var bound = !live ? ik.bindAnimation(hip, end, tip)
+                : mode == LocomotionMode.WALK && fixedBend ? ik.bindPose(hip, end, tip, new Quaternionf())
+                : ik.bindPosition(hip, end, tip);
         return bound != null && bound.driven(1) && !bound.driven(2) && bound.length() > 0f ? bound : null;
     }
 
@@ -216,25 +202,8 @@ final class LegIk {
 
     private void release() {
         weight = 0f;
-        anchorBlend = 0f;
-        standingPlanted = false;
-        strideWarping = false;
-        hasSwingLiftoff = false;
+        plantedContact = false;
         contact.clear();
-        walkLock.clear();
-        swingPlanner.clear();
-        if (chain != null) chain.clearHistory();
-    }
-
-    /** 权重已淡出回动画时释放求解历史与旧锚点，保留同支撑期的防重锁锁存。 */
-    private void releaseFade() {
-        weight = 0f;
-        anchorBlend = 0f;
-        strideWarping = false;
-        hasSwingLiftoff = false;
-        contact.clear();
-        walkLock.clearAnchor();
-        swingPlanner.clearTarget();
         if (chain != null) chain.clearHistory();
     }
 
@@ -244,9 +213,10 @@ final class LegIk {
                 frame.ground, range, footprintReach, frame.dx, frame.dz);
     }
 
-    private float samplePredictedWalkSurface(double x, double z, float referenceGround) {
+    private float samplePredictedWalkSurface(double x, double z, float remaining, float yaw) {
+        float referenceGround = frame.predictedGroundY(remaining, chain.length());
         return frame.probe.footPatchSurface(frame.space, (float) x, (float) z,
-                referenceGround, chain.length(), frame.ground, footprintReach, frame.dx, frame.dz);
+                referenceGround, chain.length(), frame.ground, footprintReach, -(float) Math.sin(yaw), (float) Math.cos(yaw));
     }
 
     private float sampleSwingFloor(double footX, double footZ) {
@@ -270,39 +240,40 @@ final class LegIk {
         if (result == null && weight > 0f) release();
         result = null;
         jointWeight = 0f;
-        standingPlanted = false;
-        walkStandingRequested = false;
+        plantedContact = false;
+        walkRequested = false;
         if (mode != frame.mode || (chain != null && !chain.isValid())) {
             release();
             chain = null;
         }
         mode = frame.mode;
         if (!enabled || knee == null) {
-            if (weight > 0f || walkLock.hasAnchor() || walkLock.isLocked() || swingPlanner.hasTarget()) release();
+            if (weight > 0f) release();
             return;
         }
         if (!frame.plant && !frame.walking && weight == 0f) return;
         if (chain == null) {
-            chain = bindChain(true);
-            if (chain == null) return;
-            // 双段腿绕膝关节局部 X 轴屈曲，取远离伸直姿势的那端。
-            kneeSlot = chain.coordinateSlot(1, 3);
             float lo = knee.get(MotorParam.LowerLimit, 3);
             float hi = knee.get(MotorParam.UpperLimit, 3);
+            // 只有单向屈曲的膝关节能由限位确定弯曲平面。双向膝保留动画弯曲分支，优先追踪落点。
+            fixedBend = lo < hi && (lo >= -STRAIGHT_TOLERANCE || hi <= STRAIGHT_TOLERANCE);
+            chain = bindChain(true);
+            if (chain == null) return;
+            kneeSlot = chain.coordinateSlot(1, 3);
             foldLimit = lo < hi ? (Math.abs(lo) > Math.abs(hi) ? lo : hi) : Float.NaN;
             // 直腿沿自身方向缩短时，一阶导数为零。用膝盖弯曲侧引导双段解析初值。
             pole.set(chain.origin()).add(0f, 0f, foldLimit > 0f ? -1f : 1f);
         }
         this.frame = frame;
-        walkStandingRequested = mode == LocomotionMode.WALK && frame.plant;
+        walkRequested = mode == LocomotionMode.WALK && (frame.plant || frame.walking);
         chain.requestPose();
     }
 
-    /** 采集本条腿在 WALK 站立期间的几何与交接快照，供整机足端协调器统一决策。 */
-    void prepareStandingInput(SkeletonInstance rig, FootGaitCoordinator.FootInput out) {
+    /** 采集本条腿在 WALK 期间的几何与地面采样入口，供整机足端协调器统一决策。 */
+    void prepareWalkInput(SkeletonInstance rig, FootGaitCoordinator.FootInput out) {
         out.available = false;
         var binding = chain == null ? null : chain.binding();
-        if (!walkStandingRequested || binding == null || frame == null) return;
+        if (!walkRequested || binding == null || frame == null) return;
         var weights = rig.getIkWeights();
         jointWeight = Math.min(weights[binding.node(0)], weights[binding.node(1)]);
         var baseEnd = rig.getBasePose().global(binding.getEffector().getNode());
@@ -333,39 +304,24 @@ final class LegIk {
             out.restX = out.animX;
             out.restZ = out.animZ;
         }
-        out.hasWalkAnchor = walkLock.hasAnchor();
-        out.walkAnchorX = walkLock.lockX();
-        out.walkAnchorGroundY = walkLock.lockGroundY();
-        out.walkAnchorZ = walkLock.lockZ();
-        out.walkAnchorYaw = walkLock.hasAnchor() ? walkLock.lockYaw() : frame.rootYaw;
-        out.hadWalkSwing = swingPlanner.hasTarget() || strideWarping;
-        if (strideWarping) {
-            out.animX = lastWarpX;
-            out.animZ = lastWarpZ;
-            out.walkSwingTipY = lastWarpTipY;
-        } else {
-            out.walkSwingTipY = swingPlanner.plannedTipY();
-        }
-        out.surfaceSampler = standingSurfaceSampler;
-        out.floorSampler = standingFloorSampler;
+        out.hip = hipName();
+        out.landingSampler = landingSampler;
+        out.surfaceSampler = surfaceSampler;
+        out.floorSampler = floorSampler;
     }
 
     /** 把整机足端协调器的本步结论提交到 Spark IK 骨架。 */
-    void applyStandingState(SkeletonInstance rig, FootGaitCoordinator.FootState st) {
+    void applyWalkState(SkeletonInstance rig, FootGaitCoordinator.FootState st) {
         var binding = chain == null ? null : chain.binding();
-        if (!walkStandingRequested || binding == null || frame == null) return;
-        walkLock.clear();
-        swingPlanner.clear();
-        strideWarping = false;
-        anchorBlend = 0f;
+        if (!walkRequested || binding == null || frame == null) return;
         if (st.mode == FootGaitCoordinator.Mode.INACTIVE) {
             release();
             return;
         }
         boolean planted = st.mode == FootGaitCoordinator.Mode.PLANTED;
-        standingPlanted = planted;
+        plantedContact = planted;
         targetY = (float) st.targetTipY;
-        evaluate = planted && frame.acceptHeight && jointWeight == 1f;
+        evaluate = planted && !frame.hasWalkPrediction && frame.acceptHeight && jointWeight == 1f;
         weight = blend(weight, true, frame.dt, planted ? FADE : WalkSwingPlanner.FADE_IN);
         if (weight == 0f) {
             release();
@@ -376,8 +332,53 @@ final class LegIk {
         target.set(goalDx, (float) (targetY - frame.root.y), goalDz);
         if (weight < 1f || !evaluate) contact.clear();
         frame.rotation.transformInverse(target);
-        var goal = weight == 1f ? standingTarget : new IKTarget(target, null, weight, 0f, pole);
-        rig.submit(binding, goal);
+        // 绕根局部 Y 转动膝盖的弯曲平面。支撑时跟随落向，摆动时连续转到下一落向。
+        // 对没有独立踝关节的两段链，保留末端位置的求解自由度；轮心仍可绕轮轴自转。
+        float turn = FootGaitCoordinator.wrapAngle(frame.rootYaw - st.heading());
+        pole.set(0f, 0f, foldLimit > 0f ? -1f : 1f);
+        if (fixedBend) pole.rotateY(turn);
+        pole.add(chain.origin());
+        // 跨阶时两脚可能相差一个踏面，腿已接近伸展或折叠极限，优先满足端点和站高约束。
+        double supportY = planted ? st.targetGroundY : st.endGroundY;
+        // 原片抬起的是哪条腿不一定与本步的支撑脚一致。按踏面判断，不因原片脚高跨阈值
+        // 就在一次支撑中途撤销朝向约束。
+        boolean guide = fixedBend && Math.abs(supportY - frame.ground) <= WalkSwingPlanner.FLAT_THRESHOLD;
+        if (weight == 1f && guide && guideBend(rig.getBasePose(), binding.node(1), binding.getEffector().getNode())) {
+            rig.submit(binding, walkTarget);
+        } else {
+            rig.submit(binding, weight == 1f ? standingTarget : new IKTarget(target, null, weight, 0f, pole));
+        }
+    }
+
+    /**
+     * 双段链只指定末端点时，可绕髋脚连线旋转。用余弦定理求出与目标位置相容的膝位，
+     * 将原片小腿方向和铰轴一起映射到该平面，保留末端安装姿势与被动轮的自转。
+     * 伸直时也保留平面朝向，避免弯曲分支在近直腿处翻转。
+     */
+    private boolean guideBend(SkeletonPose base, int knee, int effector) {
+        var hipPoint = chain.origin();
+        base.mount(knee).transformPosition(base.position(knee), kneePoint);
+        base.global(effector).transformPosition(tip, lower).sub(kneePoint);
+        base.mount(knee).transformDirection(axis.set(1f, 0f, 0f));
+        float a = kneePoint.distance(hipPoint), b = lower.length();
+        float distance = ray.set(target).sub(hipPoint).length();
+        if (!(distance > 1e-5f && a > 1e-5f && b > 1e-5f)) return false;
+        ray.div(distance);
+        // Bullet 膝关节限位描述下段的折转，膝点向相反一侧凸出。
+        bend.set(hipPoint).sub(pole);
+        bend.fma(-bend.dot(ray), ray);
+        if (bend.lengthSquared() < 1e-6f) return false;
+        bend.normalize();
+        basis.identity().lookAlong(lower, axis);
+        ray.cross(bend, kneePoint);
+        if (kneePoint.dot(axis) < 0f) kneePoint.negate();
+        float d = Math.clamp(distance, Math.max(1e-5f, Math.abs(a - b)), a + b);
+        float along = (a * a - b * b + d * d) / (2f * d);
+        float height = (float) Math.sqrt(Math.max(0f, a * a - along * along));
+        lower.set(ray).mul(d - along).fma(-height, bend);
+        orientation.identity().lookAlong(lower, kneePoint).conjugate().mul(basis);
+        orientation.mul(base.global(effector).getUnnormalizedRotation(basis)).normalize();
+        return orientation.isFinite();
     }
 
     static float blend(float weight, boolean planting, float dt) {
@@ -401,9 +402,6 @@ final class LegIk {
         frame.rotation.transform(chain.origin(), pivot);
         boolean rolling = mode == LocomotionMode.DRIVE && radius > 0f;
         if (frame.plant) {
-            walkLock.clear();
-            swingPlanner.clear();
-            anchorBlend = 0f;
             float x = (float) (frame.root.x + animated.x);
             float z = (float) (frame.root.z + animated.z);
             float range = Math.min(frame.range, chain.length());
@@ -430,260 +428,19 @@ final class LegIk {
             lastTipAboveSole = radius;
         } else {
             evaluate = false;
-            endWorldRotation.rotation(frame.rotation).mul(baseEnd);
-            float tipAboveSole = Math.max(radius, animated.y - shape.lowestY(endWorldRotation));
-            var cycle = frame.walkCycle();
-            float phase = frame.walkPhase();
-            var foot = cycle == null ? null : cycle.foot(hip.attr.locatorName);
-            double animWorldX = frame.root.x + animated.x;
-            double animWorldY = frame.root.y + animated.y;
-            double animWorldZ = frame.root.z + animated.z;
-            double hipWorldX = frame.root.x + pivot.x;
-            double hipWorldY = frame.root.y + pivot.y;
-            double hipWorldZ = frame.root.z + pivot.z;
-            boolean handoffFromWarp = !walkLock.isLocked() && strideWarping
-                    && Double.isFinite(lastWarpX) && Double.isFinite(lastWarpTipY) && Double.isFinite(lastWarpZ);
-            double lockCandX = handoffFromWarp ? lastWarpX : animWorldX;
-            double lockCandY = handoffFromWarp ? Math.min(animWorldY, lastWarpTipY) : animWorldY;
-            double lockCandZ = handoffFromWarp ? lastWarpZ : animWorldZ;
-            boolean locked = walkLock.update(cycle, foot, phase, frame.yaw,
-                    lockCandX, lockCandY, lockCandZ,
-                    hipWorldX, hipWorldY, hipWorldZ,
-                    chain.length(), tipAboveSole, frame.ground, surfaceSampler);
-            if (locked) {
-                swingPlanner.onStance(cycle, (float) walkLock.lockGroundY());
-                strideWarping = false;
-                hasSwingLiftoff = false;
-                anchorBlend = 1f;
-                weight = blend(weight, true, frame.dt, WalkFootLock.FADE_IN);
-                if (weight == 0f) {
-                    releaseFade();
-                    return;
-                }
-                double goalY = walkLock.lockGroundY() + tipAboveSole;
-                targetY = (float) goalY;
-                target.set((float) (walkLock.lockX() - frame.root.x),
-                        (float) (goalY - frame.root.y),
-                        (float) (walkLock.lockZ() - frame.root.z));
-            } else {
-                float swingProgress = foot == null ? Float.NaN : foot.stance().swingProgress(phase);
-                float strideScale = frame.walkStrideScale();
-                boolean warpStride = cycle != null && hasRestOffset
-                        && Math.abs(strideScale - 1f) > STRIDE_WARP_EPSILON;
-                float sinYaw = (float) Math.sin(frame.rootYaw), cosYaw = (float) Math.cos(frame.rootYaw);
-                float restLocalX = animated.x;
-                float restLocalZ = animated.z;
-                if (hasRestOffset) {
-                    restLocalX = -cosYaw * restOffsetX + sinYaw * restOffsetZ;
-                    restLocalZ = -sinYaw * restOffsetX - cosYaw * restOffsetZ;
-                }
-                float warpedX = warpStride ? restLocalX + strideScale * (animated.x - restLocalX) : animated.x;
-                float warpedZ = warpStride ? restLocalZ + strideScale * (animated.z - restLocalZ) : animated.z;
-                if (warpStride && strideScale > 1f) {
-                    float maxHoriz = 0.90f * chain.length();
-                    float relX = warpedX - pivot.x, relZ = warpedZ - pivot.z;
-                    float horiz = (float) Math.hypot(relX, relZ);
-                    if (horiz > maxHoriz && horiz > 1e-5f) {
-                        float clampScale = maxHoriz / horiz;
-                        warpedX = pivot.x + relX * clampScale;
-                        warpedZ = pivot.z + relZ * clampScale;
-                    }
-                }
-                double swingWorldX = frame.root.x + warpedX;
-                double swingWorldZ = frame.root.z + warpedZ;
-
-                float liftScale = warpStride ? Math.min(1f, strideScale) : 1f;
-                float swingFloorRef = sampleWalkSurface(swingWorldX, swingWorldZ);
-                float baseFloorRef = Float.isFinite(swingFloorRef) ? swingFloorRef : frame.ground;
-                float scaledAnimLift = Math.max(0f, (float) animWorldY - (baseFloorRef + tipAboveSole)) * liftScale;
-                double warpedAnimY = warpStride ? baseFloorRef + tipAboveSole + scaledAnimLift : animWorldY;
-
-                float predictedGroundY = Float.NaN;
-                float midGroundY = Float.NaN;
-                float currentFloorY = Float.NaN;
-                double predWorldX = Double.NaN;
-                double predWorldZ = Double.NaN;
-                if (cycle != null && foot != null && Float.isFinite(swingProgress) && frame.hasWalkPrediction) {
-                    float seconds = cycle.predictLanding(foot, phase, frame.walkRate(), frame.walkPathScale,
-                            warpStride ? strideScale : 1f, hasRestOffset ? restOffsetX : 0f,
-                            hasRestOffset ? restOffsetZ : 0f,
-                            frame.rootYaw, frame.yawRate, frame.walkVelocity.x, frame.walkVelocity.z, landingOffset);
-                    if (Float.isFinite(seconds)) {
-                        predWorldX = frame.root.x + frame.walkVelocity.x * frame.dt + landingOffset.x;
-                        predWorldZ = frame.root.z + frame.walkVelocity.z * frame.dt + landingOffset.y;
-                        float predictedRef = frame.predictedGroundY(seconds, chain.length());
-                        predictedGroundY = samplePredictedWalkSurface(predWorldX, predWorldZ, predictedRef);
-                        midGroundY = frame.probe.footSurface(frame.space,
-                                (float) (0.5 * (swingWorldX + predWorldX)), (float) (0.5 * (swingWorldZ + predWorldZ)),
-                                0.5f * (frame.ground + predictedRef), chain.length(), frame.ground);
-                        currentFloorY = sampleSwingFloor(swingWorldX, swingWorldZ);
-                    }
-                }
-                // 弯道行走时在随体坐标系中释放离地偏移并随根偏航共转，外侧腿自动沿外圆弧绕过内侧支撑腿，
-                // 避免世界坐标直线弦切入弯心穿过承重腿。
-                float curveBlend = Float.isFinite(swingProgress)
-                        ? Math.clamp((Math.abs(frame.yawRate) - CURVE_SWING_MIN_YAW_RATE)
-                                / (CURVE_SWING_FULL_YAW_RATE - CURVE_SWING_MIN_YAW_RATE), 0f, 1f)
-                        : 0f;
-                float swingGoalX = warpedX;
-                float swingGoalZ = warpedZ;
-                if (Float.isFinite(swingProgress)) {
-                    float warpedBodyX = -cosYaw * warpedX - sinYaw * warpedZ;
-                    float warpedBodyZ = sinYaw * warpedX - cosYaw * warpedZ;
-                    if (!hasSwingLiftoff) {
-                        float liftWx = walkLock.hasAnchor() ? (float) (walkLock.lockX() - frame.root.x) : warpedX;
-                        float liftWz = walkLock.hasAnchor() ? (float) (walkLock.lockZ() - frame.root.z) : warpedZ;
-                        float liftBodyX = -cosYaw * liftWx - sinYaw * liftWz;
-                        float liftBodyZ = sinYaw * liftWx - cosYaw * liftWz;
-                        float dxBody = liftBodyX - warpedBodyX;
-                        float dzBody = liftBodyZ - warpedBodyZ;
-                        float maxDelta = 0.6f * chain.length();
-                        float deltaMag = (float) Math.hypot(dxBody, dzBody);
-                        if (deltaMag > maxDelta && deltaMag > 1e-5f) {
-                            float s = maxDelta / deltaMag;
-                            dxBody *= s;
-                            dzBody *= s;
-                        }
-                        swingLiftoffDeltaX = dxBody;
-                        swingLiftoffDeltaZ = dzBody;
-                        hasSwingLiftoff = true;
-                    }
-                    if (curveBlend > 0f) {
-                        float u = Math.clamp(swingProgress, 0f, 1f);
-                        float h = u * u * (3f - 2f * u);
-                        float arch = (float) Math.sin(Math.PI * u);
-                        float bodyX = warpedBodyX + (1f - h) * swingLiftoffDeltaX;
-                        float bodyZ = warpedBodyZ + (1f - h) * swingLiftoffDeltaZ;
-                        if (hasRestOffset && Math.abs(restOffsetX) > 1e-3f) {
-                            float side = Math.signum(restOffsetX);
-                            // 急转离地偏移可能偏向中线内侧，摆动中段平滑推回至少不比原片更靠内。
-                            float minSideLat = warpedBodyX * side;
-                            float curSideLat = bodyX * side;
-                            if (curSideLat < minSideLat) {
-                                bodyX += side * (minSideLat - curSideLat) * arch;
-                            }
-                            // 外侧腿（左转时的右腿、右转时的左腿）中段适度外摆，绕过承重腿。
-                            if (side * frame.yawRate < 0f) {
-                                bodyX += side * arch * curveBlend * OUTER_ARC_CLEARANCE * chain.length();
-                            }
-                        }
-                        float arcLocalX = -cosYaw * bodyX + sinYaw * bodyZ;
-                        float arcLocalZ = -sinYaw * bodyX - cosYaw * bodyZ;
-                        float blendedX = warpedX + curveBlend * (arcLocalX - warpedX);
-                        float blendedZ = warpedZ + curveBlend * (arcLocalZ - warpedZ);
-                        // 裁剪弯道水平伸展在链长安全半径内，保留竖直抬脚与贴地余量。
-                        float maxHoriz = 0.90f * chain.length();
-                        float relX = blendedX - pivot.x, relZ = blendedZ - pivot.z;
-                        float horiz = (float) Math.hypot(relX, relZ);
-                        if (horiz > maxHoriz && horiz > 1e-5f) {
-                            float clampScale = maxHoriz / horiz;
-                            blendedX = pivot.x + relX * clampScale;
-                            blendedZ = pivot.z + relZ * clampScale;
-                        }
-                        swingGoalX = blendedX;
-                        swingGoalZ = blendedZ;
-                    }
-                } else {
-                    hasSwingLiftoff = false;
-                }
-                boolean horizontalTrack = warpStride || curveBlend > 0f;
-                boolean swinging = swingPlanner.update(cycle, swingProgress, frame.dt, frame.ground,
-                        predictedGroundY, midGroundY, currentFloorY, warpedAnimY, tipAboveSole,
-                        swingGoalX - pivot.x, hipWorldY, swingGoalZ - pivot.z, chain.length());
-                if (swinging) {
-                    weight = blend(weight, true, frame.dt, WalkSwingPlanner.FADE_IN);
-                    if (weight == 0f) {
-                        releaseFade();
-                        return;
-                    }
-                    float goalX = swingGoalX;
-                    float goalZ = swingGoalZ;
-                    if (walkLock.hasAnchor()) {
-                        anchorBlend = blend(anchorBlend, false, frame.dt, WalkSwingPlanner.HORIZONTAL_RELEASE);
-                        if (anchorBlend > 0f) {
-                            goalX += anchorBlend * ((float) (walkLock.lockX() - frame.root.x) - swingGoalX);
-                            goalZ += anchorBlend * ((float) (walkLock.lockZ() - frame.root.z) - swingGoalZ);
-                        } else {
-                            walkLock.clearAnchor();
-                        }
-                    }
-                    targetY = swingPlanner.plannedTipY();
-                    strideWarping = horizontalTrack;
-                    if (horizontalTrack) {
-                        lastWarpX = frame.root.x + goalX;
-                        lastWarpTipY = targetY;
-                        lastWarpZ = frame.root.z + goalZ;
-                    }
-                    target.set(goalX, (float) (targetY - frame.root.y), goalZ);
-                } else if (horizontalTrack) {
-                    weight = blend(weight, true, frame.dt, WalkSwingPlanner.FADE_IN);
-                    if (weight == 0f) {
-                        releaseFade();
-                        return;
-                    }
-                    float goalX = swingGoalX;
-                    float goalZ = swingGoalZ;
-                    if (walkLock.hasAnchor()) {
-                        anchorBlend = blend(anchorBlend, false, frame.dt, WalkSwingPlanner.HORIZONTAL_RELEASE);
-                        if (anchorBlend > 0f) {
-                            goalX += anchorBlend * ((float) (walkLock.lockX() - frame.root.x) - swingGoalX);
-                            goalZ += anchorBlend * ((float) (walkLock.lockZ() - frame.root.z) - swingGoalZ);
-                        } else {
-                            walkLock.clearAnchor();
-                        }
-                    }
-                    float floorY = sampleWalkSurface(frame.root.x + goalX, frame.root.z + goalZ);
-                    float baseFloor = Float.isFinite(floorY) ? floorY : frame.ground;
-                    float animLift = Math.max(0f, (float) animWorldY - (baseFloor + tipAboveSole));
-                    // 步幅收缩时同步按比例收缩平地抬脚高度，避免 run/sprint 减速时在髋下原地高抬腿/缩腿。
-                    float desiredTipY = baseFloor + tipAboveSole + animLift * liftScale;
-                    float clampedTipY = WalkSwingPlanner.clampReach(desiredTipY,
-                            goalX - pivot.x, hipWorldY, goalZ - pivot.z, chain.length());
-                    targetY = Float.isFinite(clampedTipY) ? clampedTipY : desiredTipY;
-                    strideWarping = true;
-                    lastWarpX = frame.root.x + goalX;
-                    lastWarpTipY = targetY;
-                    lastWarpZ = frame.root.z + goalZ;
-                    target.set(goalX, (float) (targetY - frame.root.y), goalZ);
-                } else if (walkLock.hasAnchor()) {
-                    strideWarping = false;
-                    weight = blend(weight, false, frame.dt, WalkFootLock.FADE_OUT);
-                    if (weight == 0f) {
-                        releaseFade();
-                        return;
-                    }
-                    double goalY = walkLock.lockGroundY() + tipAboveSole;
-                    targetY = (float) goalY;
-                    target.set((float) (walkLock.lockX() - frame.root.x),
-                            (float) (goalY - frame.root.y),
-                            (float) (walkLock.lockZ() - frame.root.z));
-                } else if (swingPlanner.hasTarget()) {
-                    strideWarping = false;
-                    weight = blend(weight, false, frame.dt, WalkSwingPlanner.FADE_OUT);
-                    if (weight == 0f) {
-                        releaseFade();
-                        return;
-                    }
-                    targetY = swingPlanner.plannedTipY();
-                    target.set(animated.x, (float) (targetY - frame.root.y), animated.z);
-                } else {
-                    strideWarping = false;
-                    weight = blend(weight, false, frame.dt, FADE);
-                    if (weight == 0f) {
-                        releaseFade();
-                        return;
-                    }
-                    // 站立退出且未进入行走锁脚、步幅缩放或摆动越障时，只淡出竖直修正，水平动画由作者控制。
-                    target.set(animated.x, (float) (targetY - frame.root.y), animated.z);
-                }
+            weight = blend(weight, false, frame.dt, FADE);
+            if (weight == 0f) {
+                release();
+                return;
             }
+            target.set(animated);
         }
         if (weight < 1f || !evaluate) contact.clear();
         goalDx = target.x;
         goalDz = target.z;
         frame.rotation.transformInverse(target);
         // DRIVE 的屈膝动画提供了弯曲初值，允许求解器复用上一物理步的修正。
-        var goal = weight == 1f ? (rolling ? rollingTarget : standingTarget)
+        var goal = weight == 1f ? (rolling ? positionTarget : standingTarget)
                 : new IKTarget(target, null, weight, 0f, rolling ? null : pole);
         rig.submit(binding, goal);
     }
@@ -711,7 +468,9 @@ final class LegIk {
             return;
         }
         float knee = pose.coordinates(binding.node(1))[kneeSlot];
-        boolean extended = solved.distance(pivot) >= 0.999f * length || Math.abs(knee) < STRAIGHT_TOLERANCE;
+        // 若目标本身已超出链长，姿态求解残差可能让实际膝角看起来仍未伸直。
+        boolean extended = solved.distance(pivot) >= 0.999f * length || Math.abs(knee) < STRAIGHT_TOLERANCE
+                || mode == LocomotionMode.WALK && target.distanceSquared(chain.origin()) >= length * length;
         boolean folded = Math.abs(knee - foldLimit) < FOLDED_TOLERANCE;
         float deltaY = (float) (targetY - frame.root.y - solved.y);
         contact.observe((float) frame.root.y, deltaY, extended, folded, length, targetY,

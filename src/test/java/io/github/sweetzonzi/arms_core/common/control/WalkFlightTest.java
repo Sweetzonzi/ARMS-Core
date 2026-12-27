@@ -1,0 +1,153 @@
+package io.github.sweetzonzi.arms_core.common.control;
+
+import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis.Stance;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static io.github.sweetzonzi.arms_core.common.control.FootGaitCoordinator.Mode.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class WalkFlightTest {
+    private final FootGaitCoordinator gait = new FootGaitCoordinator();
+    private final FootGaitCoordinator.FootInput in = new FootGaitCoordinator.FootInput();
+    private final WalkCycle.Foot track = new WalkCycle.Foot("leg", new Stance(0.9f, 0.3f, 3f),
+            List.of(new WalkCycle.Sample(0, -1, 0), new WalkCycle.Sample(0, -0.5f, 0.5f)));
+    private final WalkCycle cycle = new WalkCycle(1f, 3f, List.of(track));
+
+    @Test
+    void sharesRateAndStrideWithoutFeedingEitherBackIntoMotion() {
+        var plan = gait.plan;
+        plan.motion(0, 0, 0, 0, 2.43f, 0, 0, 0);
+        plan.rhythm(cycle, null, 0f, 1f, 1f, true, true, 0.01f);
+        for (double ratio : new double[]{0.04, 0.81, 1, 1.44, 2.56}) {
+            double speed = ratio * cycle.naturalSpeed();
+            float rate = plan.fitRate(cycle, speed, cycle.playbackRate(speed));
+            float stride = cycle.strideAtRate(speed, rate);
+            assertEquals(ratio, rate * stride, 1e-5);
+            if (ratio >= 0.81 && ratio <= 1.44) assertEquals(rate, stride, 1e-5);
+        }
+        assertEquals(WalkCycle.MIN_RATE, cycle.flightRate(0f));
+        assertEquals(WalkCycle.MAX_RATE, cycle.flightRate(100f));
+        assertEquals(WalkCycle.MAX_STRIDE_SCALE, cycle.strideAtRate(100f, WalkCycle.MAX_RATE));
+        assertEquals(2.43f, plan.vz);
+    }
+
+    private void frame(float t) {
+        in.available = in.hasRestOffset = true;
+        in.hip = track.hip();
+        in.chainLength = 1f;
+        in.hipY = 0.85;
+        in.hipZ = in.restZ = 3 * t;
+        in.animZ = in.hipZ - 0.6;
+        in.animY = 0.45;
+        in.surfaceSampler = (x, z) -> 0f;
+        gait.plan.motion(0, in.hipZ, 0, 0, 3f, 0, 0, 0);
+        gait.plan.rhythm(cycle, null, 0.2f + t, 1, 1, true, true, 0.01f);
+    }
+
+    @Test
+    void boundsStanceAroundItsOriginalCenterAndKeepsTheSwingInPoseSpace() {
+        frame(0);
+        assertEquals(0.8, gait.plan.swingSpan(in, track), 1e-5);
+        assertEquals(0.8, gait.plan.untilLanding(in, track), 1e-5);
+        assertEquals(0.4, track.stance().fraction(), 1e-5);
+        var feet = List.of(in);
+        gait.advance(feet, 0.01f, 0);
+        var st = gait.state(0);
+        assertEquals(SWINGING, st.mode);
+        assertEquals(0, st.targetZ, 1e-5);
+        double mark = st.endZ;
+        assertEquals(2.7, mark, 1e-5);
+        for (int i = 1; i <= 85; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+            if (i == 40) {
+                // 此时落点连线已越过髋，原片仍在后蹬。即使两脚相对净空为零也应保留该姿态。
+                assertEquals(in.animZ, st.targetZ, 1e-5);
+                assertEquals(in.animY, st.targetTipY, 1e-5);
+            }
+            if (i > 80) {
+                assertEquals(PLANTED, st.mode);
+                assertEquals(mark, st.targetZ, 1e-5);
+            }
+        }
+    }
+
+    @Test
+    void releasesUnreachableSupportAtAnEdgeAndOnlyReplansOntoAValidSurface() {
+        var feet = List.of(in);
+        in.landingSampler = (x, z, remaining, yaw) -> Float.NaN;
+        for (int i = 0; i <= 25; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+            if (i == 10) assertEquals(PLANTED, gait.state(0).mode);
+            if (i >= 18) assertEquals(INACTIVE, gait.state(0).mode);
+        }
+        in.landingSampler = null;
+        frame(0.26f);
+        gait.advance(feet, 0.01f, 0);
+        var st = gait.state(0);
+        assertEquals(SWINGING, st.mode);
+        assertEquals(in.animZ, st.startZ);
+        assertEquals(2.7, st.endZ, 1e-5);
+    }
+
+    @Test
+    void missingProbeKeepsValidGoalAndDoesNotDiscardTheRestOfThePose() {
+        var feet = List.of(in);
+        frame(0);
+        in.landingSampler = (x, z, remaining, yaw) -> z < 2 ? 0f : Float.NaN;
+        gait.advance(feet, 0.01f, 0);
+        var st = gait.state(0);
+        assertTrue(st.endZ < 2);
+        in.landingSampler = null;
+        for (int i = 1; i <= 40; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+        }
+        assertEquals(2.7, st.endZ, 1e-5);
+        assertEquals(in.animZ, st.targetZ, 1e-5);
+        double z = st.endZ;
+        frame(0.41f);
+        in.landingSampler = (x, at, time, yaw) -> at < 2 ? 0f : Float.NaN;
+        gait.advance(feet, 0.01f, 0);
+        assertEquals(z, st.endZ);
+        assertEquals(in.animZ, st.targetZ, 1e-5);
+    }
+
+    @Test
+    void losingClipReleasesPoseContinuouslyEvenIfTheNewFootPoseIsOpposite() {
+        var feet = List.of(in);
+        for (int i = 0; i <= 40; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+        }
+        var st = gait.state(0);
+        double z = st.targetZ, y = st.targetTipY;
+        in.animZ = in.hipZ + 0.6;
+        in.animY = 0;
+        gait.plan.rhythm(null, cycle, Float.NaN, 1, 1, true, true, 0);
+        gait.advance(feet, 0, 0);
+        assertEquals(z, st.targetZ, 1e-5);
+        assertEquals(y, st.targetTipY, 1e-5);
+        assertEquals(SWINGING, st.mode);
+        assertEquals(0.4, st.duration, 1e-5);
+    }
+
+    @Test
+    void shortTravelKeepsAuthoredContactAndObstaclesOverrideTheFreePose() {
+        frame(0);
+        gait.plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
+        assertEquals(0.6, gait.plan.swingSpan(in, track), 1e-5);
+        assertEquals(0.7, gait.plan.untilLanding(in, track), 1e-5);
+        var feet = List.of(in);
+        for (int i = 0; i <= 40; i++) {
+            frame(i * 0.01f);
+            in.floorSampler = (x, z) -> 0.25f;
+            in.animY = 0.03;
+            gait.advance(feet, 0.01f, 0);
+        }
+        assertTrue(gait.state(0).targetTipY >= 0.25);
+    }
+}
