@@ -23,7 +23,14 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 }
 ```
 
+## 版本与源码联调
+
+- **只有用户明确要求时才调整模组或依赖版本号。** 联调和测试时保持 `../Machine-Max/gradle.properties#mod_version` 和 `./gradle.properties#machine_max_version` 不变。禁止为区分本地构建自行递增版本号或覆盖 Maven Local 中的同版本制品。
+- **与 MM 联调必须用源码模式。** 在 ARMS-Core 根目录运行 `.\gradlew --offline -ParmsUseUpstreamSources=true :Machine-Max:check check`。构建、测试、启动客户端或 GameTest 都带上该开关。即使两个版本号相同，本机缓存的 JAR 也可能缺少 MM 工作树中的改动。
+
 ## 常用开发命令
+
+以下命令使用固定二进制依赖。需要 MM 工作树中的代码时，在 `--offline` 后加 `-ParmsUseUpstreamSources=true`。
 
 ```powershell
 # 客户端运行（物理线程与 KCC 调试主要看这个）
@@ -94,14 +101,15 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 
 ## 复合构建依赖（极易踩坑）
 
-三个上游源码目录存在时，默认就会作为复合构建纳入 Gradle/IDEA，因此可以直接从 ARMS-Core 的 Gradle 工具窗口运行 `:Machine-Max:runClient` 等上游任务。默认依赖仍使用 `gradle.properties` 中固定版本的二进制制品，不会因 ARMS-Core 的构建而重建或占用上游 jar；日常 `build`、`test`、`runClient`、`runGameTestServer` 无需额外参数。只有需要 ARMS-Core 与上游源码联调时才开启源码替换：
+三个上游源码目录存在时，Gradle 和 IDEA 可以直接运行 `:Machine-Max:runClient` 等上游任务。ARMS-Core 默认按固定版本解析二进制依赖。联调上游代码时使用下面的源码模式命令。
 
 ```powershell
 .\gradlew --offline -ParmsUseUpstreamSources=true build
 .\gradlew --offline -ParmsUseUpstreamSources=true runClient
+.\gradlew --offline -ParmsUseUpstreamSources=true runGameTestServer
 ```
 
-`settings.gradle` 通过**复合构建（composite build）**引入三个同级源码目录；`-ParmsUseUpstreamSources=true` 才会把 ARMS-Core 对应的二进制依赖替换成这些工程。默认模式会关闭 ARMS-Core 配置上的 Gradle 全局依赖替换规则，以免“可见上游任务”意外变成“依赖上游源码”：
+`./settings.gradle#includeUpstreamBuild` 引入三个同级工程。`./repositories.gradle#useGlobalDependencySubstitutionRules` 根据 `-ParmsUseUpstreamSources=true` 启用源码依赖替换。
 
 | 依赖 | 源码目录 | 默认二进制坐标 |
 |------|----------|--------------|
@@ -112,9 +120,8 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 - 默认模式下缺少目录只会使对应上游 Gradle 任务不可见；源码模式要求三个目录全部存在，缺少任一目录会立即报错，不会静默回退到二进制。
 - 修改 `settings.gradle` 或 `gradle.properties` 中 `spark_core_dir` / `ballistics_framework_dir` / `machine_max_dir` 可改变源码路径。
 - 默认二进制模式按 `spark_core_version` / `ballistics_framework_version` / `machine_max_version` 解析固定坐标；升级版本时确保对应制品已发布到 Maven Local 或 `repositories.gradle` 配置的远程 Maven 仓库。
-- Machine-Max 没有对应的远程发布版本时，可从 ARMS-Core 根目录运行 `.\gradlew --offline :Machine-Max:publishToMavenLocal`，将当前源码构建发布到 Maven Local；固定坐标解析仍由 `machine_max_version` 控制，版本升级时同步更新该值。Maven Local 是本机共享缓存，不会随仓库提交，也不要在多个工作树中并行覆盖同一版本。
-- 新环境若 `--offline` 报依赖没有缓存，先联网解析固定版本，或将相应上游版本发布到 Maven Local；之后日常离线构建仍不需要源码模式参数。
-- 复合构建会把上游项目的开发期依赖带入本项目运行类路径，可能造成客户端冲突，也可能占用上游 `build/` 下的 jar；并行开发时保持默认二进制模式。同步 IDE 或 `gradlew` 在源码模式下报错时，检查三个目录对应的分支及 API 兼容性。
+- 固定二进制模式缺少缓存时，按锁定版本获取对应制品。Maven Local 由各工作树共享。仅在准备缺失的固定制品并核对源码版本一致后，才从 ARMS-Core 根目录运行 `.\gradlew --offline :Machine-Max:publishToMavenLocal`。
+- 复合构建会把上游项目的开发期依赖带入本项目运行类路径，可能造成客户端冲突，也可能占用上游 `build/` 下的 JAR。并行联调时使用独立工作树或错开占用同一 JAR 的构建。同步 IDE 或 `gradlew` 在源码模式下报错时，检查三个目录对应的分支及 API 兼容性。
 
 ## 构建与资源生成
 
