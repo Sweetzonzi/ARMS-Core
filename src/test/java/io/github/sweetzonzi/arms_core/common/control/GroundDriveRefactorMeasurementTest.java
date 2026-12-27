@@ -107,7 +107,7 @@ class GroundDriveRefactorMeasurementTest {
                 }
             };
             body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-            body.setDriveInput(List.of(new LegDriveAttr(600f, 600f, 6f, 6f, 6f)),
+            body.setDriveInput(List.of(new LegDriveAttr(600f, 600f, 6f, 6f, 6f, 0f, 600f, 0f)),
                     new double[]{1.0, 0.0, 0.0});
             body.setBodyYaw(yawDegrees);
             body.enter();
@@ -147,8 +147,8 @@ class GroundDriveRefactorMeasurementTest {
     void measureBuiltinGroundSpeeds() {
         // 与内置常规型的单腿默认值一致，固定标定条件以便复测。
         List<LegDriveAttr> legs = List.of(
-                new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f),
-                new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f));
+                new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f, 350f, 0f),
+                new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f, 350f, 0f));
         for (int gear = 0; gear < GearResponse.GEARS.size(); gear++) {
             DispatchingSpace space = new DispatchingSpace();
             try {
@@ -241,7 +241,7 @@ class GroundDriveRefactorMeasurementTest {
                 }
             };
             body.setPhysicsLocation(new Vector3f(0f, MechaBodyPreset.HALF_TOTAL, 0f));
-            body.setDriveInput(List.of(new LegDriveAttr(700f, 700f, 1.6f, 4f, 6f, assist)),
+            body.setDriveInput(List.of(new LegDriveAttr(700f, 700f, 1.6f, 4f, 6f, assist, 700f, 0f)),
                     new double[]{0.0, 1.0, 0.0});
             body.enter();
             int flags = StepFlag.contactConceived | StepFlag.contactProcessed;

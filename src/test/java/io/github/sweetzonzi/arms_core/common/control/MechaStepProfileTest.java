@@ -391,7 +391,7 @@ class MechaStepProfileTest {
 
     @Test void tallAssemblyCanWalkAFullBlockWithItsOwnStepHeight() {
         stairs(1, 1f, 1f);
-        start(-1f, 0f, new MechaControlAttr(0.6f, H * 2, 90f, 1.2f));
+        start(-1f, 0f, new MechaControlAttr(0.6f, H * 2, 90f, 1.2f, 1.2f, MechaControlAttr.DEFAULT.locomotion()));
         for (int i = 0; i < 50; i++) {
             float y = rig.root.getPhysicsLocation(null).y;
             tick(4f, 0f);
@@ -402,7 +402,7 @@ class MechaStepProfileTest {
 
     @Test void wideControllerDoesNotSkipShortTreadsOnDescent() {
         stairs(4, 0.5f, 0.5f);
-        start(2.6f, 2f, new MechaControlAttr(0.65f, H * 2, 90f, 1.2f));
+        start(2.6f, 2f, new MechaControlAttr(0.65f, H * 2, 90f, 1.2f, 1.2f, MechaControlAttr.DEFAULT.locomotion()));
         for (int i = 0; i < 122; i++) {
             float before = rig.getGroundY();
             float previous = rig.getSmoothGroundY();

@@ -73,7 +73,7 @@ class HoverControllerTest {
         double g = 9.81;
         var creative = HoverDrive.creativeSource(mass, g);
         var fastJet = new HoverDriveAttr(800f, 0f, 10f, 10f, Float.POSITIVE_INFINITY,
-                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
                 new HoverHorizontalAttr(600f, 0f, 6f, 16f, 30f, Float.NaN, 0.5f, 0f));
 
         // 速度 20 m/s 超过创造冲刺档 18 m/s，创造源 drag_limit=0 退出不反拖，高速喷射部件继续推向 30 m/s。

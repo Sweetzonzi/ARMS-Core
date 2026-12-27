@@ -8,7 +8,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WheelDriveTest {
-    private static final LegDriveAttr LEG = new LegDriveAttr(350, 100, 3, 10, 20, 0, 450);
+    private static final LegDriveAttr LEG = new LegDriveAttr(350, 100, 3, 10, 20, 0, 450, 0f);
     private static final WheelDrive.Leg LEFT = new WheelDrive.Leg(LEG, 0.2);
     private static final WheelDrive.Leg RIGHT = new WheelDrive.Leg(LEG, -0.2);
     private static final List<WheelDrive.Leg> BOTH = List.of(LEFT, RIGHT);
@@ -69,7 +69,7 @@ class WheelDriveTest {
         assertEquals(200, plan(BOTH, -1, 0, -20).force());
         assertEquals(900, plan(BOTH, 0, 0, -10).force());
         assertEquals(-10, plan(BOTH, 0, 0, 0.001).force(), 1e-6);
-        var coast = new LegDriveAttr(350, 100, 3, 10, 20, 1, 0);
+        var coast = new LegDriveAttr(350, 100, 3, 10, 20, 1, 0, 0f);
         assertEquals(0, plan(List.of(new WheelDrive.Leg(coast, 0)), 0, 0, 1).force());
         assertEquals(0, GroundDrive.evaluate(List.of(coast), JOG, false, 1, 0.01, 100, 1, 1000, 10).brakeMagnitude());
     }

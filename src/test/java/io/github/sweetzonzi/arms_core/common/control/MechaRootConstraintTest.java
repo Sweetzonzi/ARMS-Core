@@ -76,13 +76,15 @@ class MechaRootConstraintTest {
 
     @Test
     void controllerUsesHolderDimensionsAndMass() {
-        var attr = new MechaControlAttr(0.7f, 3.6f, 180f, 0.8f);
+        var attr = new MechaControlAttr(0.7f, 3.6f, 180f, 0.8f, 0.8f, MechaControlAttr.DEFAULT.locomotion());
         var body = new MechaCharacter(attr, space);
         var shape = assertInstanceOf(CylinderCollisionShape.class, body.getCollisionShape());
         assertEquals(new Vector3f(0.7f, 1.8f, 0.7f), shape.getHalfExtents(null));
         assertEquals(180f, body.getMass());
-        assertThrows(IllegalArgumentException.class, () -> new MechaControlAttr(0.4f, 0, 1, 0));
-        assertThrows(IllegalArgumentException.class, () -> new MechaControlAttr(0.4f, 2, 1, Float.NaN));
+        assertThrows(IllegalArgumentException.class, () ->
+                new MechaControlAttr(0.4f, 0, 1, 0, 0, MechaControlAttr.DEFAULT.locomotion()));
+        assertThrows(IllegalArgumentException.class, () ->
+                new MechaControlAttr(0.4f, 2, 1, Float.NaN, Float.NaN, MechaControlAttr.DEFAULT.locomotion()));
     }
 
     @Test

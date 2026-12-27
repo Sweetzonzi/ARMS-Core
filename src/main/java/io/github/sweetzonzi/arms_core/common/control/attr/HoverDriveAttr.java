@@ -36,14 +36,6 @@ public record HoverDriveAttr(
     public static final float DEFAULT_CLIMB_SPEED = 6.0f;
     public static final float DEFAULT_UNDERWATER_EFFICIENCY = 0f;
 
-    public HoverDriveAttr(float liftForce, float downForce, float climbSpeed, float descentSpeed,
-                          float ceiling, CeilingMode ceilingMode,
-                          float groundEffectForce, float groundEffectHeight,
-                          HoverHorizontalAttr horizontal) {
-        this(liftForce, downForce, climbSpeed, descentSpeed, ceiling, ceilingMode,
-                groundEffectForce, groundEffectHeight, DEFAULT_UNDERWATER_EFFICIENCY, horizontal);
-    }
-
     public enum CeilingMode {
         ALTITUDE("altitude"),
         AGL("agl");

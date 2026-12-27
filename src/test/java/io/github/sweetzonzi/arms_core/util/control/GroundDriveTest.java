@@ -1,6 +1,9 @@
 package io.github.sweetzonzi.arms_core.util.control;
 
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import org.junit.jupiter.api.Test;
 
@@ -19,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class GroundDriveTest {
 
     /** 单源：F = 700 N、B = 700 N、三档零载速度 6 m/s。 */
-    private static final LegDriveAttr SOURCE = new LegDriveAttr(700f, 700f, 6f, 6f, 6f);
+    private static final LegDriveAttr SOURCE = new LegDriveAttr(700f, 700f, 6f, 6f, 6f, 0f, 700f, 0f);
 
     /** 常速档权重。 */
     private static final double[] JOG = {0.0, 1.0, 0.0};
@@ -87,7 +90,7 @@ class GroundDriveTest {
     @Test
     void multipleSourcesAreSummedBeforeClipping() {
         // 两个 400 N 源在 v = 0 的合计 800 N，被 686.7 N 截一次，而不是各截一次
-        LegDriveAttr half = new LegDriveAttr(400f, 400f, 6f, 6f, 6f);
+        LegDriveAttr half = new LegDriveAttr(400f, 400f, 6f, 6f, 6f, 0f, 400f, 0f);
         assertEquals(686.7, GroundDrive.evaluate(List.of(half, half), JOG, true, 0.0, DT, MASS, 1.0,
                 LOAD, GRAVITY).forceAlong(), 1e-9);
     }
@@ -148,9 +151,14 @@ class GroundDriveTest {
     }
 
     @Test
-    void assistDefaultsToZeroAndRejectsInvalidFractions() {
-        assertEquals(0f, SOURCE.brakeAssist());
-        LegDriveAttr explicitZero = new LegDriveAttr(700f, 700f, 6f, 6f, 6f, 0f);
+    void zeroAssistFromCodecMatchesDirectDriveAndRejectsInvalidFractions() {
+        var config = JsonParser.parseString("""
+                {"locomotion":{"drive":{"max_force":700,"drag_limit":700,"walk_speed":6,
+                  "jog_speed":6,"sprint_speed":6,"brake_assist":0}}}
+                """);
+        var explicitZero = LocomotionAttr.FIELDS.codec().parse(JsonOps.INSTANCE, config)
+                .getOrThrow().drive().orElseThrow().leg();
+        assertEquals(SOURCE, explicitZero);
         for (boolean input : new boolean[]{false, true}) {
             assertEquals(GroundDrive.evaluate(List.of(SOURCE), JOG, input, 2.0, -3.0,
                             DT, MASS, 1.0, LOAD, GRAVITY),
@@ -159,7 +167,7 @@ class GroundDriveTest {
         }
         for (float value : new float[]{-0.01f, 1.01f, Float.NaN, Float.POSITIVE_INFINITY}) {
             assertThrows(IllegalArgumentException.class,
-                    () -> new LegDriveAttr(700f, 700f, 1.6f, 4f, 6f, value));
+                    () -> new LegDriveAttr(700f, 700f, 1.6f, 4f, 6f, value, 700f, 0f));
         }
     }
 
@@ -198,9 +206,9 @@ class GroundDriveTest {
 
     @Test
     void partsBlendAssistByMaximumForceAndTheirOwnJogSpeed() {
-        LegDriveAttr slow = new LegDriveAttr(100f, 100f, 1f, 2f, 10f, 1f);
-        LegDriveAttr fast = new LegDriveAttr(300f, 300f, 1f, 4f, 10f, 0.5f);
-        LegDriveAttr decoration = new LegDriveAttr(0f, 0f, 1f, 30f, 50f, 1f);
+        LegDriveAttr slow = new LegDriveAttr(100f, 100f, 1f, 2f, 10f, 1f, 100f, 0f);
+        LegDriveAttr fast = new LegDriveAttr(300f, 300f, 1f, 4f, 10f, 0.5f, 300f, 0f);
+        LegDriveAttr decoration = new LegDriveAttr(0f, 0f, 1f, 30f, 50f, 1f, 0f, 0f);
         double expectedWeight = (100.0 * Math.exp(-1.0) + 150.0 * Math.exp(-1.0 / 16.0)) / 400.0;
         double exponential = MASS * (1.0 - Math.pow(0.546, DT / 0.05)) * 2.0 / DT;
         for (double[] weights : new double[][]{{1, 0, 0}, JOG, {0, 0, 1}, {0, 0, 0}}) {
@@ -256,7 +264,7 @@ class GroundDriveTest {
 
     private static GroundDrive.Plan assistedPlan(float assist, boolean input, double along,
                                                   double side, double mu, double dt) {
-        LegDriveAttr source = new LegDriveAttr(700f, 700f, 1.6f, 4f, 6f, assist);
+        LegDriveAttr source = new LegDriveAttr(700f, 700f, 1.6f, 4f, 6f, assist, 700f, 0f);
         return GroundDrive.evaluate(List.of(source), JOG, input, along, side,
                 dt, MASS, mu, LOAD, GRAVITY);
     }

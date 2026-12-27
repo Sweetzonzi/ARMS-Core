@@ -42,12 +42,6 @@ public final class MechaControllerSubsystemAttr extends BasicSubsystemDynamicAtt
     /** 手动主手扳机允许的总偏角（度），缺省沿用武器站阈值。 */
     private final Optional<Float> mainWeaponAimToleranceDeg;
 
-    public MechaControllerSubsystemAttr(ResourceLocation modelName,
-                                        ResourceLocation controlGroupPreset,
-                                        Map<String, List<String>> controlOutputs) {
-        this(modelName, controlGroupPreset, controlOutputs, Optional.empty());
-    }
-
     private MechaControllerSubsystemAttr(ResourceLocation modelName, ResourceLocation controlGroupPreset,
                                          Map<String, List<String>> controlOutputs, Optional<Float> mainWeaponAimToleranceDeg) {
         super(modelName);

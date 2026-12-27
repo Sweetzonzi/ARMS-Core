@@ -23,15 +23,6 @@ public record MechaControlAttr(float radius, float height, float mass, float wal
                 MechaWalkingAttr.MASS, locomotion.walk().stepHeight(), locomotion.drive().stepHeight(), locomotion);
     }
 
-    public MechaControlAttr(float radius, float height, float mass, float stepHeight,
-                            ArmsFrame.Locomotion locomotion) {
-        this(radius, height, mass, stepHeight, stepHeight, locomotion);
-    }
-
-    public MechaControlAttr(float radius, float height, float mass, float stepHeight) {
-        this(radius, height, mass, stepHeight, stepHeight, ArmsFrame.Locomotion.DEFAULT);
-    }
-
     public MechaControlAttr {
         if (!Float.isFinite(radius) || radius <= 0f) throw new IllegalArgumentException("radius");
         if (!Float.isFinite(height) || height < MechaBodyPreset.MIN_BODY_HEIGHT) throw new IllegalArgumentException("height");

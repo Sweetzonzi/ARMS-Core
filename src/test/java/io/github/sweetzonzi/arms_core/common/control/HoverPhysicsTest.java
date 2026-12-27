@@ -45,7 +45,7 @@ class HoverPhysicsTest {
         rig.setPhysicsLocation(new Vector3f(0f, halfH + 0.3f, 0f));
         rig.enter();
 
-        var skim = new SkimDriveAttr(1100f, 0.6f, 1.8f, true,
+        var skim = new SkimDriveAttr(1100f, 0.6f, 1.8f, true, 0f,
                 new HoverHorizontalAttr(400f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 10f));
         var parts = List.of(new LocomotionAssembly.SkimPart(null, skim));
 
@@ -84,7 +84,7 @@ class HoverPhysicsTest {
 
         // 仅靠垂直推力偏转（maxForce = 0, maxTiltAngle = 30°），AGL 升限 4.0 m。
         var rotor = new HoverDriveAttr(1300f, 0f, 6f, 6f, 4.0f, HoverDriveAttr.CeilingMode.AGL,
-                0f, 0f, new HoverHorizontalAttr(0f, 0f, 4f, 12f, 20f, Float.NaN, 0.8f, 30f));
+                0f, 0f, 0f, new HoverHorizontalAttr(0f, 0f, 4f, 12f, 20f, Float.NaN, 0.8f, 30f));
         var parts = List.of(new LocomotionAssembly.HoverPart(null, rotor));
 
         // 持续按住上升 2 秒：应升高但被 AGL 升限 4.0m 拦住，不得无限爬升。

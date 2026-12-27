@@ -34,10 +34,10 @@ class HoverDriveTest {
     @Test
     void fastAndSlowHoverPartsComposeWithoutSlowPartDraggingWhenDragLimitZero() {
         var slowLeg = new HoverDriveAttr(900f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
-                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
                 new HoverHorizontalAttr(300f, 0f, 3f, 8f, 10f, Float.NaN, 0.5f, 0f));
         var fastBooster = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
-                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
                 new HoverHorizontalAttr(600f, 0f, 6f, 16f, 24f, Float.NaN, 0.5f, 0f));
 
         // 速度 12 m/s 超过慢件冲刺档 10 m/s，慢件 drag_limit=0 退出不拖后腿，快件继续正向推进。
@@ -48,7 +48,7 @@ class HoverDriveTest {
 
         // 若慢件显式配置 drag_limit = 200 N，则在超速时产生负向反拖。
         var draggyLeg = new HoverDriveAttr(900f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
-                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
                 new HoverHorizontalAttr(300f, 200f, 3f, 8f, 10f, Float.NaN, 0.5f, 0f));
         var dragged = HoverDrive.evaluateHover(List.of(draggyLeg, fastBooster), List.of(), SPRINT,
                 true, 1, 0, 0, 12, 0, 0, 64, 10, 0, 0, 1, MASS, GRAVITY, DT);
@@ -57,7 +57,7 @@ class HoverDriveTest {
 
     @Test
     void skimSettlesAtNominalHoverHeightAndOverloadedCraftSagsSmoothly() {
-        var normalSkim = new SkimDriveAttr(1400f, 0.6f, 1.6f, true,
+        var normalSkim = new SkimDriveAttr(1400f, 0.6f, 1.6f, true, 0f,
                 new HoverHorizontalAttr(300f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 0f));
 
         double h = 0.2;
@@ -86,8 +86,8 @@ class HoverDriveTest {
 
     @Test
     void multipleSkimPartsWithDifferentHeightsReachNaturalEquilibrium() {
-        var lowStrong = new SkimDriveAttr(1000f, 0.4f, 1.0f, true, HoverHorizontalAttr.DEFAULT_SKIM);
-        var highWeak = new SkimDriveAttr(350f, 1.2f, 2.0f, true, HoverHorizontalAttr.DEFAULT_SKIM);
+        var lowStrong = new SkimDriveAttr(1000f, 0.4f, 1.0f, true, 0f, HoverHorizontalAttr.DEFAULT_SKIM);
+        var highWeak = new SkimDriveAttr(350f, 1.2f, 2.0f, true, 0f, HoverHorizontalAttr.DEFAULT_SKIM);
 
         // 高空弱浮游单独撑不住 70kg（686.7 N），整机从 1.1m 下沉到 0.4m 以下由两件合力平衡。
         double h = 1.1;
@@ -103,7 +103,7 @@ class HoverDriveTest {
 
     @Test
     void skimOverWaterRespectsPerPartFlag() {
-        var nonWater = new SkimDriveAttr(1200f, 0.5f, 1.5f, false, HoverHorizontalAttr.DEFAULT_SKIM);
+        var nonWater = new SkimDriveAttr(1200f, 0.5f, 1.5f, false, 0f, HoverHorizontalAttr.DEFAULT_SKIM);
         var res = HoverDrive.evaluateSkim(List.of(nonWater), List.of(), JOG,
                 false, 0, 0, false, 0, 0, 0, 0.4, true, 0, 0, 1, MASS, GRAVITY, DT);
         assertFalse(res.supported());
@@ -113,7 +113,7 @@ class HoverDriveTest {
     @Test
     void hoverClimbRateScalesWithThrustToWeightAndOverweightSinksSlowly() {
         var rotor = new HoverDriveAttr(1400f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
-                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
                 new HoverHorizontalAttr(0f, 0f, 4f, 12f, 20f, Float.NaN, 0.8f, 30f));
 
         // 轻载 70kg（TWR ≈ 2.04）：爬升稳态速度应接近 6 * sqrt(1 - mg/1400) ≈ 4.28 m/s
@@ -137,7 +137,7 @@ class HoverDriveTest {
     @Test
     void tiltedRotorGeneratesHorizontalForceBoundedByThrustBallAndConeAndTracksTilt() {
         var rotor = new HoverDriveAttr(1200f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
-                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
                 new HoverHorizontalAttr(0f, 0f, 4f, 14f, 24f, Float.NaN, 0.8f, 30f));
 
         // 轻载悬停（mg = 686.7 N）同时向前加速：可偏转水平推力上限为 min(sqrt(1200²-686.7²), 686.7*tan30°) ≈ 396.5 N
@@ -158,9 +158,9 @@ class HoverDriveTest {
 
     @Test
     void tiltedGroundEffectReducesVerticalLiftCapForTiltingPartOnly() {
-        var uprightSkirt = new SkimDriveAttr(600f, 0.5f, 1.5f, true,
+        var uprightSkirt = new SkimDriveAttr(600f, 0.5f, 1.5f, true, 0f,
                 new HoverHorizontalAttr(0f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 0f));
-        var tiltingNozzle = new SkimDriveAttr(600f, 0.5f, 1.5f, true,
+        var tiltingNozzle = new SkimDriveAttr(600f, 0.5f, 1.5f, true, 0f,
                 new HoverHorizontalAttr(0f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 30f));
 
         // 喷口偏转 30°、直立裙甲保持 0°：裙甲地效保持在标称高 0.5m（= 1.0），喷口因斜距 0.5/cos30° > 0.5 进入衰减区而下降。
@@ -189,7 +189,7 @@ class HoverDriveTest {
     @Test
     void hoverIgeBoostsLiftNearGroundAndFadesAtAltitude() {
         var heli = new HoverDriveAttr(900f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
-                HoverDriveAttr.CeilingMode.ALTITUDE, 300f, 2.5f,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 300f, 2.5f, 0f,
                 new HoverHorizontalAttr(0f, 0f, 4f, 12f, 20f, Float.NaN, 0.8f, 25f));
         // 100 kg（981 N）：高空无地效时 900 N 托不住；离地 0.4 m 时 IGE 补足升力可悬停。
         var oge = HoverDrive.evaluateHover(List.of(heli), List.of(), JOG,
@@ -204,10 +204,10 @@ class HoverDriveTest {
     @Test
     void presentationEstimationProducesDistinctPerPartTiltAndThrustWithZeroInput() {
         var uprightLift = HoverDrive.PresentationSpec.fromHover(new HoverDriveAttr(700f, 0f, 6f, 6f,
-                Float.POSITIVE_INFINITY, HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f,
+                Float.POSITIVE_INFINITY, HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
                 new HoverHorizontalAttr(0f, 0f, 4f, 10f, 14f, Float.NaN, 0.8f, 0f)));
         var tiltingRotor = HoverDrive.PresentationSpec.fromHover(new HoverDriveAttr(700f, 0f, 6f, 6f,
-                Float.POSITIVE_INFINITY, HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f,
+                Float.POSITIVE_INFINITY, HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
                 new HoverHorizontalAttr(0f, 0f, 4f, 14f, 24f, Float.NaN, 0.8f, 30f)));
 
         var est = HoverDrive.estimatePresentation(

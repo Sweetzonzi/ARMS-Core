@@ -30,21 +30,6 @@ public record LegDriveAttr(float maxForce, float dragLimit,
                            float walkSpeed, float jogSpeed, float sprintSpeed, float brakeAssist,
                            float brakeForce, float liftPower) {
 
-    public LegDriveAttr(float maxForce, float dragLimit, float walkSpeed, float jogSpeed,
-                        float sprintSpeed, float brakeAssist, float brakeForce) {
-        this(maxForce, dragLimit, walkSpeed, jogSpeed, sprintSpeed, brakeAssist, brakeForce, 0f);
-    }
-
-    public LegDriveAttr(float maxForce, float dragLimit, float walkSpeed, float jogSpeed,
-                        float sprintSpeed, float brakeAssist) {
-        this(maxForce, dragLimit, walkSpeed, jogSpeed, sprintSpeed, brakeAssist, maxForce);
-    }
-
-    public LegDriveAttr(float maxForce, float dragLimit,
-                        float walkSpeed, float jogSpeed, float sprintSpeed) {
-        this(maxForce, dragLimit, walkSpeed, jogSpeed, sprintSpeed, 0f);
-    }
-
     public LegDriveAttr {
         requireNonNegative("maxForce", maxForce);
         requireNonNegative("dragLimit", dragLimit);

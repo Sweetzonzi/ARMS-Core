@@ -21,10 +21,6 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "支撑点引用不能为空") : DataResult.success(name));
 
-    public LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk, Optional<Drive> drive) {
-        this(supports, walk, drive, Optional.empty(), Optional.empty());
-    }
-
     /** 指定同一子部件内的命中框，包含该名称下的全部支撑形状。 */
     public record Support(String subPart, String hitBox) {
         static final Codec<Support> CODEC = Codec.unboundedMap(NAME, NAME).comapFlatMap(fields -> {
@@ -65,11 +61,7 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
 
     /** 一个部件的全部接地轮履共享一份动力。 */
     public record Drive(List<String> supports, LegDriveAttr leg) {
-        private static final LegDriveAttr DEFAULT = new LegDriveAttr(350f, 100f, 3f, 10f, 20f, 0.3f);
-
-        public Drive(List<String> supports) {
-            this(supports, DEFAULT);
-        }
+        private static final LegDriveAttr DEFAULT = new LegDriveAttr(350f, 100f, 3f, 10f, 20f, 0.3f, 350f, 0f);
 
         static final Codec<Drive> CODEC = RecordCodecBuilder.create(i -> i.group(
                 NAME.listOf().optionalFieldOf("supports", List.of()).forGetter(Drive::supports),
@@ -209,7 +201,8 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
         }
         return DataResult.success(new LocomotionAttr(Map.of(),
                 legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG)),
-                legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of()))));
+                legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of(), Drive.DEFAULT)),
+                Optional.empty(), Optional.empty()));
     }, attr -> DataResult.success(Pair.of(attr.isEmpty() ? Optional.empty() : Optional.of(attr), Optional.empty())));
 
     public boolean isEmpty() {

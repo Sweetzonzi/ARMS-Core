@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class GearResponseTest {
 
     /** F = 600 N、三档零载速度 6 / 10 / 12 m/s。 */
-    private static final LegDriveAttr SPEC = new LegDriveAttr(600f, 600f, 6f, 10f, 12f);
+    private static final LegDriveAttr SPEC = new LegDriveAttr(600f, 600f, 6f, 10f, 12f, 0f, 600f, 0f);
 
     @Test
     void alphaIsTheExactDiscreteCoefficient() {

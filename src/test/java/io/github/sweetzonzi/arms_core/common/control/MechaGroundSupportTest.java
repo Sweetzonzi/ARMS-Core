@@ -73,7 +73,7 @@ class MechaGroundSupportTest {
 
     @Test
     void compoundFloorRemainsSelectedBesideStepAboveStartClearance() {
-        var attr = new MechaControlAttr(0.4f, 2f * H, 73f, 0.6f);
+        var attr = new MechaControlAttr(0.4f, 2f * H, 73f, 0.6f, 0.6f, MechaControlAttr.DEFAULT.locomotion());
         var rig = new VirtualCharacterRig(attr, space);
         var floor = terrain(space, floorAndStep(1f, 1.2f));
         var hits = new GroundProbe(attr).query(space, rig, rig.motion, new Vector3f(0f, H, 0f), 1.005f, 0f, H, null);
@@ -89,7 +89,7 @@ class MechaGroundSupportTest {
 
     @Test
     void stepAboveClearanceWithoutFloorProducesNoGroundCandidate() {
-        var attr = new MechaControlAttr(0.4f, 2f * H, 73f, 0.6f);
+        var attr = new MechaControlAttr(0.4f, 2f * H, 73f, 0.6f, 0.6f, MechaControlAttr.DEFAULT.locomotion());
         var rig = new VirtualCharacterRig(attr, space);
         var shape = new CompoundCollisionShape();
         shape.addChildShape(new BoxCollisionShape(new Vector3f(1f, 0.5f, 20f)), new Vector3f(1.05f, 1.5f, 0f));

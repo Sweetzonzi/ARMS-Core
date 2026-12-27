@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class ForceSpeedCurveTest {
 
     /** 单源基线：F = 600 N、B = 600 N、三档零载速度同为 6 m/s。 */
-    private static final LegDriveAttr SIX = new LegDriveAttr(600f, 600f, 6f, 6f, 6f);
+    private static final LegDriveAttr SIX = new LegDriveAttr(600f, 600f, 6f, 6f, 6f, 0f, 600f, 0f);
 
     @Test
     void signedForceFollowsQuadraticProfileClampsDragAndClampsReverseSpeed() {
@@ -29,7 +29,7 @@ class ForceSpeedCurveTest {
         // 超速段先平滑转负，再被反拖上限 B 截断
         assertEquals(-200.0, ForceSpeedCurve.signedForce(Math.sqrt(48.0), SIX, Gait.JOG), 1e-9);
         assertEquals(-600.0, ForceSpeedCurve.signedForce(12.0, SIX, Gait.JOG), 1e-9);
-        LegDriveAttr tight = new LegDriveAttr(600f, 200f, 6f, 6f, 6f);
+        LegDriveAttr tight = new LegDriveAttr(600f, 200f, 6f, 6f, 6f, 0f, 600f, 0f);
         assertEquals(-200.0, ForceSpeedCurve.signedForce(12.0, tight, Gait.JOG), 1e-9);
 
         // 逆向速度按 s_eff = 0 处理，保持满正向力而不沿抛物线折回
@@ -39,7 +39,7 @@ class ForceSpeedCurveTest {
 
     @Test
     void gearSelectsItsOwnNoLoadSpeedAndRejectsNonDrivingGaits() {
-        LegDriveAttr threeSpeed = new LegDriveAttr(600f, 600f, 4f, 8f, 12f);
+        LegDriveAttr threeSpeed = new LegDriveAttr(600f, 600f, 4f, 8f, 12f, 0f, 600f, 0f);
         assertEquals(0.0, ForceSpeedCurve.signedForce(8.0, threeSpeed, Gait.JOG), 1e-9);
         assertEquals(-600.0, ForceSpeedCurve.signedForce(8.0, threeSpeed, Gait.CREEP), 1e-9);
         assertEquals(0.0, ForceSpeedCurve.signedForce(12.0, threeSpeed, Gait.SPRINT), 1e-9);
@@ -50,8 +50,8 @@ class ForceSpeedCurveTest {
 
     @Test
     void perSourceSumEqualsTheSumOfItsParts() {
-        LegDriveAttr slow = new LegDriveAttr(600f, 600f, 6f, 6f, 6f);
-        LegDriveAttr fast = new LegDriveAttr(300f, 300f, 12f, 12f, 12f);
+        LegDriveAttr slow = new LegDriveAttr(600f, 600f, 6f, 6f, 6f, 0f, 600f, 0f);
+        LegDriveAttr fast = new LegDriveAttr(300f, 300f, 12f, 12f, 12f, 0f, 300f, 0f);
         List<LegDriveAttr> specs = List.of(slow, fast);
 
         assertEquals(900.0, ForceSpeedCurve.gearForce(specs, Gait.JOG, 0.0), 1e-9);

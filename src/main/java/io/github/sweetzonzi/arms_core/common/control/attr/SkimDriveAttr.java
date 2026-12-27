@@ -26,11 +26,6 @@ public record SkimDriveAttr(
     public static final boolean DEFAULT_OVER_WATER = true;
     public static final float DEFAULT_UNDERWATER_EFFICIENCY = 0f;
 
-    public SkimDriveAttr(float liftForce, float hoverHeight, float maxHeight,
-                         boolean overWater, HoverHorizontalAttr horizontal) {
-        this(liftForce, hoverHeight, maxHeight, overWater, DEFAULT_UNDERWATER_EFFICIENCY, horizontal);
-    }
-
     public SkimDriveAttr {
         if (horizontal == null) {
             throw new IllegalArgumentException("horizontal 不能为空");
