@@ -210,7 +210,7 @@ public class MechaControl {
      * 服务端每 tick 跑 5 个物理子步（{@code tps = baseStep × 20 = 100}），其中多数步没有事件。
      * <p>
      * 共享的前提是两端都只读：投递端 {@link #postEvent} 走 copy-on-write（新建集合后
-     * {@code addAll}），读取端只做 {@code contains} 与遍历。任何一端改成原地修改都会破坏
+     * {@code addAll}），读取端只做 {@code contains} 与遍历。任何一端原地修改集合都会破坏
      * 这条共享，{@code MechaControlTest#postEventDoesNotMutateTheBatchBeingConsumed} 把这一点钉住。
      */
     private static final Set<MechaEvent> NO_EVENTS = Set.of();
@@ -235,7 +235,7 @@ public class MechaControl {
     private volatile Vec3 clientLookWorld = Vec3.ZERO;
     private volatile float clientBodyYaw;
     private boolean turningForInteraction;
-    private boolean vehicleAiming;
+    private boolean manualDrive;
     private boolean vehicleSteering;
     private float wheelThrottle;
     private boolean wheelControlEnabled;
@@ -470,8 +470,8 @@ public class MechaControl {
     }
 
     /**
-     * 控制器失能时冻结逻辑树并丢弃本步与积压的输入事件，不让旧输入和新事件进入状态机；
-     * 原有表现层继续推进，物理步仍由 {@link #updateRootConstraint(MechaRootConstraint, float,
+     * 控制器失能时冻结逻辑树并丢弃本步与积压的输入事件。
+     * 表现层继续推进，物理步由 {@link #updateRootConstraint(MechaRootConstraint, float,
      * IPartAssembly, ControllerState, SkeletonPose)} 释放约束并采样。
      */
     public void beginPhysicsStep(float dt, boolean warped, ControllerState state) {
@@ -701,7 +701,7 @@ public class MechaControl {
         if (getCurrentLocomotionMode() == LocomotionMode.DRIVE) {
             applyDriveFacing(snap);
         } else {
-            vehicleAiming = vehicleSteering = false;
+            manualDrive = vehicleSteering = false;
             applyFacing(snap);
         }
 
@@ -756,7 +756,7 @@ public class MechaControl {
     }
 
     /**
-     * 发布步行局部方向或行驶按键分量。瞄准时纯转向不会触发前进步态。
+     * 发布步行局部方向或行驶按键分量。手动驾驶时纯转向不会触发前进步态。
      * @param mobile 是否具有可用运动模式
      * @param snap 本物理步的连续输入
      */
@@ -765,7 +765,7 @@ public class MechaControl {
         boolean driving = getCurrentLocomotionMode() == LocomotionMode.DRIVE;
         // 纯差速原地转向维持双轮着地的待机姿态，横向输入仍可供表现层读取。
         boolean hasInput = driving && snap.facingWorld().present()
-                ? DriveIntent.aimedThrottle(move, snap.facingWorld()) != 0 : move.present();
+                ? DriveIntent.manualThrottle(move, snap.facingWorld()) != 0 : move.present();
         variables.set(TRY_SPRINT, mobile && snap.trySprint());
         variables.set(StateVariableKeys.IS_DEAD, snap.isDead());
         variables.set(HAS_INPUT, mobile && hasInput);
@@ -847,19 +847,19 @@ public class MechaControl {
         return actual;
     }
 
-    /** 瞄准时头部独立追踪视线，方向键松开后锁住释放瞬间的车头。 */
+    /** 行驶时头部独立追踪视线。进入手动驾驶或结束手动转向时，保持当下的车头方向。 */
     private void applyDriveFacing(MechaConditionSnapshot snap) {
         turningForInteraction = false;
         float held = (float) Math.toDegrees(body.getCurrentYaw());
         float actual = referenceYaw(held);
         double radians = Math.toRadians(actual);
         wheelForward.set((float) -Math.sin(radians), 0, (float) Math.cos(radians));
-        boolean aiming = snap.facingWorld().present();
+        boolean manual = snap.facingWorld().present();
         wheelControlEnabled = !snap.isDead() && (bypassObservation || canMove());
         var intent = DriveIntent.resolve(wheelControlEnabled ? snap.moveWorld() : WorldDirection.NONE,
-                snap.facingWorld(), actual, held, vehicleSteering || aiming && !vehicleAiming,
+                snap.facingWorld(), actual, held, vehicleSteering || manual && !manualDrive,
                 attr.locomotion().drive().steeringSpeedAt(body.getHSpeed()));
-        vehicleAiming = aiming;
+        manualDrive = manual;
         vehicleSteering = intent.steering();
         wheelThrottle = intent.throttle();
         body.setBodyYaw(intent.yaw());

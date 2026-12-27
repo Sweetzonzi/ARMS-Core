@@ -9,15 +9,15 @@ import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
  * @param steering 是否正在用方向键持续改变车头
  */
 record DriveIntent(float yaw, float throttle, boolean steering) {
-    /** 镜头参考系中按键的前后分量。对角按键归一化后为 ±√½，取半档阈值可过滤轴向舍入误差。 */
-    static float aimedThrottle(WorldDirection move, WorldDirection facing) {
+    /** 沿输入参考轴解码前后键。对角按键归一化后为 ±√½，取半档阈值可过滤轴向舍入误差。 */
+    static float manualThrottle(WorldDirection move, WorldDirection facing) {
         float forward = move.x() * facing.x() + move.z() * facing.z();
         return Math.abs(forward) > 0.5f ? Math.signum(forward) : 0;
     }
 
     /**
      * 自由移动的方向键给定世界朝向，掉头期间禁止把负投影解释成倒车。
-     * 瞄准时两轴以镜头为基准解码，斜按的两个分量均视为完整按键。
+     * 手动驾驶沿输入源给出的参考轴解码，斜按的两个分量均视为完整按键。
      * 转向目标只领先实际车头一段有限角度，撞墙时也不会积累未完成的整圈转向。
      */
     static DriveIntent resolve(WorldDirection move, WorldDirection facing, float actualYaw,
@@ -30,7 +30,7 @@ record DriveIntent(float yaw, float throttle, boolean steering) {
         }
 
         float right = move.z() * facing.x() - move.x() * facing.z();
-        float throttle = aimedThrottle(move, facing);
+        float throttle = manualThrottle(move, facing);
         if (Math.abs(right) <= 0.5f) return new DriveIntent(hold, throttle, false);
         float lead = (float) Math.toDegrees(Math.min(Math.PI / 2, steeringRate * WheelDrive.TURN_TIME));
         return new DriveIntent(actualYaw + Math.copySign(lead, right), throttle, true);

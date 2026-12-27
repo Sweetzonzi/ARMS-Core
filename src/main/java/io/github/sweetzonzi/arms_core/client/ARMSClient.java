@@ -7,6 +7,7 @@ import net.minecraft.world.phys.HitResult;
 import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
@@ -96,6 +97,7 @@ public final class ARMSClient {
     private static int jumpWindowTicks;
 
     private static final GaitInput gaitInput = new GaitInput();
+    private static final HipInput hipInput = new HipInput();
     private static boolean lastWalkToggle;
 
     /** 上帧是否已随目标切换重置过跟踪状态 */
@@ -222,6 +224,7 @@ public final class ARMSClient {
         aimOwner = null;
         hasSentOnce = wasJumpDown = lastWalkToggle = false;
         gaitInput.clear();
+        hipInput.clear();
         interactionTicks = 0;
         localOperatorMode = OperatorMode.EXPLORE;
         observedSyncedOperatorMode = OperatorMode.EXPLORE;
@@ -479,16 +482,46 @@ public final class ARMSClient {
         }
     }
 
-    /**
-     * @param mc 读取当前方向键状态的客户端
-     * @param yaw 玩家观察方向的世界偏航（度），不含镜头抖动
-     * @return 相对镜头的方向键合成为世界水平单位方向，互相抵消时返回空方向
-     */
-    private static WorldDirection movement(Minecraft mc, float yaw) {
-        var keys = mc.options;
-        int forward = (keys.keyUp.isDown() ? 1 : 0) - (keys.keyDown.isDown() ? 1 : 0);
-        int left = (keys.keyLeft.isDown() ? 1 : 0) - (keys.keyRight.isDown() ? 1 : 0);
-        return WorldDirection.relative(yaw, forward, left);
+    /** 步态先按键位判断是否移动，精瞄与冲刺互斥处理后再选择这一刻的参考轴。 */
+    private record DirectionKeys(int forward, int left) {
+        static DirectionKeys read(Minecraft mc) {
+            var keys = mc.options;
+            return new DirectionKeys((keys.keyUp.isDown() ? 1 : 0) - (keys.keyDown.isDown() ? 1 : 0),
+                    (keys.keyLeft.isDown() ? 1 : 0) - (keys.keyRight.isDown() ? 1 : 0));
+        }
+
+        boolean moving() { return forward != 0 || left != 0; }
+
+        WorldDirection movement(float yaw) { return WorldDirection.relative(yaw, forward, left); }
+    }
+
+    /** 主手扳机立即切换本地输入。松键后预测一秒，服务端确认的腰射可覆盖延迟出膛。 */
+    static final class HipInput {
+        private int remaining;
+
+        void clear() { remaining = 0; }
+
+        void tick(boolean combat, boolean held) {
+            remaining = !combat ? 0 : held ? 20 : Math.max(0, remaining - 1);
+        }
+
+        CombatPose pose(boolean aiming, boolean combat, boolean held, CombatPose synced) {
+            if (aiming) return CombatPose.AIM;
+            return combat && (held || remaining > 0 || synced == CombatPose.HIP) ? CombatPose.HIP : CombatPose.READY;
+        }
+    }
+
+    private static ControlProfile controls(ArmsCore active, boolean mainHeld) {
+        if (active == null) return ControlProfile.defaults(LocomotionMode.WALK, CombatPose.READY);
+        var data = active.getSyncedData();
+        var mode = LocomotionMode.fromMolangName(data.get(ArmsCore.DATA_LOCOMOTION_MODE));
+        var pose = hipInput.pose(isAiming(active), isLocalCombatMode(), mainHeld,
+                CombatPose.fromId(data.get(ArmsCore.DATA_COMBAT_POSE)));
+        return ARMSClientConfig.row(mode == null ? LocomotionMode.WALK : mode, pose).read();
+    }
+
+    private static boolean weaponInputEnabled(Minecraft mc) {
+        return isCombatInputActive(mc) && !WeaponSelectorOverlay.isOpen();
     }
 
     /**
@@ -578,8 +611,7 @@ public final class ARMSClient {
         boolean jumpDown = mc.options.keyJump.isDown();
         if (jumpWindowTicks > 0) jumpWindowTicks--;
         boolean canToggleHover = active != null
-                && io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.HOVER
-                        .availableIn(active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODES));
+                && LocomotionMode.HOVER.availableIn(active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODES));
         if (!canToggleHover || player.isPassenger() || mc.screen != null || mc.getOverlay() != null) {
             jumpWindowTicks = 0;
         } else if (jumpDown && !wasJumpDown) {
@@ -594,15 +626,16 @@ public final class ARMSClient {
         wasJumpDown = jumpDown;
 
         float yaw = MechaCameraController.inputYaw(mc);
-        var move = movement(mc, yaw);
-        var front = WorldDirection.relative(yaw, 1, 0);
-        int keyFlags = gaitInput.advance(move.present(), mc.options.keyUp.isDown(),
+        var keys = DirectionKeys.read(mc);
+        int keyFlags = gaitInput.advance(keys.moving(), mc.options.keyUp.isDown(),
                 mc.options.keySprint.isDown(), mc.options.keyShift.isDown());
         if (gaitInput.walking != lastWalkToggle) {
             lastWalkToggle = gaitInput.walking;
             player.displayClientMessage(Component.translatable(
                     lastWalkToggle ? "message.arms_core.walk_on" : "message.arms_core.walk_off"), true);
         }
+        ArmsCore lookTarget = MechaCoreRegistry.get(player.level(), coreId);
+        if (lookTarget != null) reconcileOperatorMode(lookTarget);
         boolean offhandActive = hasActiveOffhandWeapon(mc, active);
         if (gaitInput.sprinting || active != null && active.isSprintGait()
                 || offhandActive || WeaponSelectorOverlay.isOpen()) {
@@ -610,20 +643,21 @@ public final class ARMSClient {
         }
         boolean aiming = isAiming(active);
         boolean firstPerson = active != null && mc.options.getCameraType() == CameraType.FIRST_PERSON;
-        // 精瞄的眼位射线只供头部与手臂跟随。移动始终使用玩家操作的水平偏航。
+        // 观察射线独立于方向键参考轴，贴墙、视差和垂直观察都不应旋转移动意图。
         Vec3 look = Vec3.ZERO;
         if (firstPerson && aiming) look = MechaPicker.firstPersonAim(mc);
         else if (active != null && !firstPerson) look = MechaPicker.lookWorld();
         if (look.lengthSqr() == 0) look = player.getLookAngle();
-        ArmsCore lookTarget = MechaCoreRegistry.get(player.level(), coreId);
-        if (lookTarget != null) {
-            reconcileOperatorMode(lookTarget);
-            float bodyYaw = lookTarget.getSyncedData().get(ArmsCore.DATA_YAW).getY();
-            lookTarget.getMechaControl().applyClientLook(look, bodyYaw);
-        }
-        boolean driving = active != null && LocomotionMode.DRIVE.molangName().equals(
-                active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODE));
-        var facing = active == null ? front : requestedFacing(firstPerson, driving, aiming, front, look);
+        float bodyYaw = lookTarget == null ? yaw : lookTarget.getSyncedData().get(ArmsCore.DATA_YAW).getY();
+        if (lookTarget != null) lookTarget.getMechaControl().applyClientLook(look, bodyYaw);
+
+        boolean weapons = weaponInputEnabled(mc);
+        boolean mainHeld = weapons && ARMSKeyMappings.FIRE_MAIN.isDown();
+        hipInput.tick(active != null && isLocalCombatMode(), mainHeld);
+        var profile = controls(active, mainHeld);
+        var move = keys.movement(profile.movementYaw(yaw, bodyYaw));
+        var facing = active == null ? WorldDirection.relative(yaw, 1, 0)
+                : profile.requestedFacing(firstPerson, yaw, bodyYaw, look);
         if (active == null || mc.screen != null) interactionTicks = 0;
         else if (player.isUsingItem() || mc.gameMode != null && mc.gameMode.isDestroying()) interactionTicks = INTERACTION_HOLD;
         boolean interacting = interactionTicks > 0;
@@ -634,8 +668,8 @@ public final class ARMSClient {
         if (interacting) keyFlags |= MechaInputPayload.BIT_INTERACT;
         if (aiming) keyFlags |= MechaInputPayload.BIT_AIM;
         if (jumpDown) keyFlags |= MechaInputPayload.BIT_JUMP;
-        if (isCombatInputActive(mc) && !WeaponSelectorOverlay.isOpen()) {
-            if (ARMSKeyMappings.FIRE_MAIN.isDown()) keyFlags |= MechaInputPayload.BIT_WEAPON_1_FIRE;
+        if (weapons) {
+            if (mainHeld) keyFlags |= MechaInputPayload.BIT_WEAPON_1_FIRE;
             if (offhandActive && ARMSKeyMappings.FIRE_OFFHAND.isDown()) keyFlags |= MechaInputPayload.BIT_WEAPON_2_FIRE;
             if (ARMSKeyMappings.FIRE_SECONDARY_LEFT.isDown()) keyFlags |= MechaInputPayload.BIT_WEAPON_3_FIRE;
             if (ARMSKeyMappings.FIRE_SECONDARY_RIGHT.isDown()) keyFlags |= MechaInputPayload.BIT_WEAPON_4_FIRE;
@@ -667,16 +701,6 @@ public final class ARMSClient {
         hasSentOnce = true;
         lastSendMs = System.currentTimeMillis();
         events.sent();
-    }
-
-    /** 自由行驶由移动方向引导车头。只有精瞄驾驶需要传入镜头前轴以解出油门和转向。 */
-    static WorldDirection requestedFacing(boolean firstPerson, boolean driving, boolean aiming,
-                                          WorldDirection front, Vec3 look) {
-        if (driving) return aiming ? front : WorldDirection.NONE;
-        if (firstPerson) return front;
-        if (!aiming) return WorldDirection.NONE;
-        var aimFacing = new WorldDirection((float) look.x, (float) look.z);
-        return aimFacing.present() ? aimFacing : front;
     }
 
     /** 本机步态手势。上行只发当前请求，切换慢走不占用事件序号。 */
@@ -754,7 +778,10 @@ public final class ARMSClient {
             if (mc.player == null) return;
             gaitInput.onDodge();
             float yaw = MechaCameraController.inputYaw(mc);
-            var move = movement(mc, yaw);
+            var active = MechaCameraController.inputCore(mc);
+            float bodyYaw = active == null ? yaw : active.getSyncedData().get(ArmsCore.DATA_YAW).getY();
+            var profile = controls(active, weaponInputEnabled(mc) && ARMSKeyMappings.FIRE_MAIN.isDown());
+            var move = DirectionKeys.read(mc).movement(profile.movementYaw(yaw, bodyYaw));
             events.queueDodge(move.present() ? move : WorldDirection.relative(yaw, 1, 0));
         } else {
             events.queue(event);
