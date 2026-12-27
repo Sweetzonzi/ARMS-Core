@@ -180,6 +180,8 @@ public final class MechaCoreRegistry {
         // ArmsEntity 拥有的核心以实体生成包为自己客户端的唯一创建载体。
         if (core.isInLevel() && !(core.getHost() instanceof ArmsEntity)) {
             PacketDistributor.sendToPlayersInDimension(serverLevel, createPayload(core, hostEntityId));
+            var full = core.getSubsystemController().snapshotSyncedValues(core.getAssemblyId());
+            if (full != null) PacketDistributor.sendToPlayersInDimension(serverLevel, full);
         }
         ARMS.LOGGER.info("[ARMS-Core][register] 装配体 {} 于 {}", core.getAssemblyId(), level.dimension().location());
         return true;
@@ -252,9 +254,10 @@ public final class MechaCoreRegistry {
     /** 解绑该维度内承载着任一 {@code cores} 的玩家，用于维度卸载路径。 */
     private static void unbindHosts(ServerLevel level, List<ArmsCore> cores) {
         for (ServerPlayer player : level.players()) {
-            if (player instanceof IArmsHost host && cores.contains(host.getControlledArmsCore())) {
-                host.setControlledArmsCore(null);
-            }
+            if (!(player instanceof IArmsHost host)) continue;
+            ArmsCore controlled = host.getControlledArmsCore();
+            // 仅驾驶 MM 载具的玩家没有机体。不可变快照不接受 contains(null)。
+            if (controlled != null && cores.contains(controlled)) host.setControlledArmsCore(null);
         }
     }
 
@@ -488,7 +491,7 @@ public final class MechaCoreRegistry {
                 core.getLevel().dimension(),
                 core.getAssemblyId(),
                 hostEntityId,
-                core.getSyncedData().getNonDefaultValues(), core.saveBodyTag());
+                core.getSyncedData().getNonDefaultValues(), ArmsCore.networkBody(core.saveBodyTag()));
     }
 
     /** 广播身体组成，登录补发与成员变动使用相同的创建包格式。 */

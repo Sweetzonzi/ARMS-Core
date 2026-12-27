@@ -12,7 +12,6 @@ import io.github.sweetzonzi.arms_core.common.part.BodyPart;
 import io.github.sweetzonzi.arms_core.network.payload.MechaAcceptedInputPayload;
 import io.github.sweetzonzi.machine_max.common.control.aim.AimTargetState;
 import io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection;
-import io.github.sweetzonzi.machine_max.common.mech.control.ControlGroup;
 import io.github.sweetzonzi.machine_max.common.mech.control.ControlGroupSet;
 import io.github.sweetzonzi.machine_max.common.mech.control.IWeaponControlHost;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
@@ -470,7 +469,7 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
             WeaponControllerSubsystem target = ActiveWeaponSelection.resolveRef(allCandidates, entry.controller());
             if (target == null) continue;
             int priority = allowedPriority.getOrDefault(target, 0);
-            target.selectBeltByIndex(entry.beltIndex(), this, priority);
+            target.selectBelt(entry.provider(), this, priority);
         }
     }
 
@@ -492,7 +491,18 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         return List.copyOf(result);
     }
 
-    /** 当前激活的主手（1 号槽）武器控制器；供右臂 IK、准星与开火动画使用。 */
+    /** 结算后只读本刻槽位归属与整发计数。共享站由任一扳机开火都可触发主手动作。 */
+    public boolean mainWeaponFiredThisTick() {
+        var slot = ActiveWeaponSelection.Slot.WEAPON_1;
+        var weapons = discoveredBySlot.getOrDefault(slot, List.of());
+        for (int i = 0; i < weapons.size(); i++) {
+            var station = weapons.get(i).controller();
+            if (station.getCommittedShotsThisTick() > 0 && weaponSelection.isSelected(slot, station)) return true;
+        }
+        return false;
+    }
+
+    /** 当前激活的主手（1 号槽）武器控制器，供右臂 IK 和准星使用。 */
     public List<DiscoveredWeapon> getMainWeapons() {
         return getActiveWeapons(ActiveWeaponSelection.Slot.WEAPON_1);
     }

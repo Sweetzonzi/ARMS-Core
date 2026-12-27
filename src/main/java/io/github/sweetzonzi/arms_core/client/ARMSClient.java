@@ -366,7 +366,7 @@ public final class ARMSClient {
             java.util.List<ActiveWeaponSelection.BeltSelection> belts = new java.util.ArrayList<>();
             for (WeaponControllerSubsystem wc : activeMain) {
                 if (i < wc.getAvailableBelts().size()) {
-                    belts.add(new ActiveWeaponSelection.BeltSelection(ActiveWeaponSelection.TargetRef.of(wc), i));
+                    belts.add(new ActiveWeaponSelection.BeltSelection(ActiveWeaponSelection.TargetRef.of(wc), wc.representative(i)));
                 }
             }
             if (belts.isEmpty()) continue;

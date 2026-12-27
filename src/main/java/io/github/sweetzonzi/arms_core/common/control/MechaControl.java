@@ -171,7 +171,7 @@ public class MechaControl {
     private final MotionChannel presentationInput = new MotionChannel();
     private List<MotionEvent> motionEvents = List.of();
     private float hipRemaining;
-    private boolean mainWeaponShot;
+    private final java.util.concurrent.atomic.AtomicBoolean mainWeaponShot = new java.util.concurrent.atomic.AtomicBoolean();
     private boolean resetPresentation;
 
     public List<MotionEvent> motionEvents() { return motionEvents; }
@@ -501,15 +501,14 @@ public class MechaControl {
         return resetPresentation || posture == Posture.RIDING || posture == Posture.WATER || posture == Posture.RAGDOLL;
     }
 
-    /** 服务端物理线程。同一步多管齐射共用一次整机动作。 */
+    /** 服务端主线程提交主手动作。两次物理采样间的齐射和连射共用一次动作。 */
     public void onMainWeaponShot() {
-        mainWeaponShot = true;
+        mainWeaponShot.set(true);
     }
 
-    /** MM 消费射击队列后、动画混合前更新。按住主扳机即可举枪，只有出膛才播放开火。 */
+    /** 物理线程在动画混合前消费扣弹请求。按住主扳机只负责举枪。 */
     public void updateCombatPose(float dt, boolean held, boolean active) {
-        boolean shot = mainWeaponShot;
-        mainWeaponShot = false;
+        boolean shot = mainWeaponShot.getAndSet(false) && !resetPresentation;
         Posture posture = variables.get(POSTURE);
         if (!active || variables.get(OPERATOR_MODE) != OperatorMode.COMBAT
                 || posture == Posture.RAGDOLL || posture == Posture.RIDING) {

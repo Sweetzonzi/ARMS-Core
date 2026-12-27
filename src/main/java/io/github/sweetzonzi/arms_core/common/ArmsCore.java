@@ -1,5 +1,7 @@
 package io.github.sweetzonzi.arms_core.common;
 
+import net.neoforged.neoforge.network.PacketDistributor;
+
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.animation.IAnimatable;
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
@@ -1510,7 +1512,25 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
                 bodyLinks.stream().map(ArmsBodyAssembly.Link::save).toList(), frameId);
     }
 
-    /** 生成用于持久化或创建包的组成 NBT。 */
+    /**
+     * 去掉独立创建包中的运行库存。磁盘快照作为生成来源时，调用者先复制标签。
+     * @param body 本次发送独占的身体标签
+     * @return 已清理的同一标签
+     */
+    public static CompoundTag networkBody(CompoundTag body) {
+        for (var part : body.getList("parts", net.minecraft.nbt.Tag.TAG_COMPOUND)) {
+            var subs = ((CompoundTag) part).getCompound("sub_parts");
+            for (var name : subs.getAllKeys()) {
+                var data = subs.getCompound(name).getCompound("subsystem_data");
+                for (var subsystem : data.getAllKeys())
+                    io.github.sweetzonzi.machine_max.common.mech.part.data.SubPartData
+                            .omitLauncherInventory(data.getCompound(subsystem));
+            }
+        }
+        return body;
+    }
+
+    /** 生成完整的持久化标签。 */
     public CompoundTag saveBodyTag() {
         return (CompoundTag) ArmsBodyData.codec(level.isClientSide()).encodeStart(NbtOps.INSTANCE, saveBody()).getOrThrow();
     }
@@ -1575,18 +1595,22 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         }
         partMap.values().forEach(AbstractPart::onTick);
         subsystemController.tick();
+        // 同一业务刻内选态稳定。跨槽共享看发令站归属，不能按发射管反查。
+        if (authoritative && controllerSubsystem.mainWeaponFiredThisTick()) mechaControl.onMainWeaponShot();
         subsystemController.postTick();
         boolean entityOwned = getHost() instanceof ArmsEntity;
         if (authoritative && bodyDirty && !entityOwned && MechaCoreRegistry.get(level, assemblyId) == this) {
             MechaCoreRegistry.syncBody(this);
             // 先发布组成，再登记子件。本轮机体同步包按这些运行时 ID 寻址。
             collectSubParts(partMap.values()).forEach(ObjectManager::addDestroyableObject);
+            // 已挂入者先消费当前刻事件。首次挂入者在全量之前不消费武器事件。
+            subsystemController.flushSync(assemblyId);
             if (level instanceof ServerLevel serverLevel) {
-                for (var player : serverLevel.players()) {
-                    subsystemController.pushAllTo(assemblyId, player);
-                }
+                var full = subsystemController.snapshotSyncedValues(assemblyId);
+                if (full != null) PacketDistributor.sendToPlayersInDimension(serverLevel, full);
             }
             bodyDirty = false;
+            return;
         } else if (authoritative && entityOwned) {
             // 实体生成包已经携带完整组成；活动装配体不支持换件，首次 tick 不另发维度创建包。
             if (bodyDirty) collectSubParts(partMap.values()).forEach(ObjectManager::addDestroyableObject);

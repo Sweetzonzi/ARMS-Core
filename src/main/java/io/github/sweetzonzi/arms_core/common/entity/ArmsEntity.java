@@ -489,7 +489,7 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
         if (!present) return;
         ArmsEntitySnapshot effective = snapshot.initial().isEmpty()
                 ? snapshot.withPlacementSeed(position(), getYRot()) : snapshot;
-        buffer.writeNbt(effective.body());
+        buffer.writeNbt(ArmsCore.networkBody(effective.body().copy()));
         AssemblySync.writeValues(buffer, effective.initial());
     }
 
