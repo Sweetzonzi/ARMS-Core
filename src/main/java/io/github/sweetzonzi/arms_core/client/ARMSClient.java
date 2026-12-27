@@ -442,9 +442,13 @@ public final class ARMSClient {
         if (VanillaGuiLayers.HOTBAR.equals(event.getName()) && isLocalCombatMode()) event.setCanceled(true);
     }
 
-    /** @return 本地受控机体是否处于战斗模式（含尚未被服务端确认的本地预测） */
+    /** @return 含本地预测的操作模式，未接管机体时按探索处理 */
+    public static OperatorMode localOperatorMode() {
+        return targetCoreId != null ? localOperatorMode : OperatorMode.EXPLORE;
+    }
+
     public static boolean isLocalCombatMode() {
-        return targetCoreId != null && localOperatorMode == OperatorMode.COMBAT;
+        return localOperatorMode() == OperatorMode.COMBAT;
     }
 
     private static boolean isCombatInputActive(Minecraft mc) {

@@ -56,10 +56,15 @@ public final class ArmAim {
         this.config = config;
     }
 
-    /** 两端用相同的观察规则。先以方块轮廓截断，再取截断段内最近的可选实体。 */
+    /** 手臂跟瞄与武器输入在两端共用战斗射线。 */
     public static HitResult trace(Player player, Vec3 start, Vec3 end) {
-        var block = player.level().clip(new ClipContext(start, end, ClipContext.Block.OUTLINE,
-                ClipContext.Fluid.NONE, player));
+        return trace(player, start, end, OperatorMode.COMBAT);
+    }
+
+    /** 探索按交互轮廓选取，战斗按碰撞形状遮挡。两种模式都优先取遮挡前最近的可选实体。 */
+    public static HitResult trace(Player player, Vec3 start, Vec3 end, OperatorMode mode) {
+        var shape = mode == OperatorMode.COMBAT ? ClipContext.Block.COLLIDER : ClipContext.Block.OUTLINE;
+        var block = player.level().clip(new ClipContext(start, end, shape, ClipContext.Fluid.NONE, player));
         Vec3 stop = block.getLocation();
         // 刚出膛的可拦截弹丸可能包住射手眼位，选中它会把跟瞄距离瞬间压到零。
         var entity = ProjectileUtil.getEntityHitResult(player, start, stop,

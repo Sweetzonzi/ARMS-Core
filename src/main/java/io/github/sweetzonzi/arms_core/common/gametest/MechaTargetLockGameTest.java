@@ -21,6 +21,11 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Cow;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
@@ -34,6 +39,40 @@ import java.util.concurrent.CompletableFuture;
 public class MechaTargetLockGameTest {
 
     private enum Release { TRANSFER, RANGE, DISABLE, DESTROY }
+
+    @GameTest(template = "empty_platform", batch = "armsTargetLock")
+    public static void combatAimPassesThroughTallGrass(GameTestHelper helper) {
+        var player = helper.makeMockPlayer(GameType.SURVIVAL);
+        var grass = new BlockPos(2, 1, 1);
+        var wall = new BlockPos(2, 2, 4);
+        helper.setBlock(grass.below(), Blocks.DIRT);
+        DoublePlantBlock.placeAt(helper.getLevel(), Blocks.TALL_GRASS.defaultBlockState(),
+                helper.absolutePos(grass), Block.UPDATE_ALL);
+        helper.setBlock(wall, Blocks.STONE);
+
+        // 射线穿过高草丛上半部，目标的头部与石墙在同一条线上。
+        Vec3 eye = Vec3.atBottomCenterOf(helper.absolutePos(new BlockPos(2, 2, 0))).add(0, .25, 0);
+        player.setPos(eye.subtract(0, player.getEyeHeight(), 0));
+        Vec3 end = Vec3.atBottomCenterOf(helper.absolutePos(wall)).add(0, .25, 0);
+        Vec3 look = end.subtract(eye).normalize();
+        var explore = ArmAim.trace(player, eye, end, OperatorMode.EXPLORE);
+        helper.assertTrue(explore instanceof BlockHitResult block
+                        && block.getBlockPos().equals(helper.absolutePos(grass.above())),
+                "探索应选中高草丛");
+        helper.assertTrue(ArmAim.aimPoint(player, look).distanceToSqr(end.subtract(look.scale(.5))) < 1e-8,
+                "战斗手瞄应穿过高草丛停在石墙表面");
+
+        var cow = helper.spawn(EntityType.COW, 2, 1, 3);
+        var combat = ArmAim.trace(player, eye, end, OperatorMode.COMBAT);
+        helper.assertTrue(combat instanceof EntityHitResult hit && hit.getEntity() == cow,
+                "战斗应选中草后、墙前的实体");
+        var cover = new BlockPos(2, 2, 2);
+        helper.setBlock(cover, Blocks.STONE);
+        var blocked = ArmAim.trace(player, eye, end, OperatorMode.COMBAT);
+        helper.assertTrue(blocked instanceof BlockHitResult block && block.getBlockPos().equals(helper.absolutePos(cover)),
+                "实体前的石墙应遮挡战斗射线");
+        helper.succeed();
+    }
 
     @GameTest(template = "empty_platform", batch = "armsTargetLock", timeoutTicks = 300)
     public static void changingPilotClearsLock(GameTestHelper helper) {

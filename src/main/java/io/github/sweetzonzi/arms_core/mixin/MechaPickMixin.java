@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** 仅接管本地机体后置相机的选取，实体自身的观察向量保持原版语义。 */
+/** 接管本地机体的后置选取和第一人称战斗选取，实体自身的观察向量保持原版语义。 */
 @Mixin(GameRenderer.class)
 abstract class MechaPickMixin {
     /**
