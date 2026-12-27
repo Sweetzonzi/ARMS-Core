@@ -25,8 +25,10 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 
 ## 版本与源码联调
 
-- **只有用户明确要求时才调整模组或依赖版本号。** 联调和测试时保持 `../Machine-Max/gradle.properties#mod_version` 和 `./gradle.properties#machine_max_version` 不变。禁止为区分本地构建自行递增版本号或覆盖 Maven Local 中的同版本制品。
-- **与 MM 联调必须用源码模式。** 在 ARMS-Core 根目录运行 `.\gradlew --offline -ParmsUseUpstreamSources=true :Machine-Max:check check`。构建、测试、启动客户端或 GameTest 都带上该开关。即使两个版本号相同，本机缓存的 JAR 也可能缺少 MM 工作树中的改动。
+- **日常并行开发默认使用固定版本的二进制依赖。** 各工作树独立使用自己的 `build/` 和 `run/`。即使同级源码目录齐全，也不要让 `runClient` 等日常任务自动启用源码联调。
+- **修改涉及 MM 与 ARMS-Core 的代码或内容时，用源码联调。** 在 ARMS-Core 根目录运行 `.\gradlew --offline -ParmsUseUpstreamSources=true :Machine-Max:check check`。联调客户端或 GameTest 时保留该开关，任务换为 `runClient` 或 `runGameTestServer`。即使版本号相同，缓存的 JAR 也可能缺少 MM 工作树中的改动。
+- **只有用户明确要求时才调整模组或依赖版本号。** 联调和更新本地制品时保持 `../Machine-Max/gradle.properties#mod_version` 和 `./gradle.properties#machine_max_version` 不变。不要为区分本地构建或刷新下游缓存自行升版。
+- **同版本覆盖仅限 Maven Local。** 目标版本尚未对外发布且用户明确允许覆盖时，可将联调验证通过的内容按原版本号覆盖发布到本机 Maven Local。仅写入 Maven Local 不算对外发布。已对外发布的版本不得用不同内容覆盖同一坐标。用户已授权的范围内无需重复确认，升版或远程发布需单独授权。
 
 ## 常用开发命令
 
@@ -120,7 +122,8 @@ if (-not (Test-Path -LiteralPath .agents/skills)) {
 - 默认模式下缺少目录只会使对应上游 Gradle 任务不可见；源码模式要求三个目录全部存在，缺少任一目录会立即报错，不会静默回退到二进制。
 - 修改 `settings.gradle` 或 `gradle.properties` 中 `spark_core_dir` / `ballistics_framework_dir` / `machine_max_dir` 可改变源码路径。
 - 默认二进制模式按 `spark_core_version` / `ballistics_framework_version` / `machine_max_version` 解析固定坐标；升级版本时确保对应制品已发布到 Maven Local 或 `repositories.gradle` 配置的远程 Maven 仓库。
-- 固定二进制模式缺少缓存时，按锁定版本获取对应制品。Maven Local 由各工作树共享。仅在准备缺失的固定制品并核对源码版本一致后，才从 ARMS-Core 根目录运行 `.\gradlew --offline :Machine-Max:publishToMavenLocal`。
+- 缺失的制品可按锁定版本补齐。已有制品按「版本与源码联调」中的授权条件处理。Maven Local 由各工作树共享，避免并发写入同一坐标。
+- 准备 MM 制品时，先核对 `../Machine-Max/gradle.properties#mod_version` 与 `./gradle.properties#machine_max_version` 一致，再从 ARMS-Core 根目录运行 `.\gradlew --offline :Machine-Max:publishToMavenLocal`。发布后用默认二进制模式运行 `.\gradlew --offline check`。涉及客户端启动时再运行 `.\gradlew --offline runClient`，确认实际加载了 Maven Local 的 JAR。
 - 复合构建会把上游项目的开发期依赖带入本项目运行类路径，可能造成客户端冲突，也可能占用上游 `build/` 下的 JAR。并行联调时使用独立工作树或错开占用同一 JAR 的构建。同步 IDE 或 `gradlew` 在源码模式下报错时，检查三个目录对应的分支及 API 兼容性。
 
 ## 构建与资源生成
