@@ -26,10 +26,17 @@ public final class MechaControllerSubsystemStaticAttr extends BasicSubsystemStat
     @Getter
     private final @Nullable ViewpointTargeting targeting;
 
+    /** 探索模式沿用型号的发现、识别和夜视能力，不提供锁定距离。 */
+    @Getter
+    private final @Nullable ViewpointTargeting explorationTargeting;
+
     public MechaControllerSubsystemStaticAttr(BasicAttr basicAttr, BasicSoundAttr soundAttr,
                                               Optional<ViewpointTargeting> targeting) {
         super(basicAttr, soundAttr);
         this.targeting = targeting.orElse(null);
+        this.explorationTargeting = this.targeting == null || !this.targeting.canLock() ? this.targeting
+                : new ViewpointTargeting(this.targeting.searchRange(), this.targeting.identifyRange(), null,
+                        this.targeting.nightVision(), this.targeting.referenceSilhouetteArea());
     }
 
     @Override

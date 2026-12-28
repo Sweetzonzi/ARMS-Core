@@ -1,4 +1,5 @@
 {
+  "controls.arms_core.auto_lock": "Auto-acquire targets in combat",
   "controls.arms_core.title": "Mecha Controls",
   "controls.arms_core.walk": "Walk",
   "controls.arms_core.drive": "Drive",

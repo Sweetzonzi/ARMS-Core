@@ -37,9 +37,12 @@ import io.github.sweetzonzi.machine_max.external.MMDynamicRes;
 import io.github.sweetzonzi.machine_max.mixin_interface.IEntityMixin;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.NeutralMob;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
@@ -72,6 +75,8 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
 
     private static final EntityDataAccessor<Optional<TargetIdentity>> DATA_TARGET_LOCK_ID =
             SynchedEntityData.defineId(MechaControllerSubsystem.class, MMEntityDataSerializers.getOPTIONAL_TARGET_IDENTITY());
+    private static final EntityDataAccessor<Boolean> DATA_WEAPON_TRACKING =
+            SynchedEntityData.defineId(MechaControllerSubsystem.class, EntityDataSerializers.BOOLEAN);
 
     private final TargetLock targetLock = new TargetLock(this);
     private final MechaControllerSubsystemAttr mechaAttr;
@@ -203,11 +208,14 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         super.defineSynchedData(builder);
         builder.define(DATA_TARGET_LOCK_ID, Optional.empty());
+        builder.define(DATA_WEAPON_TRACKING, true);
     }
 
     @Override
     public void onSyncedDataUpdated(@NotNull EntityDataAccessor<?> key) {
         super.onSyncedDataUpdated(key);
+        // 跟踪开关和锁定身份各自失效上一份火控解，保留四路原始扳机。
+        if (key == DATA_TARGET_LOCK_ID || key == DATA_WEAPON_TRACKING) weaponSourceRevision++;
         if (key == DATA_TARGET_LOCK_ID && getLevel().isClientSide()) {
             targetLock.acceptSyncedIdentity(synchedData.get(DATA_TARGET_LOCK_ID).orElse(null));
         }
@@ -216,8 +224,6 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     @Override
     public void onTargetLockChanged(@Nullable TargetIdentity identity) {
         synchedData.set(DATA_TARGET_LOCK_ID, Optional.ofNullable(identity));
-        // 换锁或清锁使旧火控解失效；两端都在本地同步回调里换代，不经过原始输入广播。
-        weaponSourceRevision++;
     }
 
     @Override
@@ -256,6 +262,16 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     }
 
     @Override
+    public boolean isWeaponTrackingEnabled() {
+        return synchedData.get(DATA_WEAPON_TRACKING);
+    }
+
+    @Override
+    public void setWeaponTrackingEnabled(boolean enabled) {
+        if (!getLevel().isClientSide()) synchedData.set(DATA_WEAPON_TRACKING, enabled);
+    }
+
+    @Override
     public TargetLock targetLock() {
         return targetLock;
     }
@@ -263,7 +279,7 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     /** 客户端镜像由登记表管理。只有服务端的物理机体会设置入世标记。 */
     @Override
     public boolean canHoldTargetLock() {
-        return currentTargeting() != null && isHostControlActive();
+        return mechaAttr.getControllerStaticAttr().getTargeting() != null && isHostControlActive();
     }
 
     /** 通用归属状态校验（不要求当前处于战斗模式，供目标锁定与武器快切共用）。 */
@@ -307,9 +323,31 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         return target instanceof HitBox box && box.getSubPart().part.assembly == getSubPart().part.assembly;
     }
 
+    /**
+     * 双端主线程仅自动获取非友方敌怪。中立生物、玩家和归属不明的装配体留给手动指定。
+     *
+     * @param candidate 当前可锁候选
+     * @return 机体处于战斗模式且目标明确敌对时为真
+     */
+    @Override
+    public boolean canAutoAcquireTarget(Target candidate) {
+        if (!(candidate instanceof EntityTarget target) || !(target.entity() instanceof Enemy)
+                || target.entity() instanceof NeutralMob) return false;
+        Player player = targetSensorObserver();
+        ViewpointTargeting targeting = currentTargeting();
+        return player != null && !player.isAlliedTo(target.entity()) && targeting != null && targeting.canLock();
+    }
+
+    /**
+     * 双端主线程按已确认的操作模式选择能力。探索时保留接触和识别，禁止获取并使已有锁定失效。
+     *
+     * @return 战斗时使用型号的完整能力，探索时只提供搜索与识别，未安装传感器时为空
+     */
     @Override
     public @Nullable ViewpointTargeting currentTargeting() {
-        return mechaAttr.getControllerStaticAttr().getTargeting();
+        var model = mechaAttr.getControllerStaticAttr();
+        return getSubPart().part.assembly instanceof ArmsCore core && core.getOperatorMode() == OperatorMode.COMBAT
+                ? model.getTargeting() : model.getExplorationTargeting();
     }
 
     /** 机体仅使用随逻辑眼位移动的虚拟观察者，视角切换不改变获取来源。 */
@@ -652,7 +690,7 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     private void publishWeaponSignals(Player executor) {
         Vec3 eye = executor.getEyePosition();
         Vec3 aimPoint = ArmAim.trace(executor, eye, eye.add(weaponLook.scale(ArmAim.VIEW_RANGE))).getLocation();
-        Target target = targetLock.target();
+        Target target = isWeaponTrackingEnabled() ? targetLock.target() : null;
         AimInputSignal.Origin origin = new AimInputSignal.Origin(
                 weaponSourceRevision, executor, null, true, false);
         AimInputSignal base = new AimInputSignal(aimPoint, Vec2.ZERO, AimTargetState.Mode.WORLD,

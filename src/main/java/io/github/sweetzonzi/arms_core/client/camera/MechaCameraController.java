@@ -10,6 +10,7 @@ import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.machine_max.client.event.ComputeCameraPosEvent;
 import io.github.sweetzonzi.machine_max.client.input.CameraController;
 import io.github.sweetzonzi.machine_max.client.render.gui.hud.WeaponSelectorOverlay;
+import io.github.sweetzonzi.machine_max.common.mech.target.Target;
 import net.minecraft.client.Camera;
 import net.minecraft.client.player.LocalPlayer;
 import net.neoforged.neoforge.client.event.ViewportEvent;
@@ -43,6 +44,12 @@ public final class MechaCameraController {
     private static float yaw;
     private static float pitch;
     private static MechaCameraController current;
+    // 跟踪只改变显示角。行走、轮足驾驶和闪避继续使用操作者输入偏航。
+    private static ArmsCore followOwner;
+    private static Target followedTarget;
+    private static float followYaw, followPitch;
+    private static float trimYaw, trimPitch;
+    private static long lastFollowNanos;
 
     private final ArmsCore owner;
     private Vec3 previous;
@@ -99,6 +106,37 @@ public final class MechaCameraController {
         double decay = Math.exp(-omega * dt);
         dodgeBlend = (dodge ? 1 : 0) + (error + slope * dt) * decay;
         dodgeSpeed = (dodgeSpeed - omega * slope * dt) * decay;
+    }
+
+    /**
+     * 客户端主线程用 MM 的视角跟踪键切换当前机体的观察方式，不改变武器跟踪许可。
+     *
+     * @param mc 当前客户端，座位接管或无目标时忽略
+     */
+    public static void toggleTargetFollow(Minecraft mc) {
+        ArmsCore core = inputCore(mc);
+        if (core == null || core.getControllerSubsystem().targetLock().target() == null) return;
+        if (followOwner == core) {
+            followOwner = null;
+            return;
+        }
+        followOwner = core;
+        followedTarget = core.getControllerSubsystem().targetLock().target();
+        trimYaw = trimPitch = 0;
+        lastFollowNanos = System.nanoTime();
+    }
+
+    /** 客户端主线程在换世界、换机体或交还视角时释放目标引用和未完成的回正。 */
+    public static void resetTargetFollow() {
+        followOwner = null;
+        followedTarget = null;
+        followYaw = followPitch = trimYaw = trimPitch = 0;
+        lastFollowNanos = 0;
+    }
+
+    /** @return 镜头跟踪或回到手动角的过渡期间，第一人称手瞄应取实际观察射线 */
+    public static boolean isFollowingTarget() {
+        return followOwner != null || lastFollowNanos != 0;
     }
 
     /** 镜像基础肩偏，保留观察方向与运动方向。 */
@@ -173,7 +211,13 @@ public final class MechaCameraController {
      */
     public static boolean turnCamera(double right, double down) {
         if (WeaponSelectorOverlay.isOpen()) return true;
-        if (!bindView(Minecraft.getInstance())) return false;
+        Minecraft mc = Minecraft.getInstance();
+        if (followOwner != null && followOwner == inputCore(mc)) {
+            trimYaw = Mth.clamp(trimYaw + (float) (right * .15), -60, 60);
+            trimPitch = Mth.clamp(trimPitch + (float) (down * .15), -60, 60);
+            return true;
+        }
+        if (!bindView(mc)) return false;
         yaw += (float) (right * .15);
         pitch = Mth.clamp(pitch + (float) (down * .15), -90, 90);
         return true;
@@ -186,9 +230,44 @@ public final class MechaCameraController {
     @SubscribeEvent(priority = EventPriority.HIGH)
     public static void angles(ViewportEvent.ComputeCameraAngles event) {
         Minecraft mc = Minecraft.getInstance();
-        if (event.getCamera() != mc.gameRenderer.getMainCamera() || !bindView(mc)) return;
-        event.setYaw(yaw);
-        event.setPitch(pitch);
+        if (event.getCamera() != mc.gameRenderer.getMainCamera()) return;
+        if (bindView(mc)) {
+            event.setYaw(yaw);
+            event.setPitch(pitch);
+        }
+        if (!isFollowingTarget()) return;
+        ArmsCore core = inputCore(mc);
+        if (core == null || !ARMSClient.isLocalCombatMode() || (followOwner != null && core != followOwner)) {
+            resetTargetFollow();
+            return;
+        }
+        var lock = core.getControllerSubsystem().targetLock();
+        Target next = followOwner == null ? null : lock.target();
+        if (next != followedTarget) {
+            followedTarget = next;
+            trimYaw = trimPitch = 0;
+        }
+        Vec3 point = next == null ? null : lock.point((float) event.getPartialTick());
+        float desiredYaw = 0, desiredPitch = 0;
+        if (point == null) {
+            followOwner = null;
+        } else {
+            // 从实际机位求角，计入换肩与贴墙退让。按最短角插值穿过 ±180°。
+            Vec3 d = point.subtract(event.getCamera().getPosition());
+            desiredYaw = (float) Math.toDegrees(Math.atan2(-d.x, d.z)) + trimYaw - event.getYaw();
+            desiredPitch = (float) Math.toDegrees(Math.atan2(-d.y, d.horizontalDistance())) + trimPitch - event.getPitch();
+        }
+        long now = System.nanoTime();
+        double dt = mc.isPaused() ? 0 : Math.min(.1, (now - lastFollowNanos) * 1e-9);
+        lastFollowNanos = now;
+        float weight = (float) (1 - Math.exp(-dt * 14));
+        followYaw = Mth.wrapDegrees(followYaw + weight * Mth.wrapDegrees(desiredYaw - followYaw));
+        followPitch = Mth.lerp(weight, followPitch, desiredPitch);
+        if (point == null && Math.abs(followYaw) + Math.abs(followPitch) < .05f) {
+            resetTargetFollow();
+        }
+        event.setYaw(event.getYaw() + followYaw);
+        event.setPitch(Mth.clamp(event.getPitch() + followPitch, -90, 90));
     }
 
     /**

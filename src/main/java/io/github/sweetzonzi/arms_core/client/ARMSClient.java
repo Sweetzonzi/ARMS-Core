@@ -14,7 +14,12 @@ import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload;
+import io.github.sweetzonzi.machine_max.client.input.CameraController;
+import io.github.sweetzonzi.machine_max.client.input.KeyBinding;
+import io.github.sweetzonzi.machine_max.client.input.TargetLockInputHandler;
 import io.github.sweetzonzi.machine_max.client.render.gui.hud.WeaponSelectorOverlay;
+import io.github.sweetzonzi.machine_max.client.target.TargetDesignatorHandler;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.TargetLock;
 import io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
 import io.github.sweetzonzi.machine_max.mixin_interface.IEntityMixin;
@@ -27,6 +32,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.Level;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
@@ -79,6 +85,8 @@ public final class ARMSClient {
 
     /** 本地预测的操作模式；权威快照到达后对账，仅用于本地输入与 HUD。 */
     private static OperatorMode localOperatorMode = OperatorMode.EXPLORE;
+    private static final double AUTO_LOCK_COSINE = Math.cos(Math.toRadians(12));
+    private static TargetLock combatLock;
     /** 最近一次读到的权威操作模式，用于识别服务端是否已处理切换请求。 */
     private static OperatorMode observedSyncedOperatorMode = OperatorMode.EXPLORE;
     private static int operatorModeConfirmTicks;
@@ -217,8 +225,46 @@ public final class ARMSClient {
         if (coreId != null) collectAndSend(player, coreId, active);
     }
 
+    /**
+     * 客户端主线程在 MM 发布观测后只填补空锁。首锁与重获都取后坐前视轴附近的第一个敌对候选。
+     * 长按清锁持续到手动选敌或进入下一次战斗，开关界面和切换视角不会恢复自动获取。
+     *
+     * @param event 客户端逻辑刻结束事件
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void acquireCombatTarget(ClientTickEvent.Post event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!isLocalCombatMode() || mc.player == null || mc.level == null) {
+            combatLock = null;
+            return;
+        }
+        ArmsCore active = MechaCameraController.inputCore(mc);
+        if (active == null) return;
+        var host = active.getControllerSubsystem();
+        if (TargetDesignatorHandler.getActiveLockHost() != host) return;
+        TargetLock lock = host.targetLock();
+        if (combatLock != lock) {
+            combatLock = lock;
+            lock.resumeAutoAcquisition();
+        }
+        if (!ARMSClientConfig.AUTO_LOCK.get() || !weaponInputEnabled(mc) || !mc.isWindowActive()
+                || TargetLockInputHandler.isSelectingTarget() || !lock.canAutoAcquire() || !lock.hasCurrentContacts()) return;
+        Vec3 camera = mc.gameRenderer.getMainCamera().getPosition();
+        Vec3 axis = CameraController.getLookBeforeRecoil().normalize();
+        for (var candidate : lock.getLockCandidates()) {
+            // 候选已按相机夹角排序。全向传感器不能让屏外目标自动接管武器。
+            Vec3 direction = candidate.point(1).subtract(camera).normalize();
+            if (axis.dot(direction) < AUTO_LOCK_COSINE) break;
+            if (!host.canAutoAcquireTarget(candidate)) continue;
+            lock.requestTargetLock(candidate, true);
+            break;
+        }
+    }
+
     /** 清除跨世界和跨机体不可复用的状态，事件序号继续递增。 */
     private static void resetInput() {
+        combatLock = null;
+        MechaCameraController.resetTargetFollow();
         events.clear();
         jumpWindowTicks = 0;
         aimOwner = null;
@@ -391,6 +437,9 @@ public final class ARMSClient {
         Minecraft mc = Minecraft.getInstance();
         boolean accept = action == GLFW.GLFW_PRESS && mc.screen == null && mc.getOverlay() == null
                 && !WeaponSelectorOverlay.isOpen();
+        while (KeyBinding.generalTargetFollowKey.consumeClick()) {
+            if (accept && isLocalCombatMode()) MechaCameraController.toggleTargetFollow(mc);
+        }
         while (ARMSKeyMappings.SWAP_SHOULDER.consumeClick()) {
             if (accept && MechaCameraController.activeCore(mc) != null) MechaCameraController.swapShoulder();
         }
@@ -649,7 +698,7 @@ public final class ARMSClient {
         boolean firstPerson = active != null && mc.options.getCameraType() == CameraType.FIRST_PERSON;
         // 观察射线独立于方向键参考轴，贴墙、视差和垂直观察都不应旋转移动意图。
         Vec3 look = Vec3.ZERO;
-        if (firstPerson && aiming) look = MechaPicker.firstPersonAim(mc);
+        if (firstPerson && (aiming || MechaCameraController.isFollowingTarget())) look = MechaPicker.firstPersonAim(mc);
         else if (active != null && !firstPerson) look = MechaPicker.lookWorld();
         if (look.lengthSqr() == 0) look = player.getLookAngle();
         float bodyYaw = lookTarget == null ? yaw : lookTarget.getSyncedData().get(ArmsCore.DATA_YAW).getY();

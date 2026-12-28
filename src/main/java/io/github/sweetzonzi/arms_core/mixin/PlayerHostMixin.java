@@ -175,6 +175,7 @@ public class PlayerHostMixin implements IArmsHost, BFHitResolver {
             boolean wasFlying = player.getAbilities().flying;
             if (previous != null) {
                 previous.getControllerSubsystem().targetLock().clear();
+                previous.getControllerSubsystem().setWeaponTrackingEnabled(true);
                 previous.getMechaControl().setCreativeFlight(false);
                 previous.postEvent(MechaEvent.EXIT_OPERATOR_MODE);
                 var state = previous.getLogicState();

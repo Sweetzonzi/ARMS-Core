@@ -28,6 +28,7 @@ final class MechaControlsScreen extends Screen {
     private LocomotionMode mode = LocomotionMode.WALK;
     private int left, top, span, labelWidth, column;
     private MultiLineLabel hint;
+    private boolean autoLock = ARMSClientConfig.AUTO_LOCK.get();
 
     MechaControlsScreen(Screen parent) {
         super(text("title"));
@@ -58,15 +59,19 @@ final class MechaControlsScreen extends Screen {
         for (int i = 0; i < POSES.size(); i++) addRow(POSES.get(i), top + 69 + 25 * i);
         hint = MultiLineLabel.create(font, text(mode == LocomotionMode.DRIVE ? "drive_hint" : "hint"), span);
 
+        addRenderableWidget(CycleButton.onOffBuilder(autoLock)
+                .create(left, top + 167, span, 20, text("auto_lock"), (button, value) -> autoLock = value));
         int size = (span - 2 * GAP) / 3;
         addRenderableWidget(Button.builder(text("reset"), b -> {
+            autoLock = ARMSClientConfig.AUTO_LOCK.getDefault();
             for (var pose : POSES) draft.put(ARMSClientConfig.row(mode, pose), ControlProfile.defaults(mode, pose));
             rebuildWidgets();
         }).bounds(left, top + 193, size, 20).build());
         addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, b -> onClose())
                 .bounds(left + size + GAP, top + 193, size, 20).build());
         addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> {
-            boolean changed = false;
+            boolean changed = autoLock != ARMSClientConfig.AUTO_LOCK.get();
+            if (changed) ARMSClientConfig.AUTO_LOCK.set(autoLock);
             for (var entry : draft.entrySet()) changed |= entry.getKey().write(entry.getValue());
             if (changed) ARMSClientConfig.SPEC.save();
             onClose();
@@ -120,7 +125,7 @@ final class MechaControlsScreen extends Screen {
         for (int i = 0; i < POSES.size(); i++) {
             graphics.drawString(font, text(ARMSClientConfig.key(POSES.get(i))), left + GAP, top + 75 + 25 * i, 0xFFFFFF);
         }
-        hint.renderCentered(graphics, width / 2, top + 151, 11, 0xCCCCCC);
+        hint.renderCentered(graphics, width / 2, top + 143, 10, 0xCCCCCC);
     }
 
     @Override

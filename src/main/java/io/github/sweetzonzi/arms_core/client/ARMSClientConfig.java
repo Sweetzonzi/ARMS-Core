@@ -22,10 +22,13 @@ import java.util.EnumMap;
 public final class ARMSClientConfig {
     private static final EnumMap<LocomotionMode, EnumMap<CombatPose, Row>> CONTROLS = new EnumMap<>(LocomotionMode.class);
     static final ModConfigSpec SPEC;
+    static final ModConfigSpec.BooleanValue AUTO_LOCK;
 
     static {
         var builder = new ModConfigSpec.Builder();
         builder.push("controls");
+        AUTO_LOCK = builder.comment("Acquire hostile targets near the reticle in combat, including after target loss.")
+                .define("auto_lock", true);
         for (var mode : LocomotionMode.values()) {
             var rows = new EnumMap<CombatPose, Row>(CombatPose.class);
             builder.push(mode.molangName());

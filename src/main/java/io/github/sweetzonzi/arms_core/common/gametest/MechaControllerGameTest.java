@@ -42,9 +42,10 @@ public final class MechaControllerGameTest {
                             && selected.getControllerAttr().getModelName().equals(
                                     ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular_control")),
                     "常规型应使用独立的机体中枢型号");
-            helper.assertTrue(selected.currentTargeting() != null && selected.currentTargeting().canLock()
-                            && !selected.canHoldTargetLock(),
-                    "常规型具备虚拟传感器，未入世且无玩家时不能持锁");
+            var sensor = selected.getControllerAttr().getControllerStaticAttr().getTargeting();
+            helper.assertTrue(sensor != null && sensor.canLock() && selected.currentTargeting() != null
+                            && !selected.currentTargeting().canLock() && !selected.canHoldTargetLock(),
+                    "常规型具备锁定能力，未进入战斗时只开放搜索与识别");
             helper.assertTrue(selected.getControllerAttr().getControlOutputs().isEmpty(),
                     "未配置 control_outputs 时默认空表，本轮不建立任何信号输出");
             helper.assertTrue(selected.getSubPart() == core.getRootSubPart()

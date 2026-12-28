@@ -20,6 +20,7 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Cow;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -94,6 +95,63 @@ public class MechaTargetLockGameTest {
         verifyLock(helper, Release.DESTROY);
     }
 
+    @GameTest(template = "empty_platform", batch = "armsTargetLock", timeoutTicks = 300)
+    public static void explorationKeepsContactsWithoutLockOrPreview(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular"), new Transform());
+        var player = helper.makeMockPlayer(GameType.SURVIVAL);
+        // 跨刻时驾驶员会跟随物理机体，敌怪和机体都放在测试结构所在的已加载区块。
+        var anchor = helper.absolutePos(new BlockPos(2, 8, 2));
+        player.setPos(anchor.getX(), 179, anchor.getZ());
+        ArmsCore.bindHostOf(player, core);
+        var enemy = EntityType.HUSK.create(level);
+        if (enemy == null) throw new AssertionError("无法创建敌对目标");
+        enemy.setNoGravity(true);
+        enemy.setNoAi(true);
+        enemy.setPos(player.position().add(4, 0, 0));
+        var target = EntityTarget.of(enemy);
+        var host = core.getControllerSubsystem();
+        var lock = host.targetLock();
+        var entered = enterCombat(core, new Vector3f(anchor.getX(), 180, anchor.getZ()));
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(entered.isDone(), "等待中枢入世"))
+                .thenExecute(() -> {
+                    entered.join();
+                    helper.assertTrue(level.addFreshEntity(player) && level.addFreshEntity(enemy), "登记玩家和敌怪");
+                    helper.assertTrue(MechaCoreRegistry.addServer(core, player.getId()), "登记常规型机体");
+                    lock.updateContacts(player.getEyePosition(), target.point(1).subtract(player.getEyePosition()));
+                    helper.assertTrue(lock.getNextCandidate() == target && lock.canUseLockKey(),
+                            "战斗时允许预览和手选，模式 " + core.getOperatorMode() + "，观察者 " + player.position()
+                                    + "，目标 " + enemy.position() + "，可观测 " + host.canHoldTargetLock()
+                                    + "，接触 " + lock.getContacts());
+                    lock.lockTarget(TargetIdentity.of(target), true);
+                    helper.assertTrue(lock.target() == target, "战斗时应自动锁定敌怪");
+                    core.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(core.getOperatorMode() == OperatorMode.EXPLORE, "等待探索模式"))
+                .thenExecuteAfter(2, () -> {
+                    try {
+                        helper.assertTrue(lock.target() == null && lock.getHoldRange() == 0, "退出战斗应释放原锁");
+                        lock.updateContacts(player.getEyePosition(), target.point(1).subtract(player.getEyePosition()));
+                        helper.assertTrue(lock.getContacts().contains(target) && lock.isIdentified(target),
+                                "探索模式应保留发现和识别，观察者 " + player.position() + "，目标 " + enemy.position()
+                                        + "，可观测 " + host.canHoldTargetLock() + "，接触 " + lock.getContacts());
+                        helper.assertTrue(lock.getLockCandidates().isEmpty() && lock.getNextCandidate() == null
+                                && !lock.canUseLockKey(), "探索模式不提供可锁目标、NEXT 或锁定键操作");
+                        lock.lockTarget(TargetIdentity.of(target));
+                        lock.lockTarget(TargetIdentity.of(target), true);
+                        helper.assertTrue(lock.target() == null && !host.canAutoAcquireTarget(target),
+                                "探索模式拒绝手选和迟到的自动请求");
+                    } finally {
+                        ArmsCore.bindHostOf(player, null);
+                        MechaCoreRegistry.removeServer(core);
+                        enemy.discard();
+                        player.discard();
+                    }
+                }).thenSucceed();
+    }
+
     /** 观察方向一直朝 +Z。目标在准星两侧移动，清锁后再核对手瞄。 */
     @GameTest(template = "empty_platform", batch = "armsTargetLock", timeoutTicks = 600)
     public static void rightArmFollowsWeaponLockAndReturnsToSight(GameTestHelper helper) {
@@ -109,6 +167,8 @@ public class MechaTargetLockGameTest {
         var entered = new CompletableFuture<Void>();
         var first = new CompletableFuture<Void>();
         var moved = new CompletableFuture<Void>();
+        var manual = new CompletableFuture<Void>();
+        var resumed = new CompletableFuture<Void>();
         var cleared = new CompletableFuture<Void>();
         SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.ALL, () -> {
             try {
@@ -135,6 +195,7 @@ public class MechaTargetLockGameTest {
                 .thenExecute(() -> {
                     cow.setPos(10, 179.5, 11);
                     helper.assertTrue(level.addFreshEntity(cow), "放置偏离观察射线的目标");
+                    helper.assertTrue(!host.canAutoAcquireTarget(EntityTarget.of(cow)), "不能自动锁定普通动物");
                     host.targetLock().lockTarget(TargetIdentity.of(EntityTarget.of(cow)));
                     helper.assertTrue(host.targetLock().point(1) != null, "应锁定侧前方目标");
                     helper.assertTrue(host.acceptServerWeaponInput(player, 0, look), "接受主武器手瞄输入");
@@ -149,6 +210,19 @@ public class MechaTargetLockGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(moved.isDone(), "等待跟随移动目标"))
                 .thenExecute(() -> {
                     moved.join();
+                    host.setWeaponTrackingEnabled(false);
+                    helper.assertTrue(host.targetLock().target() == EntityTarget.of(cow), "手瞄应保留锁定身份");
+                    sampleArm(core, ArmAim.aimPoint(player, look), manual);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(manual.isDone(), "等待带锁手瞄"))
+                .thenExecute(() -> {
+                    manual.join();
+                    host.setWeaponTrackingEnabled(true);
+                    sampleArm(core, EntityTarget.of(cow).point(1), resumed);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(resumed.isDone(), "等待武器恢复跟踪"))
+                .thenExecute(() -> {
+                    resumed.join();
                     host.targetLock().clear();
                     sampleArm(core, ArmAim.aimPoint(player, look), cleared);
                 })
@@ -156,6 +230,7 @@ public class MechaTargetLockGameTest {
                 .thenExecute(() -> {
                     try {
                         cleared.join();
+                        verifyCombatAcquisition(helper, core, player);
                         helper.assertTrue(look.equals(core.getMechaControl().getConditionSnapshot().lookWorld()),
                                 "切换目标不得改变玩家视线");
                     } finally {
@@ -165,6 +240,49 @@ public class MechaTargetLockGameTest {
                         player.discard();
                     }
                 }).thenSucceed();
+    }
+
+    /** 服务端主线程验证迟到的自动请求、归属过滤和连续扳机下的失锁。 */
+    private static void verifyCombatAcquisition(GameTestHelper helper, ArmsCore core, Player player) {
+        var host = core.getControllerSubsystem();
+        var lock = host.targetLock();
+        var first = EntityType.ZOMBIE.create(helper.getLevel());
+        var second = EntityType.ZOMBIE.create(helper.getLevel());
+        var third = EntityType.ZOMBIE.create(helper.getLevel());
+        if (first == null || second == null || third == null) throw new AssertionError("无法创建敌对目标");
+        try {
+            first.setPos(player.position().add(0, 0, 3));
+            second.setPos(player.position().add(1, 0, 4));
+            third.setPos(player.position().add(-1, 0, 4));
+            helper.assertTrue(helper.getLevel().addFreshEntity(first) && helper.getLevel().addFreshEntity(second)
+                    && helper.getLevel().addFreshEntity(third), "登记三个敌对目标");
+            var a = EntityTarget.of(first);
+            var b = EntityTarget.of(second);
+            helper.assertTrue(host.acceptServerWeaponInput(player, 0b1111, new Vec3(0, 0, 1)), "接受四路扳机");
+            lock.lockTarget(TargetIdentity.of(a));
+            helper.assertTrue(lock.target() == a && host.canAutoAcquireTarget(b), "手选 A 时 B 也符合自动获取条件");
+            lock.lockTarget(TargetIdentity.of(b), true);
+            helper.assertTrue(lock.target() == a, "迟到的自动请求不能替换已有锁定");
+            host.setWeaponTrackingEnabled(false);
+            helper.assertTrue(lock.target() == a && host.getWeaponTriggerMask() == 0b1111, "手瞄保留目标与持续扳机");
+            first.discard();
+            lock.tick();
+            helper.assertTrue(lock.target() == null && host.getWeaponTriggerMask() == 0b1111, "目标消失不松扳机");
+            host.setWeaponTrackingEnabled(true);
+            lock.lockTarget(TargetIdentity.of(b), true);
+            helper.assertTrue(lock.target() == b && host.getWeaponTriggerMask() == 0b1111,
+                    "空锁允许自动重获 B，四路扳机必须保持原值");
+            second.discard();
+            lock.tick();
+            var c = EntityTarget.of(third);
+            lock.lockTarget(TargetIdentity.of(c), true);
+            helper.assertTrue(lock.target() == c && host.getWeaponTriggerMask() == 0b1111,
+                    "连续击毁后应立即重获 C，不能等待上一目标的重试间隔");
+        } finally {
+            first.discard();
+            second.discard();
+            third.discard();
+        }
     }
 
     private static void sampleArm(ArmsCore core, Vec3 expected, CompletableFuture<Void> result) {
@@ -191,40 +309,51 @@ public class MechaTargetLockGameTest {
         var level = helper.getLevel();
         var frame = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular");
         var core = ArmsCore.fromFrame(level, UUID.randomUUID(), frame, new Transform());
+        var player = helper.makeMockPlayer(GameType.SURVIVAL);
+        Vec3 feet = Vec3.atBottomCenterOf(helper.absolutePos(new BlockPos(2, 8, 2)));
+        player.setPos(feet);
+        ArmsCore.bindHostOf(player, core);
         // 物理探针与玩家眼位故意分离。传感器若误用探针位置，近处的实体就无法被获取。
+        var entered = enterCombat(core, new Vector3f(32f + 8f * release.ordinal(), 180f, 12f));
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(entered.isDone(), "等待中枢入世"))
+                .thenExecute(() -> {
+                    try {
+                        entered.join();
+                        helper.assertTrue(core.getOperatorMode() == OperatorMode.COMBAT, "中枢应进入战斗模式");
+                        helper.assertTrue(MechaCoreRegistry.addServer(core, player.getId()), "登记常规型机体");
+                        checkTarget(helper, core, player, feet, release);
+                    } finally {
+                        ArmsCore.bindHostOf(player, null);
+                        if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
+                    }
+                }).thenSucceed();
+    }
+
+    /** 在物理线程先消费换驾重置，再切入战斗。各用例指定独立的控制器中心。 */
+    private static CompletableFuture<Void> enterCombat(ArmsCore core, Vector3f center) {
         var entered = new CompletableFuture<Void>();
-        SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.ALL, () -> {
+        SparkLevel.getPhysicsLevel(core.getLevel()).submitImmediateTask(PPhase.ALL, () -> {
             try {
-                core.enterPhysicsSpace(new Vector3f(32f + 8f * release.ordinal(), 180f, 12f));
+                core.enterPhysicsSpace(center);
+                core.prePhysicsTick(.01f);
+                core.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+                core.prePhysicsTick(.01f);
                 entered.complete(null);
             } catch (Throwable failure) {
                 entered.completeExceptionally(failure);
             }
             return null;
         });
-        helper.startSequence()
-                .thenWaitUntil(() -> helper.assertTrue(entered.isDone(), "等待中枢入世"))
-                .thenExecute(() -> {
-                    try {
-                        entered.join();
-                        checkTarget(helper, core, release);
-                    } finally {
-                        if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
-                    }
-                }).thenSucceed();
+        return entered;
     }
 
-    private static void checkTarget(GameTestHelper helper, ArmsCore core, Release release) {
-        var player = helper.makeMockPlayer(GameType.SURVIVAL);
+    private static void checkTarget(GameTestHelper helper, ArmsCore core, Player player, Vec3 feet, Release release) {
         var other = helper.makeMockPlayer(GameType.SURVIVAL);
         var cow = new Cow(EntityType.COW, helper.getLevel());
-        Vec3 feet = Vec3.atBottomCenterOf(helper.absolutePos(new BlockPos(2, 8, 2)));
-        player.setPos(feet);
         other.setPos(feet);
         cow.setPos(feet.add(3, 0, 0));
         try {
-            ArmsCore.bindHostOf(player, core);
-            helper.assertTrue(MechaCoreRegistry.addServer(core, player.getId()), "登记常规型机体");
             var host = core.getControllerSubsystem();
             helper.assertTrue(host.isControlledBy(player) && !host.isControlledBy(other)
                     && player.getEyePosition().equals(host.targetLockAnchor()), "只有当前玩家有操作权，原点应为其眼位");
@@ -247,7 +376,9 @@ public class MechaTargetLockGameTest {
                     "跟踪不能覆盖移动、精瞄、观察或交互输入");
             switch (release) {
                 case TRANSFER -> {
+                    host.setWeaponTrackingEnabled(false);
                     ArmsCore.bindHostOf(other, core);
+                    helper.assertTrue(host.isWeaponTrackingEnabled(), "驾驶员交接不继承手瞄开关");
                     helper.assertTrue(!host.isControlledBy(player) && host.isControlledBy(other), "交接后旧玩家无操作权");
                 }
                 case RANGE -> {
@@ -263,7 +394,6 @@ public class MechaTargetLockGameTest {
             helper.assertTrue(lock.point(1) == null && lock.getHoldRange() == 0,
                     "应清除锁定和保持距离 " + release + "，实际 " + lock.point(1) + " / " + lock.getHoldRange());
         } finally {
-            ArmsCore.bindHostOf(player, null);
             ArmsCore.bindHostOf(other, null);
             cow.discard();
         }

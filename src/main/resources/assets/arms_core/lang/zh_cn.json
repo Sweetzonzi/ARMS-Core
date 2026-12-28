@@ -1,4 +1,5 @@
 {
+  "controls.arms_core.auto_lock": "战斗时自动锁定和重获敌方目标",
   "controls.arms_core.title": "机体操控设置",
   "controls.arms_core.walk": "步行",
   "controls.arms_core.drive": "轮足行驶",

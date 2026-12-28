@@ -88,7 +88,8 @@ public final class MechaPicker {
         Vec3 end;
         if (firstPerson) {
             // 战斗选框沿武器观察方向检查可达范围，探索交互交给原版。
-            direction = ARMSClient.isAiming(core) ? firstPersonAim(mc) : player.getViewVector(partialTick);
+            direction = ARMSClient.isAiming(core) || MechaCameraController.isFollowingTarget()
+                    ? firstPersonAim(mc) : player.getViewVector(partialTick);
             end = eye.add(direction.scale(reach));
         } else {
             var camera = mc.gameRenderer.getMainCamera();
