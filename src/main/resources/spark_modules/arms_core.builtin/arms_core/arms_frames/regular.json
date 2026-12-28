@@ -9,7 +9,7 @@
     "sub_part": "chest",
     "connector": "right_shoulder_socket",
     "hand_bone": "RightHandLocator",
-    "muzzle_locator": "shotgun_aim",
+    "muzzle_locator": "shotgun_muzzle",
     "reach": 0.9
   },
   "locomotion": {

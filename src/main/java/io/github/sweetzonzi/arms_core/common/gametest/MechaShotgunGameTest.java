@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.common.gametest;
 
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.util.PPhase;
+import cn.solarmoon.spark_core.util.SparkMathKt;
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.objects.PhysicsRigidBody;
@@ -31,6 +32,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec2;
@@ -69,7 +71,9 @@ public class MechaShotgunGameTest {
         helper.assertTrue(controller != null && launcher != null && loader != null && rack != null,
                 "控制器、发射器、装弹机与弹药架都应存在于装配体");
         helper.assertTrue(controller == discovered.controller(), "发现结果应指向实际控制器实例");
-        helper.assertTrue(launcher.getSubPart().hasLocator("shotgun"), "右前臂模型应解析 shotgun locator");
+        helper.assertTrue(launcher.getSubPart().hasLocator("shotgun_muzzle"), "右前臂模型应解析 shotgun_muzzle locator");
+        helper.assertTrue(!launcher.getSubPart().hasLocator("shotgun") && !launcher.getSubPart().hasLocator("shotgun_aim"),
+                "右前臂模型不应保留分离的 shotgun / shotgun_aim locator");
 
         var key = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "12g_00_buckshot");
         helper.assertTrue(MMDynamicRes.SERVER_PROJECTILE_TYPES.get(key) instanceof BallisticProjectileType,
@@ -89,6 +93,9 @@ public class MechaShotgunGameTest {
     /** 两种素体均从低持枪起步，连续观察静止首发和转火中的下一发。 */
     private static void checkFireCycle(GameTestHelper helper, String frameName, int x) {
         var level = helper.getLevel();
+        var chunk = new ChunkPos(x >> 4, 12 >> 4);
+        boolean wasForced = level.getForcedChunks().contains(chunk.toLong());
+        level.setChunkForced(chunk.x, chunk.z, true);
         var frame = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frameName);
         var forward = new Vec3(0, 0, 1);
         var physics = SparkLevel.getPhysicsLevel(level);
@@ -111,13 +118,16 @@ public class MechaShotgunGameTest {
             return null;
         });
         helper.startSequence()
-                .thenWaitUntil(() -> helper.assertTrue(entered.isDone(), "等待试验机体入世"))
+                .thenWaitUntil(() -> helper.assertTrue(
+                        entered.isDone() && level.isPositionEntityTicking(new BlockPos(x, 179, 12)),
+                        "等待试验机体入世与试验区块进入实体刻"))
                 .thenExecute(() -> {
                     entered.join();
                     checkWeaponWiring(helper, core);
                     var player = helper.makeMockPlayer(GameType.SURVIVAL);
                     player.setPos(x, 179, 12);
                     level.addFreshEntity(player);
+                    helper.assertTrue(level.getEntity(player.getId()) == player, "试验玩家应可按实体 ID 解析");
                     ArmsCore.bindHostOf(player, core);
                     helper.assertTrue(MechaCoreRegistry.addServer(core, player.getId()), "登记机体");
                     core.writeConditionSnapshot(MechaConditionSnapshot.builder().lookWorld(forward).aiming(false).build());
@@ -144,9 +154,14 @@ public class MechaShotgunGameTest {
                             return null;
                         });
                     }
-                    helper.assertTrue(aligned.getAndSet(false) && launcherOf(core).hasRoundToFire()
+                    boolean wasAligned = aligned.getAndSet(false);
+                    helper.assertTrue(wasAligned && launcherOf(core).hasRoundToFire()
                                     && core.getLogicState().combatPose() == CombatPose.READY,
-                            "等待低持枪状态跟瞄收敛和首发就绪");
+                            "等待低持枪状态跟瞄收敛和首发就绪，aligned=" + wasAligned
+                                    + " hasRound=" + launcherOf(core).hasRoundToFire()
+                                    + " pose=" + core.getLogicState().combatPose()
+                                    + " P=" + wc.getTargetPosition()
+                                    + " Q=" + wc.getExecutionTarget());
                 })
                 .thenExecute(() -> {
                     var host = core.getControllerSubsystem();
@@ -197,11 +212,20 @@ public class MechaShotgunGameTest {
                 .thenExecute(() -> {
                     var host = core.getControllerSubsystem();
                     var player = (net.minecraft.world.entity.player.Player) core.getHost().getHostEntity();
-                    helper.assertTrue(!host.isMainWeaponHeld() && launcherOf(core).getLastDischarge() == first.join(),
+                    var launcher = launcherOf(core);
+                    helper.assertTrue(!host.isMainWeaponHeld() && launcher.getLastDischarge() == first.join(),
                             "松开期间不能继续发射");
+                    Vec3 staticMuzzle = SparkMathKt.toVec3(
+                            launcher.getSubPart().getLocatorWorldTransform("shotgun_muzzle").getTranslation());
+                    double deployShift = launcher.getMuzzleWorldPosition().distanceTo(staticMuzzle);
+                    helper.assertTrue(deployShift > .45 && deployShift < .65,
+                            "展开动画应带动炮口前移约 0.55 m，实测 " + deployShift + " m");
                     var wc = host.getMainWeapons().getFirst().controller();
-                    helper.assertTrue(wc.getExecutionTarget().distanceTo(wc.getTargetPosition()) < .5,
-                            "停火装填期间应回正");
+                    double settleDistance = wc.getExecutionTarget().distanceTo(wc.getTargetPosition());
+                    helper.assertTrue(settleDistance < .5,
+                            "停火装填期间应回正，实测=" + settleDistance
+                                    + " P=" + wc.getTargetPosition() + " Q=" + wc.getExecutionTarget()
+                                    + " pos=" + core.getBody().getPhysicsLocation(null));
                     helper.assertTrue(host.acceptServerWeaponInput(player, 1, new Vec3(1, 0, 0)), "转火并按下扳机");
                 })
                 .thenWaitUntil(() -> helper.assertTrue(launcherOf(core).getLastDischarge() != first.join(),
@@ -218,6 +242,7 @@ public class MechaShotgunGameTest {
                         ArmsCore.bindHostOf(player, null);
                         if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
                         player.discard();
+                        if (!wasForced) level.setChunkForced(chunk.x, chunk.z, false);
                         physics.submitImmediateTask(PPhase.ALL, () -> {
                             if (floor.isInWorld()) physics.getWorld().removeCollisionObject(floor);
                             return null;

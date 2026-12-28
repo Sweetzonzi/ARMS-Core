@@ -874,7 +874,7 @@ public final class RegularFrameGameTest {
         var upperAxis = new org.joml.Vector3f(elbowPoint).sub(pivot);
         var lowerAxis = lower.transformPosition(local).sub(elbowPoint);
         double bend = Math.toDegrees(upperAxis.angle(lowerAxis));
-        var muzzle = lower.mul(SparkMathKt.toMatrix4f(hand.getLocatorLocalTransform("shotgun")));
+        var muzzle = lower.mul(SparkMathKt.toMatrix4f(hand.getLocatorLocalTransform("shotgun_muzzle")));
         var origin = muzzle.getTranslation(new org.joml.Vector3f());
         var forward = lowerAxis.normalize();
         double error = Math.toDegrees(forward.angle(sight.toVector3f().sub(origin)));

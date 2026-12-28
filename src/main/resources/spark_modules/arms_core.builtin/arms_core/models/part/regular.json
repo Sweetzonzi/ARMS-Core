@@ -8718,8 +8718,7 @@
 						}
 					],
 					"locators": {
-						"shotgun": [-3.25, 18, 3],
-						"shotgun_aim": {"offset": [-3.25, 18, 3], "rotation": [90, 0, 0]}
+						"shotgun_muzzle": {"offset": [-3.25, 18, 3], "rotation": [90, 0, 0]}
 					}
 				},
 				{
