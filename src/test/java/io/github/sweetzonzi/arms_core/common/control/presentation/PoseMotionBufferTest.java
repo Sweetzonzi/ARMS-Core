@@ -8,6 +8,7 @@ import io.github.sweetzonzi.arms_core.common.control.ControllerState;
 import io.github.sweetzonzi.arms_core.common.control.MotionChannel;
 import io.github.sweetzonzi.arms_core.common.control.MotionChannel.Frame;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.*;
 import io.github.sweetzonzi.machine_max.common.mech.PoseDelayBuffer;
@@ -92,6 +93,31 @@ class PoseMotionBufferTest {
         assertTrue(context.queryYawSpeed() > 0 && context.queryYawSpeed() < 60, "只保留根刚体转速的滤波余量");
         tick(GROUND);
         assertEquals(second, motion.presentedMotion());
+    }
+
+    @Test
+    void sameGaitReversalKeepsTheIntentOfThePresentedPose() {
+        var walk = new LogicStateSnapshot(Posture.STAND, Gait.JOG, Vertical.GROUND, 1f, LocomotionMode.WALK, 1);
+        var left = new MechaMotionInputs.Sample(3, 0, 0, 0, 0, 0, new WorldDirection(1, 0));
+        var right = new MechaMotionInputs.Sample(3, 0, 0, 0, 0, 0, new WorldDirection(-1, 0));
+        pose.push(new Vector3f(), new Quaternion());
+        motion.push(pose, new Frame(walk, List.of(), true), control, left);
+        assertSame(left, motion.presentedMotion());
+        for (var sample : List.of(right, REST)) {
+            assertTrue(pose.repeatLatest());
+            motion.push(pose, new Frame(walk, List.of(), false), control, sample);
+        }
+        assertSame(left, motion.presentedMotion());
+        tick(walk);
+        assertEquals(-1, motion.presentedMotion().moveIntent().x());
+        assertEquals(3, motion.presentedMotion().x());
+        tick(walk);
+        assertSame(WorldDirection.NONE, motion.presentedMotion().moveIntent());
+        tick(walk);
+        assertSame(REST, motion.presentedMotion());
+        motion.push(pose, new Frame(walk, List.of(), true), control, right);
+        tick(walk);
+        assertSame(right, motion.presentedMotion());
     }
 
     @Test

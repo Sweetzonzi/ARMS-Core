@@ -6,6 +6,7 @@ import com.jme3.math.Vector3f;
 import jme3utilities.math.MyQuaternion;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
@@ -35,8 +36,13 @@ public final class MechaMotionInputs {
     private static final double MAX_RAW_ACCEL = 60.0;
     private static final double CREATIVE_MAX_TILT_DEGREES = 20.0;
 
-    /** 线速度（m/s）、控制偏航（度）、运动参考根实际偏航（度）和根绕世界 Y 轴的角速度（rad/s）随同一份呈现位姿入队。 */
-    public record Sample(float x, float y, float z, float yaw, float rootYaw, float rootAngularY) {
+    /** 世界移动意图、线速度（m/s）、控制偏航（度）、运动参考根实际偏航（度）和根绕世界 Y 轴的角速度（rad/s）随同一份呈现位姿入队。 */
+    public record Sample(float x, float y, float z, float yaw, float rootYaw, float rootAngularY,
+                         WorldDirection moveIntent) {
+        public Sample(float x, float y, float z, float yaw, float rootYaw, float rootAngularY) {
+            this(x, y, z, yaw, rootYaw, rootAngularY, WorldDirection.NONE);
+        }
+
         public Sample(float x, float y, float z, float yaw, float rootAngularY) {
             this(x, y, z, yaw, Float.NaN, rootAngularY);
         }
@@ -50,7 +56,7 @@ public final class MechaMotionInputs {
                     ? rootYawDegrees(root.transform.getRotation(), Float.NaN) : Float.NaN;
             // 客户端读取子件同步值。运动学镜像刚体只承载呈现位姿。
             return new Sample(v.x, v.y, v.z, yaw, rootYaw,
-                    root != null ? root.getAngularVelocity().y : 0f);
+                    root != null ? root.getAngularVelocity().y : 0f, core.getSyncedMoveIntent());
         }
     }
 

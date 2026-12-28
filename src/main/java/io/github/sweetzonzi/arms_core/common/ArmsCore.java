@@ -23,6 +23,7 @@ import io.github.sweetzonzi.arms_core.common.control.ControllerState;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
@@ -201,6 +202,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public static final EntityDataAccessor<Byte> DATA_COMBAT_POSE =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.BYTE);
 
+    /** 随控制器速度交接的世界水平意图，按整机在方向变化时发送。 */
+    public static final EntityDataAccessor<Integer> DATA_MOVE_INTENT =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.INT);
+
     /** 全部 accessor 的标签与默认值，供构造器一次性定义。与上面的 accessor 声明一一对应。 */
     private static final Map<EntityDataAccessor<?>, Object> DEFAULT_VALUES = new HashMap<>();
 
@@ -222,6 +227,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         DEFAULT_VALUES.put(DATA_WALK_RATE, 1f);
         DEFAULT_VALUES.put(DATA_OPERATOR_MODE, OperatorMode.EXPLORE.molangName());
         DEFAULT_VALUES.put(DATA_COMBAT_POSE, (byte) 0);
+        DEFAULT_VALUES.put(DATA_MOVE_INTENT, WorldDirection.NONE.packed());
     }
 
     // ═══════════════════════════════════════════════
@@ -291,6 +297,15 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      */
     private final MotionChannel outgoing = new MotionChannel();
     private final @Nullable PoseMotionBuffer presentationMotion;
+
+    /** 主线程最新的同步方向。动画应读取与呈现位姿对齐的 {@link #getPresentedMotion()}。 */
+    @Getter
+    private WorldDirection syncedMoveIntent = WorldDirection.NONE;
+
+    /** 客户端位姿缓冲右端的不可变样本。服务端或首次收到运动数据前返回空。 */
+    public @Nullable MechaMotionInputs.Sample getPresentedMotion() {
+        return presentationMotion == null ? null : presentationMotion.presentedMotion();
+    }
 
     public MechaControl.@Nullable LogicStateSnapshot getLogicState() { return outgoing.latest(); }
     MotionChannel.Frame drainMotion() { return outgoing.drain(); }
@@ -624,15 +639,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     // 同步
     // ==========================================
 
-    /**
-     * 服务端处理同步数据变化。
-     * <p>
-     * 服务端一律不把同步数据应用回物理体：位姿的权威方向是「控制器刚体 → syncedData」单向，
-     * 反向应用会与物理线程形成反馈回路。
-     */
+    /** 仅在字段变化时解码。两端的同步值均供只读采样，禁止回写控制器。 */
     @Override
     public void onSyncedDataUpdated(@NotNull EntityDataAccessor<?> key) {
-        if (!level.isClientSide()) return;
+        if (key == DATA_MOVE_INTENT) syncedMoveIntent = WorldDirection.unpack(syncedData.get(DATA_MOVE_INTENT));
     }
 
     /** 核心位姿完整写入同步表后入队一次。重复位姿由机体包显式推进。 */
@@ -1585,7 +1595,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         if (armAim != null) armAim.tick(this);
         if (!authoritative) {
             mechaControl.setSyncedHeadRotation(syncedData.get(DATA_HEAD));
-            var sample = presentationMotion == null ? null : presentationMotion.presentedMotion();
+            var sample = getPresentedMotion();
             var resolved = sample != null ? sample : MechaMotionInputs.Sample.read(this);
             animationMotion.updateClientInputs(resolved);
             animationMotion.updateClientHoverPresentation(this, resolved);

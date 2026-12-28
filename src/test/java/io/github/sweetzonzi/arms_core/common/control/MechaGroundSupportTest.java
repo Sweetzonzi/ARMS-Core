@@ -616,7 +616,7 @@ class MechaGroundSupportTest {
         assertEquals(0f, rig.getLastAppliedForce().lengthSquared());
         assertEquals(0, rig.getLastEffectiveLoad());
         assertFalse(rig.isSteppedUpThisStep());
-        assertFalse(rig.isInputHasMove());
+        assertFalse(rig.getMoveIntent().present());
         assertFalse(rig.isJumpHeld());
 
         rig.state = ControllerState.ACTIVE;

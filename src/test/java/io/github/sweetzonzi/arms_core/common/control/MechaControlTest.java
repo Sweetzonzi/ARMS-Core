@@ -269,7 +269,7 @@ class MechaControlTest {
         assertFalse(control.canMove());
         assertFalse(control.canJump());
         assertEquals(0, control.snapshotLogicState().availableModes());
-        assertFalse(kcc.isInputHasMove());
+        assertFalse(kcc.getMoveIntent().present());
     }
 
     @Test
@@ -286,17 +286,23 @@ class MechaControlTest {
     void disabledControllerDropsQueuedEventsAndInputUntilCurrentStepResumes() {
         applyInput(1f, 0f);
         control.onPhysicsStep(DT, ControllerState.ACTIVE);
-        assertTrue(kcc.isInputHasMove());
+        assertTrue(kcc.getMoveIntent().present());
+        kcc.captureSyncState();
+        var active = kcc.syncState();
+        assertSame(kcc.getMoveIntent(), active.moveIntent());
         Gait before = control.getCurrentGait();
 
         control.postEvent(MechaEvent.STUN);
         control.onPhysicsStep(DT, ControllerState.DISABLED);
-        assertFalse(kcc.isInputHasMove(), "disabled controller must clear stale movement input");
+        assertFalse(kcc.getMoveIntent().present(), "disabled controller must clear stale movement input");
+        assertSame(active, kcc.syncState());
+        kcc.captureSyncState();
+        assertEquals(WorldDirection.NONE, kcc.syncState().moveIntent());
         assertFalse(control.hasPendingEvent(MechaEvent.STUN), "disabled controller must drop queued events");
         assertEquals(before, control.getCurrentGait(), "logic tree must stay frozen while disabled");
 
         control.onPhysicsStep(DT, ControllerState.ACTIVE);
-        assertTrue(kcc.isInputHasMove(), "reactivation must use the current continuous input");
+        assertTrue(kcc.getMoveIntent().present(), "reactivation must use the current continuous input");
         assertFalse(control.hasPendingEvent(MechaEvent.STUN), "dropped events must not replay on reactivation");
         assertEquals(before, control.getCurrentGait());
     }
@@ -338,9 +344,9 @@ class MechaControlTest {
         control.frameLogic(DT);
 
         assertEquals((float) Math.toRadians(viewYaw), kcc.getCurrentYaw(), 1.0e-5f);
-        assertEquals(forward != 0f || strafe != 0f, kcc.isInputHasMove());
-        assertEquals(expectedX, kcc.getInputDirX(), 1.0e-5f);
-        assertEquals(expectedZ, kcc.getInputDirZ(), 1.0e-5f);
+        assertEquals(forward != 0f || strafe != 0f, kcc.getMoveIntent().present());
+        assertEquals(expectedX, kcc.getMoveIntent().x(), 1.0e-5f);
+        assertEquals(expectedZ, kcc.getMoveIntent().z(), 1.0e-5f);
     }
 
     /** 死亡（含 ragdoll）时朝向冻结在最后一帧：此后到达的新视角不会被写入。 */
@@ -370,7 +376,9 @@ class MechaControlTest {
         control.frameLogic(DT);
 
         assertFalse(control.canMove(), "stun 应禁止水平移动");
-        assertFalse(kcc.isInputHasMove(), "禁止移动时移动意图被清零");
+        assertFalse(kcc.getMoveIntent().present(), "禁止移动时移动意图被清零");
+        kcc.captureSyncState();
+        assertEquals(WorldDirection.NONE, kcc.syncState().moveIntent());
         assertEquals((float) Math.toRadians(90f), kcc.getCurrentYaw(), 1.0e-5f,
                 "朝向不受 CAN_MOVE 门控");
     }
@@ -487,7 +495,7 @@ class MechaControlTest {
         applyInput(1f, 0f);
         control.frameLogic(DT);
 
-        assertTrue(kcc.isInputHasMove());
+        assertTrue(kcc.getMoveIntent().present());
     }
 
     @Test
@@ -502,7 +510,7 @@ class MechaControlTest {
                 .build());
         control.frameLogic(DT);
 
-        assertFalse(kcc.isInputHasMove());
+        assertFalse(kcc.getMoveIntent().present());
     }
 
     // ═══════════════════════════════════════════════
@@ -797,13 +805,13 @@ class MechaControlTest {
         control.applyConditionSnapshot(free);
         control.frameLogic(DT);
         assertEquals(-Math.PI / 2, kcc.getCurrentYaw(), 1e-5);
-        assertEquals(1, kcc.getInputDirX(), 1e-5);
+        assertEquals(1, kcc.getMoveIntent().x(), 1e-5);
         control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
         control.frameLogic(DT);
         assertEquals(-Math.PI / 2, kcc.getCurrentYaw(), 1e-5);
         control.applyConditionSnapshot(free.toBuilder().facingWorld(WorldDirection.relative(90, 1, 0)).build());
         control.frameLogic(DT);
         assertEquals(Math.PI / 2, kcc.getCurrentYaw(), 1e-5);
-        assertEquals(1, kcc.getInputDirX(), 1e-5);
+        assertEquals(1, kcc.getMoveIntent().x(), 1e-5);
     }
 }

@@ -11,6 +11,7 @@ import io.github.sweetzonzi.arms_core.common.control.MechaCharacter;
 import io.github.sweetzonzi.arms_core.common.control.MechaControl;
 import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
 import io.github.sweetzonzi.arms_core.common.control.WalkFootprint;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import io.github.sweetzonzi.machine_max.util.QueuedCsvWriter;
 import net.minecraft.core.Rotations;
@@ -402,7 +403,7 @@ public final class MechaTelemetry {
                 format(yaw.getY()),
                 data.get(ArmsCore.DATA_POSTURE),
                 data.get(ArmsCore.DATA_GAIT),
-                data.get(ArmsCore.DATA_VERTICAL));
+                data.get(ArmsCore.DATA_VERTICAL), moveDiagnostic(core.getSyncedMoveIntent()));
     }
 
     /**
@@ -469,6 +470,7 @@ public final class MechaTelemetry {
                                            long tick, long seq) {
         org.joml.Vector3f position = new org.joml.Vector3f();
         if (!core.lerpPresentationPosition(1f, position)) return;
+        var sample = core.getPresentedMotion();
         double halfYaw = Math.toRadians(core.lerpPresentationYaw(1f)) * 0.5;
         Quaternion rotation = new Quaternion(0f, (float) Math.sin(halfYaw), 0f, (float) Math.cos(halfYaw));
         append(session.main, wall, nanos, tick, seq, session.side, "main", core.getAssemblyId(),
@@ -476,7 +478,11 @@ public final class MechaTelemetry {
                 new Vector3f(position.x, position.y, position.z), rotation, null, null,
                 Long.toString(core.presentationStarvedTicks()),
                 Long.toString(core.presentationSkippedSamples()),
-                Long.toString(core.presentationReserve()), "");
+                Long.toString(core.presentationReserve()), "", sample == null ? "" : moveDiagnostic(sample.moveIntent()));
+    }
+
+    private static String moveDiagnostic(WorldDirection direction) {
+        return "move_x=" + direction.x() + "|move_z=" + direction.z();
     }
 
     /**

@@ -212,6 +212,7 @@ public final class ArmsCoreServerEvents {
         float yawDegrees = (float) Math.toDegrees(stateForSync.yaw());
         core.getSyncedData().set(ArmsCore.DATA_POS, toJoml(position));
         core.getSyncedData().set(ArmsCore.DATA_VEL, toJoml(velocity));
+        core.getSyncedData().set(ArmsCore.DATA_MOVE_INTENT, stateForSync.moveIntent().packed());
         core.getSyncedData().set(ArmsCore.DATA_YAW, new Rotations(0f, yawDegrees, 0f));
 
         core.getSyncedData().set(ArmsCore.DATA_HEAD, control.getHeadRotation());

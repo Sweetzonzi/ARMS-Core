@@ -1,6 +1,6 @@
 # WALK 多足步态调度与全身动画合成计划
 
-> **状态**　设计与实施计划，2026-12-28。可运行的对照版本为 ARMS-Core `716bb96`。第 2 节描述该版本，第 3 至 10 节描述设计与验证计划。轨迹预测、服务端按腿事件调度与全身轨道合成已接入。第 9.1、9.2 节给出实施范围。
+> **状态**　设计与实施计划，2026-12-28。可运行的对照版本为 ARMS-Core `716bb96`。第 2 节描述该版本，第 3 至 10 节描述设计与验证计划。轨迹预测、服务端按腿事件调度与全身轨道合成已接入。第 9.1、9.2 节给出实施范围，第 9.3 至 9.5 节记录客户端数据调查与 P5 验证顺序。
 >
 > **目标**　控制器给出身体怎样移动，调度器决定何时迈哪几条腿，原动画提供完整的运动特征。平地匀速、自然速度、相序与原片一致时，IK 前的整套局部姿态应能逐帧重现原片。发生转弯、加减速、越障时，只修正约束要求的部分。
 
@@ -212,12 +212,12 @@ Z = Σ wᵢ exp(2πj φᵢ) / Σ wᵢ
 
 `common/control/MotionChannel.java#Frame` 是物理线程与主线程的桥。服务端由 `common/ArmsCoreServerEvents.java#syncToClients` 将倍率写入 `common/ArmsCore.java#DATA_WALK_RATE`，客户端由 `common/control/presentation/PoseMotionBuffer.java#advance` 随位姿消费。倍率无法唯一还原起始相位、提前换脚或独立补步。
 
-实施时先确认哪些物理骨骼已经由子件姿态同步，避免重复发送、重复求解。对客户端需要采样的 WALK 轨道随同一个位姿序号传片段标识、模板版本、重置序号、共享相位与速率，以及独立于共享时间的腿组事件锚点。服务端负责选腿和落点，客户端依据呈现时间插值，不能按客户端输入另选首腿。
+P5 优先验证客户端能否只靠已有位姿流驱动可见的局部轨道。服务端独占控制器、实际支撑、落点与物理 IK。客户端直接显示已同步的子件，只对其内部骨骼和本地曲线求值。客户端的表现不回写刚体、控制器速度或游戏事件。基线调查见第 9.4 节，整机移动意图的交付与验证见第 9.5 节。
 
-- 中途加入、传送、重新跟踪、换装或资源版本不一致时需要完整快照。在重建成功前使用可用姿态，禁止跨版本插值。短时缺帧按最近一次已承诺事件推进，过期后停止外推。
-- 同一逻辑档位内的时间修正也要传递。状态可合并为最新值，步事件须保序、去重。跨零插值使用展开相位。动画时间随实际呈现位姿推进，不取收包时刻。
-- 起跳、乘坐、失能、主动切换运动模式时清空不适用的预测与锚点。松键、普通换片和行进转向保留在途连续性。重获地面后按有效踏面和实际足姿建立起点。
-- 测量每机体每秒增量字节和每步分配量后决定编码。常规同步不发送整套骨架曲线、地形候选或调试足印。保留仅倍率呈现的降级路径，单独验证缺省字段与版本协商。
+- 在位姿缓冲的呈现时刻读取同一份运动和逻辑状态。重复位姿时保持，追帧时按经过的样本时间推进，跨零使用展开相位。不要把本机当前按键叠到已延迟的身体上。
+- 首次跟踪、传送、换装或资源重载时清空失效历史。起跳、乘坐、失能和切换运动模式时释放不适用的支点。松键、普通换片和行进转向保留在途连续性。
+- 分开验证视觉连续性、步序一致性和权威事件。预测步不能触发权威落脚。中途加入与跳帧不得重播历史通知。
+- 常规路径不按腿发送落点、足印或 IK 结果。先测局部轨道的误差与 CPU 成本，只有确认缺少哪项信息后才评估整机字段和增量带宽。
 
 ### 8.2 可观测性
 
@@ -252,7 +252,7 @@ Z = Σ wᵢ exp(2πj φᵢ) / Σ wᵢ
 | P2 轨迹预测 | 落点、时长、步幅、F3+B 与录制共享控制器短时轨迹。保留基线选腿 | 在相同预测时域分别报告起步、制动、转弯、顶墙误差及支点滑动，检查预览和录制不改变计划 |
 | P3 事件调度 | 对候选腿组做短时试算，接入 P1 的时间映射。选腿与本步姿态在同一步完成复核，公开选择原因和 F3+B 预览 | 按第 10 节检验斜起、补步、原地转向与动态腾空。缺少轨道时按第 4 节处理，避免足点和整段动画错帧 |
 | P4 全身合成 | 接入完整腿链、共享时间、分层、事件去重、换片和缺片降级。通过独立录制对比冲突时的合成方法 | 自然速度逐骨骼复现，转向与补步无相位跳变，瞄准和武器层不被覆盖 |
-| P5 呈现同步 | 随位姿发布相位与事件锚点，检查快照、重置、晚加入、丢包、重播及带宽 | 同呈现序号可追溯服务端采样时间。远端不会重复产生落脚事件 |
+| P5 客户端呈现 | 先用现有位姿流验证局部轨道，隔离移动意图、采样时间与地形差异 | 按同一呈现序号对照，核查重置、晚加入、跳帧、事件去重与带宽 |
 | P6 联合回归 | 普通腿与轮足重录，核查缺腿、多足、楼梯和急转。按第 8.3 节复测热点优化和多足开销 | 对比基线录制、当前实现和纯动画，列出尚未覆盖的构型和具体差异 |
 
 ### 9.1 服务端事件调度的实施范围
@@ -273,7 +273,7 @@ P4 在 ARMS-Core `581b01e` 的调度器上分离步态排程与姿态采样。�
 1. **独占轨道。** `common/control/WalkScheduler.java#begin` 保留每条腿已起摆事件所属的组。支撑段向下一次起摆收敛，局部时钟领先过多时等待追平。换片时 `common/control/WalkScheduler.java#mapSwing` 在新片段中寻找同腿、最接近承诺落地时间的接触窗，按剩余摆动比例重新定位。脱离跑姿时物理轨迹从当前足位接续，原片时间保留脱离时的进度。缺腿或缺轨道时取共享相位。
 2. **共享轨道。** `common/control/WalkPoseClock.java#vote` 接收可靠摆动和有下一次起摆锚点的支撑段，排除缺失轨道、无事件的补步和待确认触地。每组在原片相位圆上先求向量均值，再对组等权求均值。距下一事件的相位余量也按同样的权重求均值 H。设调度本步前进 Δ 周，以共享时钟上一步的值加 Δ 为预测，圆周均值相对预测的最短有符号差为 e 周，一致度为 ρ。共享时钟前进 Δ + ρ e Δ / (H + Δ)，下限为零，上限取调度增量与原片倍率上限对应增量的较大值。无票或相抵时沿预测推进。该结果只供采样与表现同步，不能回写控制器速度、下一次选腿或落点预测的时间轴。
 3. **混合与事件。** `common/control/presentation/WalkPlayback.java#sample` 只管理移动层，稳定播放复用实例、时间表与速率数组。多个部件显式引用或借用同一根片段时，时间点事件只由根实例消费。部件独立来源的片段可派发本地事件。`common/control/presentation/WalkPlayback.java#fade` 在退场期间按最后有效的各轨道速度外推，静默移动通知游标。瞄准、武器、观察与其他层保留各自的时钟。没有为退场片段另做地形和步态求解。
-4. **确认边界。** `common/control/FootGaitCoordinator.java#advance` 仅在摆动实际转为支撑的物理步标记步序。挂点和步序在一次调度生命周期内标识一次触地。静立初始落脚、试算、待确认触地均不发该标记。当前用于物理录制，未接入足音或粒子。客户端接收同步位姿与倍率，第 8.1 节的独立相位、事件交付和远端重建属于 P5。
+4. **确认边界。** `common/control/FootGaitCoordinator.java#advance` 仅在摆动实际转为支撑的物理步标记步序。挂点和步序在一次调度生命周期内标识一次触地。静立初始落脚、试算、待确认触地均不发该标记。当前用于物理录制，未接入足音或粒子。客户端接收同步位姿与倍率，局部轨道的呈现与事件验证属于 P5。
 
 ### 9.3 呈现同步的边界核对
 
@@ -283,7 +283,53 @@ P4 在 ARMS-Core `581b01e` 的调度器上分离步态排程与姿态采样。�
 
 以 `src/main/resources/spark_modules/arms_core.builtin/arms_core/` 为资源根，`parts/regular_leg.json` 和 `parts/regular_wheel_leg.json` 中的大腿、小腿、轮腿和轮子各有起始骨。`models/part/regular.json` 中普通腿的 LeftFoot 挂在 ARMS_LeftShin 下，自身没有独立刚体。附属装甲、足尖等局部动画应从装配实际的子树和片段轨道求交得到，不能把示例骨名当作协议。在普通腿上验证 P5 时需要同时检查已同步的小腿位姿和本地足骨相位。只比物理足位置会漏掉后者。
 
-`common/ArmsCore.java#prePhysicsTick` 只在权威侧调用步态预规划和 IK。客户端无需同步地形候选、控制器预测或整套骨架。第 8.1 节的时钟锚点应随位姿发布，覆盖内部骨骼、命名曲线与事件。
+`common/ArmsCore.java#prePhysicsTick` 只在权威侧调用步态预规划和 IK。客户端无需同步地形候选、控制器预测或整套骨架。内部骨骼、命名曲线与事件应跟随同一呈现时间。
+
+### 9.4 客户端步态输入调查
+
+调查基线为 ARMS-Core `8166822`（协议 `arms_core:21`）。本节表格与录制只描述该基线。第 9.3 节的物理子件已经同步。客户端要解决的是局部轨道与这些子件在同一时刻的配合。
+
+| 量 | 客户端可用范围 | 依据与限制 |
+| --- | --- | --- |
+| 移动意图 | 驾驶端采集自己的移动方向和朝向，旁观端能看到逻辑步态及目标朝向 | `client/ARMSClient.java#collectAndSend` 将两方向分别上行。`common/control/MechaControl.java#forwardInput` 根据运动许可交给控制器。`network/payload/MechaAcceptedInputPayload.java#MechaAcceptedInputPayload` 广播武器输入和视线，`common/control/MechaControl.java#LogicStateSnapshot` 没有移动向量。常规 WALK 可用 DRIFT 辨别松键滑行，同一 JOG 下可以换向 |
+| 实速与转向 | `DATA_VEL` 为控制器世界速度，`DATA_YAW` 为控制器目标偏航，根子件另有实际旋转与角速度 | `common/control/MechaCharacter.java#captureSyncState`、`common/control/presentation/MechaMotionInputs.java#read`。服务端还可用 `common/control/MechaCharacter.java#getHorizontalVelocity` 扣除支撑速度。`common/control/MechaCharacter.java#prepareLegs` 对甲板支撑关闭常规足部规划 |
+| 目标速度 | 可读部件各档的零出力速度以及当前档位。控制器没有整机瞬时目标速度字段 | `common/part/BodyPartType.java#locomotion`、`common/control/attr/LegDriveAttr.java#noLoadSpeed`。服务端从实速起算，按可用驱动部件、档位权重、质量、摩擦、坡度、顶墙和出力历史预测轨迹。见 `common/control/WalkTrajectory.java#drive`、`common/control/WalkTrajectory.java#start`。同步的播放倍率已包含姿态时钟修正 |
+| 地形与接触 | 已激活的客户端 Bullet 地形可射线查询。地形版本、支撑确认、锁脚历史不随位姿一起回放 | `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/level/PhysicsLevel.kt#requestStep` 按碰撞体范围构建、激活地形。`common/control/GroundProbe.java#footSurface` 筛选地形组、接触响应、法线、距离和底面。`common/control/FootGaitCoordinator.java#commitGroup` 还要核对可达性与支撑 |
+| 原片与腿组 | 两端有模型和动画资源，客户端未建立调度用的周期表 | `common/ArmsCore.java#refreshBodyBindings` 与 `common/ArmsCore.java#finishBodyBindings` 在权威侧绑定步态装配、加载周期。`common/control/LocomotionAssembly.java#buildGaitData` 依赖腿链与支撑形状。`common/control/presentation/MechaAnimPresenter.java#applyWalkRate` 在客户端应用播放倍率 |
+
+**采样条件。** 固定版本二进制依赖，独立单人存档，普通腿与轮足均处于 WALK。每套各录两条 240 游戏刻的路线，使用第 10 节的双端录制与服务端状态跟踪。AutoJS 在两侧物理步末从根部件上方 2 m 向下射 10 m，取首个有接触响应的地形组命中。此探针验证地形可查，未执行完整足底选面。服务端实测步长 10 ms，客户端 16.67 ms，主线程名义间隔 50 ms。参见 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/level/PhysicsLevelApplier.kt#load` 和 `../Spark-Core/src/main/kotlin/cn/solarmoon/spark_core/physics/level/ClientPhysicsLevelApplier.kt#load`。
+
+两条路线都从静立 15 刻开始。台阶路线沿 +Z 常跑 50 刻，跨过长 4 m、高 0.5 m 的下半砖平台，转向 105° 继续前进 38 刻。横移路线平地固定朝向 0°，先向左 50 刻，直接换向右移 38 刻。两条路线都松键 28 刻，原地转至 10° 等待 29 刻，向前冲刺 43 刻，松键 37 刻。
+
+| 观测 | 普通腿 | 轮足 |
+| --- | ---: | ---: |
+| 服务端 / 客户端绑定的周期数 | 9 / 0 | 9 / 0 |
+| 台阶路线，客户端命中平地 / 半砖的射线数 | 654 / 66 | 651 / 69 |
+| 台阶路线，服务端命中平地 / 半砖的射线数 | 1091 / 109 | 1088 / 112 |
+| 固定朝向左右换向，实速转向所需时间 | 370 ms | 400 ms |
+| 台阶路线，冲刺松键后首个客户端 DRIFT 样本的水平速率 | 4.76 m/s | 3.70 m/s |
+| 横移路线，服务端腿组采样与共享相位的绝对差 P95 | 0.193 周 | 0.095 周 |
+
+- 四次录制中，客户端水平速率超过 0.1 m/s 的 571 行 `sync_ctrl` 都能在对应服务端录制中找到位置、三维速度、朝向、姿态、步态和垂直状态相同的行。按 CSV 精度查找，包含重复样本，只说明值能到达。采样点见 `common/debug/MechaTelemetry.java#appendSyncedController`。
+- 固定朝向横移时，按 `common/debug/MechaStateTrace.java#recordSnapshotChanges` 的输入变更物理步起算，将同一步的 `support.physics_step` 与同序号的 `controller` 配对，直到速度在新方向上的投影首次为正。这期间朝向保持 0°、步态保持 JOG。四条路线中驾驶端的控制快照均未写入移动方向。旁观端结论依据协议检查，未用第二台客户端实测。
+- 横移换向时，普通腿第 632 步和轮足第 635 步各有一次 `walk_clock` 缺失，两腿取样值均为 −1，下一步时钟分别为 0.539 和 0.000 周。在途步序未变。普通腿相邻两次 `sync_ctrl` 的横向速度从 +0.219 到 −0.304 m/s，主线程看不到中间的近零样本。`common/control/MechaCharacter.java#walkPredictionVelocity` 用相对速度门控行进，`common/control/WalkScheduler.java#begin` 在行进中断后重新确定起始相位。调度读速早于 `common/debug/MechaTelemetry.java#onPhysicsStep` 的控制器采样，记录可证明时钟中断，无法据此还原门控瞬间的精确速度。
+- 相位差取 `common/control/LocomotionAssembly.java#appendWalkForecast` 的 `walk_event_*` 第五项与 `walk_clock` 第二项的最短环距。只取有活动周期且两腿采样有效的物理步，各 1302 个腿样本。该值描述服务端如何独立取时，不能当作客户端渲染误差。
+
+### 9.5 整机移动意图与呈现验证
+
+**已接入的输入。** `common/control/MechaControl.java#forwardInput` 经过运动许可检查后写入 `common/control/MechaCharacter.java#setMoveIntent`。失能时由 `common/control/MechaCharacter.java#clearActiveControl` 清空。方向随 `common/control/MechaCharacter.java#captureSyncState` 和实速一起交接，主线程在 `common/ArmsCoreServerEvents.java#syncToClients` 写入 `common/ArmsCore.java#DATA_MOVE_INTENT`。没有移动意图时取零向量，机体受阻时允许有意图而速度为零，制动时允许有速度而意图为零。
+
+`common/control/WorldDirection.java#packed` 将世界 X、Z 单位方向分量各量化为有符号 16 位，以一个整型同步字段承载。控制器使用完整精度。首次跟踪从创建快照恢复，缺省为零。增量只发变化的字段，可以与重复位姿一起交付。每次变化的字段编号、序列化器编号和变长整数共占 3 至 7 字节，与腿数无关。协议号见 `network/ARMSNetwork.java#PROTOCOL_VERSION`。
+
+`common/control/presentation/MechaMotionInputs.java#read` 把方向与速度、朝向放入同一个样本。动画从 `common/ArmsCore.java#getPresentedMotion` 读取当前呈现样本的 `moveIntent`，不从本机按键或收包时刻推算。方向为持续状态，在位姿间不做线性插值。主线程录制中 `sync_ctrl`、`pres_ctrl` 的 `support_diag` 分别记录同步和呈现的 `move_x`、`move_z`。见 `common/debug/MechaTelemetry.java#appendSyncedController`、`common/debug/MechaTelemetry.java#appendPresentation`。
+
+**双端复核。** 2026-12-28 在独立单人存档、协议 `arms_core:22` 下，用普通腿与轮足各跑一轮驾驶和一轮旁观。驾驶按第 9.4 节横移路线。旁观时本地玩家不控制机体，用服务端 `/arms move` 让无人实体依次左移、右移、松键、沿 28° 前进和松键。两种构型在驾驶与旁观中均于横向速度变号前收到反向意图，普通腿提前 7 个客户端游戏刻，轮足提前 8 个。四次共 755 行 `pres_ctrl`，按同一机体的位置和旋转查找服务端 `sync_ctrl`，均有方向相符的记录。其间 20 次最新收包方向与呈现方向不同。该检查覆盖本地集成服务器和实体镜像，未模拟公网延迟或第二名真人驾驶者。
+
+**局部动画待验。**
+
+1. **先验证现有位姿流。** 从装配、支撑几何和原片提取只读模板，两端共用接触窗与轨道归属。按呈现样本推进同一套时间计算，使用已同步的倍率一次，避免二次调速。客户端仅对需要局部动画的轨道取样，按需要查地形。可用缓冲中已知的下一份位姿约束短时轨迹，缺帧时不假定存在未来样本。
+2. **分辨误差来源。** 在相同呈现序号下核对服务端、客户端的片段、首个起摆组、局部相位、足尖相对小腿的姿态和共享轨道。优先覆盖固定朝向换向、半砖棱边、晚加入、停帧和重置。单独复测持续输入下过零时的时钟连续性，区分服务端自身重启与双端差异。逐腿调度还依赖 `common/control/WalkScheduler.java#openingPhase` 的支撑余量与历史，不要求客户端重建整段物理过程。
+3. **验证意图的作用。** 在同一段录制中分别用实速，以及实速加已同步的移动意图做离线对照。方向只参与预测和选腿，控制器实速决定身体运动。若晚加入的误差来自时钟起点，单独评估整机相位校准的收益与增量字节。
 
 ## 10. 验证协议
 

@@ -34,6 +34,18 @@ public record WorldDirection(float x, float z) {
         return new WorldDirection((float) (left * cos - forward * sin), (float) (forward * cos + left * sin));
     }
 
+    /** 仅用于表现同步。X、Z 各用一个有符号 16 位分量，零值保留给松键。 */
+    public int packed() {
+        int sx = Math.round(x * Short.MAX_VALUE);
+        int sz = Math.round(z * Short.MAX_VALUE);
+        return (sx << Short.SIZE) | (sz & 0xffff);
+    }
+
+    /** 两个分量使用相同的尺度，构造时直接恢复单位长度。 */
+    public static WorldDirection unpack(int packed) {
+        return packed == 0 ? NONE : new WorldDirection((short) (packed >> Short.SIZE), (short) packed);
+    }
+
     /** @return 是否指定了有效方向 */
     public boolean present() {
         return x != 0 || z != 0;

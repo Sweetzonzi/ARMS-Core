@@ -11,7 +11,7 @@ import java.util.ArrayDeque;
 public final class PoseMotionBuffer {
     private record Sample(long index, Frame frame, MechaMotionInputs.Sample motion) {}
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
-    private @Nullable MechaMotionInputs.Sample presentedMotion;
+    private volatile @Nullable MechaMotionInputs.Sample presentedMotion;
 
     public @Nullable MechaMotionInputs.Sample presentedMotion() { return presentedMotion; }
 

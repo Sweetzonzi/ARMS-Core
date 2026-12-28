@@ -118,14 +118,9 @@ public class MechaCharacter extends PhysicsRigidBody {
     @Getter
     private final Vector3f lastStepForce = new Vector3f();
     private final float controllerHalfHeight;
-    @Getter(AccessLevel.PACKAGE)
-    private volatile float inputDirX;
-    /** 本步移动方向的世界坐标 Z 分量（已归一化），与 {@link #inputDirX} 同一次变换的产物 */
-    @Getter(AccessLevel.PACKAGE)
-    private volatile float inputDirZ;
-    /** 是否有移动意图 */
-    @Getter(AccessLevel.PACKAGE)
-    private volatile boolean inputHasMove;
+    /** 控制器实际接收的世界水平移动意图，含运动许可与失能清理的结果。 */
+    @Getter
+    private volatile WorldDirection moveIntent = WorldDirection.NONE;
     /** 跳跃键是否按住 */
     @Getter(AccessLevel.PACKAGE)
     private volatile boolean jumpHeld;
@@ -316,8 +311,7 @@ public class MechaCharacter extends PhysicsRigidBody {
      */
     void clearActiveControl() {
         flight.clearEvents();
-        inputDirX = inputDirZ = 0f;
-        inputHasMove = false;
+        moveIntent = WorldDirection.NONE;
         jumpHeld = false;
         jumpReleased = false;
         hoverLift = 0;
@@ -433,8 +427,9 @@ public class MechaCharacter extends PhysicsRigidBody {
     public float getLastFloorY() { return lastMinRootY; }
     public float getLastStepProbeTop() { return lastStepTopY; }
 
-    /** 与根部件同一物理步的站高偏移、逻辑脚底高度（米）、整机质心速度（米/秒）和控制偏航（弧度）。 */
-    public record SyncState(float offsetY, float bottomY, float vx, float vy, float vz, float yaw) {
+    /** 与根部件同一物理步的站高偏移、逻辑脚底高度（米）、整机质心速度（米/秒）、控制偏航（弧度）和移动意图。 */
+    public record SyncState(float offsetY, float bottomY, float vx, float vy, float vz, float yaw,
+                            WorldDirection moveIntent) {
         /** 默认协议半高下的宿主中心。 */
         public Vector3f centerAt(Vector3f root) {
             return bottomCenterAt(root, MechaBodyPreset.HALF_TOTAL);
@@ -458,7 +453,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /** 只在构造期或 Spark 暂停物理步、向主线程交接刚体状态时读取这些量。 */
     public final void captureSyncState() {
-        syncState = new SyncState(poseRootOffsetY, controllerBottomY, velocity.x, velocity.y, velocity.z, bodyYaw);
+        syncState = new SyncState(poseRootOffsetY, controllerBottomY, velocity.x, velocity.y, velocity.z, bodyYaw, moveIntent);
     }
 
     /** 主线程读取上次交接的量。跳过物理步时与根部件一起保持上一帧。 */
@@ -535,9 +530,7 @@ public class MechaCharacter extends PhysicsRigidBody {
      * @param move 世界水平单位方向，零表示松键
      */
     public void setMoveIntent(WorldDirection move) {
-        inputDirX = move.x();
-        inputDirZ = move.z();
-        inputHasMove = move.present();
+        moveIntent = move;
     }
 
     /**
@@ -680,7 +673,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         getHorizontalVelocity(tmp1);
         float speed = (float) Math.hypot(tmp1.x, tmp1.z);
         if (speed > EPSILON) return slopePathScale(surfaceGradeAlong(tmp1.x / speed, tmp1.z / speed));
-        if (inputHasMove) return slopePathScale(surfaceGradeAlong(inputDirX, inputDirZ));
+        var intent = moveIntent;
+        if (intent.present()) return slopePathScale(surfaceGradeAlong(intent.x(), intent.z()));
         return 1f;
     }
 
@@ -708,7 +702,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean enabled = active && supported && deckSupport == null && Float.isFinite(smoothGroundY)
                 && mode != LocomotionMode.HOVER && mode != LocomotionMode.SKIM
                 && gait != Gait.DODGE && !jumpHeld && !isBoosting();
-        idleFeet = enabled && !driving && standing && !inputHasMove
+        var intent = moveIntent;
+        idleFeet = enabled && !driving && standing && !intent.present()
                 && getHSpeed() < (idleFeet ? 0.20f : 0.10f);
         boolean walking = enabled && !driving && standing && !idleFeet;
         boolean travelling = walking && walkPredictionVelocity(legFrame.walkVelocity);
@@ -718,9 +713,9 @@ public class MechaCharacter extends PhysicsRigidBody {
                 && dt > 0f && Float.isFinite(dt) && mass > 0f && gravity > 0f) {
             float friction = supportFriction();
             float slide = slideForce(friction);
-            float slope = inputHasMove ? slopePathScale(surfaceGradeAlong(inputDirX, inputDirZ)) : getWalkPathScale();
+            float slope = intent.present() ? slopePathScale(surfaceGradeAlong(intent.x(), intent.z())) : getWalkPathScale();
             assembly.walkTrajectory().drive(drive.attrs(), drive.weights(), GearResponse.GEARS.indexOf(gait),
-                    inputHasMove, inputDirX, inputDirZ,
+                    intent.present(), intent.x(), intent.z(),
                     slope, controlForceScale(), dt, mass, friction, mass * gravity * groundNormal.y, gravity,
                     groundNormal.x * slide, groundNormal.z * slide, walkWallX, walkWallZ);
         } else if (walking || idleFeet) {
@@ -922,7 +917,8 @@ public class MechaCharacter extends PhysicsRigidBody {
             var front = wheelInput.forward;
             return wheelInput.enabled && wheelInput.throttle * (front.x * dx + front.z * dz) > 0f;
         }
-        return inputHasMove && inputDirX * dx + inputDirZ * dz > 0f
+        var intent = moveIntent;
+        return intent.present() && intent.x() * dx + intent.z() * dz > 0f
                 && driveInput != null && !driveInput.attrs().isEmpty();
     }
 
@@ -1365,8 +1361,9 @@ public class MechaCharacter extends PhysicsRigidBody {
         double relVy = velocity.y - deckVelocity.y;
         double velFwd = relVx * fwdX + relVz * fwdZ;
         double velRight = relVx * rightX + relVz * rightZ;
-        double dirFwd = inputHasMove ? inputDirX * fwdX + inputDirZ * fwdZ : 0.0;
-        double dirRight = inputHasMove ? inputDirX * rightX + inputDirZ * rightZ : 0.0;
+        var intent = moveIntent;
+        double dirFwd = intent.x() * fwdX + intent.z() * fwdZ;
+        double dirRight = intent.x() * rightX + intent.z() * rightZ;
 
         var surface = lastSkimSurface;
         boolean inWater = input.inWater();
@@ -1399,7 +1396,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
         var result = HoverDrive.evaluateSkim(
                 skimAttrScratch, hoverStateScratch, input.weights(),
-                inputHasMove, dirFwd, dirRight, input.crouching(),
+                intent.present(), dirFwd, dirRight, input.crouching(),
                 velFwd, velRight, relVy,
                 clearance, onWater, inWater, normFwd, normRight, normUp,
                 mass, gravity, dt
@@ -1436,8 +1433,9 @@ public class MechaCharacter extends PhysicsRigidBody {
         double rightZ = -Math.sin(bodyYaw);
         double velFwd = velocity.x * fwdX + velocity.z * fwdZ;
         double velRight = velocity.x * rightX + velocity.z * rightZ;
-        double dirFwd = inputHasMove ? inputDirX * fwdX + inputDirZ * fwdZ : 0.0;
-        double dirRight = inputHasMove ? inputDirX * rightX + inputDirZ * rightZ : 0.0;
+        var intent = moveIntent;
+        double dirFwd = intent.x() * fwdX + intent.z() * fwdZ;
+        double dirRight = intent.x() * rightX + intent.z() * rightZ;
 
         GroundProbe.HoverSurface surface = maxProbeRange > 0f
                 ? groundProbe.probeHoverSurface(space, physicsLevel, this, motion,
@@ -1476,7 +1474,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
         var result = HoverDrive.evaluateHover(
                 hoverAttrScratch, hoverStateScratch, weights,
-                inputHasMove, dirFwd, dirRight, hoverLift,
+                intent.present(), dirFwd, dirRight, hoverLift,
                 velFwd, velRight, velocity.y,
                 center.y, clearance, inWater, normFwd, normRight, normUp,
                 mass, gravity, dt
@@ -1532,9 +1530,10 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (drive == null || drive.attrs().isEmpty()) return;
         float x = velocity.x - deckVelocity.x, z = velocity.z - deckVelocity.z;
         float speed = (float) Math.hypot(x, z);
-        float dx = inputDirX, dz = inputDirZ;
+        var intent = moveIntent;
+        float dx = intent.x(), dz = intent.z();
         if (!supported) {
-            if (!inputHasMove || grounded) return;
+            if (!intent.present() || grounded) return;
             float capability = 0f;
             for (var leg : drive.attrs()) capability += leg.maxForce();
             float control = capability * MechaWalkingAttr.AIR_CONTROL * controlForceScale();
@@ -1547,8 +1546,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         } else {
             float friction = supportFriction();
             lastEffectiveLoad = mass * gravity * groundNormal.y;
-            float pathScale = inputHasMove ? slopePathScale(surfaceGradeAlong(dx, dz)) : 1f;
-            GroundDrive.driveForce(drive.attrs(), drive.weights(), inputHasMove, dx, dz, x, z, pathScale,
+            float pathScale = intent.present() ? slopePathScale(surfaceGradeAlong(dx, dz)) : 1f;
+            GroundDrive.driveForce(drive.attrs(), drive.weights(), intent.present(), dx, dz, x, z, pathScale,
                     controlForceScale(), dt, mass, friction, lastEffectiveLoad, gravity, lastAppliedForce);
             applyGroundForce(dt, motion, friction);
         }
@@ -1850,7 +1849,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /** 行进节奏需要移动输入与实际位移。松键后切入收步，继续从实测速率预测制动。 */
     public boolean walkPredictionVelocity(Vector3f velocity) {
-        if (!supported || deckSupport != null || !inputHasMove || jumpHeld || isBoosting()) return false;
+        if (!supported || deckSupport != null || !moveIntent.present() || jumpHeld || isBoosting()) return false;
         getHorizontalVelocity(velocity);
         return velocity.x * velocity.x + velocity.z * velocity.z > EPSILON * EPSILON;
     }

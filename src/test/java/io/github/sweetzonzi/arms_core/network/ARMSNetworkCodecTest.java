@@ -158,6 +158,27 @@ class ARMSNetworkCodecTest {
     }
 
     @Test
+    void directionChangesAndReleaseCanRideARepeatedPose() {
+        var sync = new AssemblySync(UUID.randomUUID(), true, List.of());
+        var buffer = newBuffer();
+        for (var direction : List.of(new WorldDirection(1, 0), new WorldDirection(-1, 0),
+                new WorldDirection(-3, 4), new WorldDirection(1, -2), WorldDirection.NONE)) {
+            var value = SynchedEntityData.DataValue.create(ArmsCore.DATA_MOVE_INTENT, direction.packed());
+            var packet = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY, sync,
+                    List.of(value), List.of(), false);
+            ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, packet);
+            var decoded = ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer);
+            assertEquals(packet, decoded);
+            var move = WorldDirection.unpack((int) decoded.dirty().getFirst().value());
+            assertEquals(direction.present(), move.present());
+            assertEquals(direction.x(), move.x(), 1f / Short.MAX_VALUE);
+            assertEquals(direction.z(), move.z(), 1f / Short.MAX_VALUE);
+        }
+        assertEquals(0, WorldDirection.NONE.packed());
+        assertEquals(0, buffer.readableBytes());
+    }
+
+    @Test
     void createPayloadCarriesFullInitialState() {
         List<SynchedEntityData.DataValue<?>> initial = List.of(
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_YAW, new Rotations(0f, 90f, 0f)),
@@ -165,7 +186,8 @@ class ARMSNetworkCodecTest {
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_ENERGY, 42f),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_LOCOMOTION_MODE, "drive"),
                 SynchedEntityData.DataValue.create(ArmsCore.DATA_LOCOMOTION_MODES, 3),
-                SynchedEntityData.DataValue.create(ArmsCore.DATA_DODGE_DIRECTION, DodgeDirection.BACK.id()));
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_DODGE_DIRECTION, DodgeDirection.BACK.id()),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_MOVE_INTENT, new WorldDirection(0, -1).packed()));
         ArmsCoreCreatePayload original = new ArmsCoreCreatePayload(
                 ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse("minecraft:overworld")),
                 UUID.randomUUID(), 42, initial, new net.minecraft.nbt.CompoundTag());
@@ -178,7 +200,8 @@ class ARMSNetworkCodecTest {
         assertEquals(original.coreId(), decoded.coreId());
         assertEquals(42, decoded.hostEntityId());
         assertNotNull(decoded.initial());
-        assertEquals(6, decoded.initial().size());
+        assertEquals(initial, decoded.initial());
+        assertEquals(new WorldDirection(0, -1), WorldDirection.unpack((int) decoded.initial().getLast().value()));
         assertEquals("dodge", decoded.initial().get(1).value());
         assertEquals(DodgeDirection.BACK.id(), decoded.initial().get(5).value());
         assertEquals("drive", decoded.initial().get(3).value());

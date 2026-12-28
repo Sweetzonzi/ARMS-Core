@@ -72,44 +72,44 @@ class MechaCharacterFacingTest {
     void intentMapsRelativeToCurrentFacingAndClearsOnZero() {
         // 默认朝向（南 +Z）：前 → +Z，左 → +X
         kcc.setMoveIntent(1f, 0f);
-        assertTrue(kcc.isInputHasMove());
-        assertEquals(0f, kcc.getInputDirX(), 1.0e-6f);
-        assertEquals(1f, kcc.getInputDirZ(), 1.0e-6f);
+        assertTrue(kcc.getMoveIntent().present());
+        assertEquals(0f, kcc.getMoveIntent().x(), 1.0e-6f);
+        assertEquals(1f, kcc.getMoveIntent().z(), 1.0e-6f);
 
         kcc.setMoveIntent(0f, 1f);
-        assertEquals(1f, kcc.getInputDirX(), 1.0e-6f);
-        assertEquals(0f, kcc.getInputDirZ(), 1.0e-6f);
+        assertEquals(1f, kcc.getMoveIntent().x(), 1.0e-6f);
+        assertEquals(0f, kcc.getMoveIntent().z(), 1.0e-6f);
 
         // yaw=90（西 −X）：前 → −X，左 → +Z
         kcc.setBodyYaw(90f);
         kcc.setMoveIntent(1f, 0f);
-        assertEquals(-1f, kcc.getInputDirX(), 1.0e-5f);
-        assertEquals(0f, kcc.getInputDirZ(), 1.0e-5f);
+        assertEquals(-1f, kcc.getMoveIntent().x(), 1.0e-5f);
+        assertEquals(0f, kcc.getMoveIntent().z(), 1.0e-5f);
 
         kcc.setMoveIntent(0f, 1f);
-        assertEquals(0f, kcc.getInputDirX(), 1.0e-5f);
-        assertEquals(1f, kcc.getInputDirZ(), 1.0e-5f);
+        assertEquals(0f, kcc.getMoveIntent().x(), 1.0e-5f);
+        assertEquals(1f, kcc.getMoveIntent().z(), 1.0e-5f);
 
         // 零意图清空世界方向
         kcc.setMoveIntent(0f, 0f);
-        assertFalse(kcc.isInputHasMove());
-        assertEquals(0f, kcc.getInputDirX(), 1.0e-6f);
-        assertEquals(0f, kcc.getInputDirZ(), 1.0e-6f);
+        assertFalse(kcc.getMoveIntent().present());
+        assertEquals(0f, kcc.getMoveIntent().x(), 1.0e-6f);
+        assertEquals(0f, kcc.getMoveIntent().z(), 1.0e-6f);
     }
 
     /** 斜向意图归一化为单位向量，且仅改朝向不回改此前已解算的世界方向。 */
     @Test
     void diagonalIntentNormalizesAndResolvesAtSetTime() {
         kcc.setMoveIntent(1f, 1f);
-        float length = (float) Math.hypot(kcc.getInputDirX(), kcc.getInputDirZ());
+        float length = (float) Math.hypot(kcc.getMoveIntent().x(), kcc.getMoveIntent().z());
         assertEquals(1f, length, 1.0e-6f);
-        assertEquals(0.70710678f, kcc.getInputDirX(), 1.0e-5f);
-        assertEquals(0.70710678f, kcc.getInputDirZ(), 1.0e-5f);
+        assertEquals(0.70710678f, kcc.getMoveIntent().x(), 1.0e-5f);
+        assertEquals(0.70710678f, kcc.getMoveIntent().z(), 1.0e-5f);
 
         // 仅改朝向不改写已解算的方向（编排层每步重发意图以反映新朝向）
         kcc.setMoveIntent(1f, 0f);
         kcc.setBodyYaw(90f);
-        assertEquals(0f, kcc.getInputDirX(), 1.0e-6f);
-        assertEquals(1f, kcc.getInputDirZ(), 1.0e-6f);
+        assertEquals(0f, kcc.getMoveIntent().x(), 1.0e-6f);
+        assertEquals(1f, kcc.getMoveIntent().z(), 1.0e-6f);
     }
 }
