@@ -33,7 +33,6 @@ import io.github.sweetzonzi.arms_core.common.control.LocomotionAssembly;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.WalkCycle;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
-import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -89,6 +88,9 @@ public final class MechaAnimPresenter {
     private @Nullable OAnimation sampledClip;
     private @Nullable WalkCycle sampledCycle;
     private @Nullable AnimInstance activeWalk;
+    private List<AnimInstance> walkInstances = List.of();
+    private AnimInstance[] boundWalk = new AnimInstance[0];
+    private float[] boundSamples;
     private boolean turningInPlace;
 
     /** 物理线程在部件采样前预检本步是否可能进入稳定 WALK 片段。 */
@@ -112,9 +114,9 @@ public final class MechaAnimPresenter {
         return turningInPlace;
     }
 
-    /** 物理线程在部件采样后读取。混入时 Spark 只推进权重，此时放弃预测。 */
+    /** 混入期间即可读取目标片段，调度时间独立于混合权重。 */
     public @Nullable WalkCycle activeWalkCycle() {
-        return activeWalk != null && activeWalk.getState() == AnimState.WORK ? sampledCycle : null;
+        return activeWalk != null ? sampledCycle : null;
     }
 
     /** 当前原片步相。无可分析的 WALK 片段时返回 NaN。 */
@@ -235,6 +237,7 @@ public final class MechaAnimPresenter {
     }
 
     public void progress(float dt, List<MotionEvent> events, boolean reset) {
+        releaseWalk();
         activeWalk = null;
         turningInPlace = false;
         if (locomotion != null) walkRate = 1f;
@@ -271,13 +274,9 @@ public final class MechaAnimPresenter {
                 previousTurn = TurnInPlace.current(machine);
                 nextTurn = TurnInPlace.update(machine, context, dt, reset || entering);
                 WalkDirection.advance(machine, context, reset);
-                prepareResumePhase(machine, reset || entering);
             }
             machine.progress(dt);
             if (machine.getStateMachineGraph() == MechaPresentationGraphs.STAND) {
-                if (!machine.getCurrentNode().getName().equals("idle")) {
-                    variables.set(MechaPlayAnimAction.RESUME_PHASE, 0f);
-                }
                 boolean stayed = previous == machine.getCurrentNode();
                 if (stayed && TurnInPlace.supportsNode(previous.getName())
                         && (nextTurn != previousTurn || mode != previousMode)) {
@@ -317,6 +316,7 @@ public final class MechaAnimPresenter {
                     var cycle = resolveCycle(anim, cycles);
                     if (cycle != null) {
                         activeWalk = anim;
+                        walkInstances = active;
                         boolean activeMove = !Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_DRIFTING));
                         double speed = context.queryGroundSpeed() * walkSpeedScale;
                         float baseRate = cycle.playbackRate(speed, activeMove);
@@ -344,39 +344,44 @@ public final class MechaAnimPresenter {
         for (int i = 0; i < active.size(); i++) active.get(i).setSpeed(walkRate);
     }
 
-    /** 待机重新起步前，按上次摆动落稳腿在该片段中的落地相位起播，使另一条腿先迈出。 */
-    private void prepareResumePhase(MultiAnimStateMachine stand, boolean reset) {
-        if (reset || locomotion == null || !stand.getCurrentNode().getName().equals("idle")
-                || variables.get(MechaStateVariableKeys.LOCOMOTION_MODE) != LocomotionMode.WALK
-                || !Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_STANDING))) {
-            variables.set(MechaPlayAnimAction.RESUME_PHASE, 0f);
-            return;
+    /**
+     * 在部件物理采样前写入本步时钟。组映射只在换片或装配重建时绑定。
+     * 混合权重由 Spark 推进，离场片段保留最后一次取时，独立动作层不参与。
+     */
+    public void sampleWalk(double clock, float[] seconds, float rate) {
+        if (locomotion == null || activeWalk == null || sampledCycle == null) return;
+        walkRate = rate;
+        if (boundWalk.length != walkInstances.size()) boundWalk = new AnimInstance[walkInstances.size()];
+        for (int i = 0; i < walkInstances.size(); i++) {
+            var anim = walkInstances.get(i);
+            if (!(anim.getHolder() instanceof AbstractPart<?> part)) continue;
+            float length = anim.getOrigin().getAnimationLength();
+            if (!(length > 0f)) continue;
+            float time = (float) (clock * length);
+            if (boundWalk[i] != anim || boundSamples != seconds) {
+                // 异长缺片回退只按共享相位取时，避免将另一片段的秒数传给局部轨道。
+                var groups = length == sampledCycle.period() ? locomotion.walkTrackGroups(part.uuid)
+                        : Map.<String, Integer>of();
+                bindWalk(anim, groups, seconds, time);
+                boundWalk[i] = anim;
+            } else {
+                anim.setSelfDriving(true);
+                anim.setTime(time);
+            }
         }
-        String clip = pendingWalkClip(stand);
-        String lastSwung = locomotion.lastSwungHip();
-        var cycles = locomotion.walkCycles();
-        if (clip == null || lastSwung == null || cycles.isEmpty()) {
-            variables.set(MechaPlayAnimAction.RESUME_PHASE, 0f);
-            return;
-        }
-        WalkCycle cycle = cycles.get(clip);
-        if (cycle == null && clip.startsWith("combat_")) cycle = cycles.get(clip.substring(7));
-        WalkCycle.Foot foot = cycle == null ? null : cycle.foot(lastSwung);
-        variables.set(MechaPlayAnimAction.RESUME_PHASE, foot != null ? foot.stance().landingPhase() : 0f);
+        boundSamples = seconds;
     }
 
-    private @Nullable String pendingWalkClip(MultiAnimStateMachine stand) {
-        String base;
-        if (Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_SPRINTING_G))) base = MechaAnimPreset.SPRINT;
-        else if (Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_JOGGING))) base = MechaAnimPreset.RUN;
-        else if (Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_CREEPING))) base = MechaAnimPreset.WALK;
-        else return null;
-        if (!base.equals(MechaAnimPreset.SPRINT)) {
-            var dir = WalkDirection.current(stand);
-            if (dir != WalkDirection.FORWARD) base = dir.clip;
+    private void releaseWalk() {
+        for (int i = 0; i < boundWalk.length; i++) {
+            if (boundWalk[i] != null) boundWalk[i].setSelfDriving(false);
         }
-        return variables.get(MechaStateVariableKeys.OPERATOR_MODE) == OperatorMode.COMBAT
-                ? MechaPlayAnimAction.combatName(base) : base;
+    }
+
+    static void bindWalk(AnimInstance anim, Map<String, Integer> groups, float[] seconds, float time) {
+        anim.bindTrackTimes(groups, seconds);
+        anim.setSelfDriving(true);
+        if (time != 0f || anim.getTime() != 0f) anim.seek(time);
     }
 
     /** 仅对实际播放转向片段的部件按角速度温和调制步频，回退到待机/步态的部件保持各自原速。 */
@@ -625,8 +630,12 @@ public final class MechaAnimPresenter {
     /** 物理线程撤销整机持有的实例，保留部件本地控制器。 */
     private void stopLayers() {
         weapons.clear();
+        releaseWalk();
         activeWalk = null;
         turningInPlace = false;
+        boundWalk = new AnimInstance[0];
+        boundSamples = null;
+        walkInstances = List.of();
         walkStrideScale = 1f;
         strideInitialized = false;
         sampledCycles = Map.of();
@@ -697,7 +706,7 @@ public final class MechaAnimPresenter {
     // 辅助
     // ==========================================
 
-    /** 在目标自身的动画集里查动画；查不到返回 {@code null}，由调用方决定是跳过还是回退。 */
+    /** 在目标自身的动画集里查动画；查不到返回 {@code null}，调用方可跳过或回退。 */
     private static @Nullable OAnimation findAnimation(IAnimatable<?> target, String name) {
         OAnimationSet set = target.getAnimController().getOriginAnimations();
         return set == null ? null : set.getAnimation(name);

@@ -1,6 +1,6 @@
 # WALK 多足步态调度与全身动画合成计划
 
-> **状态**　设计与实施计划，2026-12-28。可运行的对照版本为 ARMS-Core `716bb96`。第 2 节描述该版本，第 3 至 10 节描述设计与验证计划。轨迹预测已接入，按腿独立调度尚待实现。
+> **状态**　设计与实施计划，2026-12-28。可运行的对照版本为 ARMS-Core `716bb96`。第 2 节描述该版本，第 3 至 10 节描述设计与验证计划。轨迹预测与服务端按腿事件调度已接入，第 9.1 节给出实施范围。
 >
 > **目标**　控制器给出身体怎样移动，调度器决定何时迈哪几条腿，原动画提供完整的运动特征。平地匀速、自然速度、相序与原片一致时，IK 前的整套局部姿态应能逐帧重现原片。发生转弯、加减速、越障时，只修正约束要求的部分。
 
@@ -14,14 +14,14 @@
 
 ## 2. 可运行基线与已知问题
 
-源码坐标相对 `src/main/java/io/github/sweetzonzi/arms_core/`，测试坐标相对同包的 `src/test/java/`。提取方法和录制字段见 [步态分析与行走预测 IK](步态分析与行走预测IK.md) §2、§6。以下表格列出 `716bb96` 基线的接入点。当前实现、历史对照和本次复测见 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §1、§3、§5。
+源码坐标相对 `src/main/java/io/github/sweetzonzi/arms_core/`，测试坐标相对同包的 `src/test/java/`。提取方法和录制字段见 [步态分析与行走预测 IK](步态分析与行走预测IK.md) §2、§6。以下表格列出 `716bb96` 基线的接入点。轨迹预测、基线和调度实测见 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §1、§3、§5、§6。
 
 | 基线入口 | 可复用能力 | 需要处理的约束 |
 | --- | --- | --- |
 | `common/control/WalkCycleLoader.java#sample`、`util/control/GaitAnalysis.java#findStance` | 装配完成后采 128 个相位，按各脚低位回撤区间估计自然速度，保留末端位置和相对净空 | 每脚一个候选区间，任一脚分析失败会跳过整片。每帧最低脚的相对净空恒为零，单靠它无法测出腾空 |
-| `common/control/presentation/MechaAnimPresenter.java#prepareResumePhase`、`common/control/presentation/MechaAnimPresenter.java#activeWalkCycle` | 依据上次迈腿选起始相位，整机按选中的循环播放 | 混入时拿不到处于 `WORK` 的片段，第一步可能借用另一片段的节奏 |
+| `src/main/java/io/github/sweetzonzi/arms_core/common/control/presentation/MechaAnimPresenter.java:348 @ 716bb96`、`common/control/presentation/MechaAnimPresenter.java#activeWalkCycle` | 依据上次迈腿选起始相位，整机按选中的循环播放 | 混入时拿不到处于 `WORK` 的片段，第一步可能借用另一片段的节奏 |
 | `common/control/WalkStepPlan.java#rhythm`、`common/control/WalkStepPlan.java#predict` | 分别外推移动航向与机身偏航，朝支撑中段预测，控制器实速决定行程 | 以单一片段相位推下一次触地。起步时瞬时速度与整次摆动的平均速度相差很大 |
-| `common/control/FootGaitCoordinator.java#pickNextStepFoot`、`common/control/FootGaitCoordinator.java#prepareStep` | 世界支点、优先修复超伸、收步、原地转向、跑步腾空 | 主选腿路径一次选一条。允许重叠摆动，但不能整体裁决一组腿同时起摆。跟随跑姿的分支在起摆时记录步幅倍率，在途时长可变 |
+| `src/main/java/io/github/sweetzonzi/arms_core/common/control/FootGaitCoordinator.java:269 @ 716bb96`、`common/control/FootGaitCoordinator.java#prepareStep` | 世界支点、优先修复超伸、收步、原地转向、跑步腾空 | 主选腿路径一次选一条。允许重叠摆动，但不能整体裁决一组腿同时起摆。跟随跑姿的分支在起摆时记录步幅倍率，在途时长可变 |
 | `common/control/LegIk.java#prepareWalkInput`、`common/control/LegIk.java#guideBend` | 使用基础姿态中的足底几何、膝向和关节限制 | 单独改变足端时间会让膝盖、接触偏移和附属件停留在另一帧 |
 | `common/ArmsCore.java#prePhysicsTick`、`common/control/LocomotionAssembly.java#submitFootTargets` | 在同一物理步收集各腿输入、统一规划并提交 IK | 目前取得基础骨架后才选腿。若本步选腿要影响本步采样，需拆开预规划与最终几何复核 |
 | `common/control/WalkFootprint.java#capture`、`common/debug/MechaTelemetry.java#footDiagnostic` | F3+B 与录制共用支点、在途目标及后续预测 | 预览、实际落地和物理接触要分别计量。预览不得推进运行状态 |
@@ -255,7 +255,16 @@ Z = Σ wᵢ exp(2πj φᵢ) / Σ wᵢ
 | P5 呈现同步 | 随位姿发布相位与事件锚点，检查快照、重置、晚加入、丢包、重播及带宽 | 同呈现序号可追溯服务端采样时间。远端不会重复产生落脚事件 |
 | P6 联合回归 | 普通腿与轮足重录，核查缺腿、多足、楼梯和急转。按第 8.3 节复测热点优化和多足开销 | 对比基线录制、当前实现和纯动画，列出尚未覆盖的构型和具体差异 |
 
-首个可独立交付的改动是 P0–P2。在切换选腿机制前，分别测出运动预测、起步相位与可达性裁剪对第一步欠伸的贡献。
+### 9.1 服务端事件调度的实施范围
+
+P0–P2 的运行基线为 ARMS-Core `26923cf` 和 Spark-Core `c5efafac`。P3 使用以下同一条运行路径。
+
+1. `common/control/LocomotionAssembly.java#prepareFeet` 在部件骨架求值前读取控制器运动、可用链和装配挂点。`common/control/WalkScheduler.java#openingPhase` 比较候选组留下的支撑余量、预测位移在站位上的投影、最近落脚和挂点名。没有可分析片段的腿按几何需求补步。
+2. 每条腿保存下一次触地的窗号和展开相位，支持一圈内多次接触。`common/control/WalkScheduler.java#choose` 在起摆或可达期限选择同组成员。跑姿解锁超限支点时，保留触地事件的展开相位，避免压缩异组落地间隔。`common/control/WalkScheduler.java#paceHandoff` 估算现有支点能否等到接替，必要时在原片允许的倍率内加快剩余相位。`common/control/WalkTrajectory.java#handoff` 同步修正预测相位，根位移、控制器意图和档位不受影响。
+3. `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 在播放实例上绑定独占分支的时间表，按已承诺的摆动进度采样。共享轨道沿展开时钟推进。支撑段按剩余时间消化局部相位差。换片时优先用最早接替腿的触地窗定位，退场片段的独占轨道沿用最后一次绑定的时间表。异长的部件回退片段取共享相位。
+4. `common/control/FootGaitCoordinator.java#commitGroup` 用本步骨架复核踏面和可达性。只让通过复核的成员消费事件，同步起摆共用步序号。缺腿或探地失败时可拆组。步行守住最后的可用支点，跑姿重叠检查原片的支撑空档和各脚最低点。单腿可用时允许自救。转身和收步按几何误差逐腿交接。
+
+调度检查当前支点到接替时刻的伸展与扭转余量。后续四组足印是调试预报，未对每个候选递归试算下一轮地形与接替。整机重心、接触斑凸包和腿间碰撞尚未纳入求解。第 7.2 节按组估计共享相位、退场片段的连续重映射与第 8.1 节独立事件网络同步留在 P4 和 P5。客户端只收现有位姿和倍率，尚无独立轨道的远端相位保证。第 10 节合成构型由 `common/control/WalkSchedulerTest.java#authoredGroupsLaunchTogetherAndRemainDistinctAcrossCycles` 等纯算法测试覆盖，实机录制见 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §6、§7。
 
 ## 10. 验证协议
 

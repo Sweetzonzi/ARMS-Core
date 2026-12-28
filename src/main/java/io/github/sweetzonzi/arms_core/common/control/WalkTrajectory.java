@@ -35,6 +35,7 @@ final class WalkTrajectory {
     private WalkCycle cycle;
     private boolean running;
     private float strideLimit;
+    private float handoffPhase, handoffRate;
     // 最近一次查询，均在相对于本步起点的世界轴系。
     float offsetX, offsetZ, velocityX, velocityZ, distance;
 
@@ -90,6 +91,7 @@ final class WalkTrajectory {
         started = true;
         courseRate = rate;
         phaseRate = playbackPerSecond;
+        handoffPhase = handoffRate = 0f;
         // 用同一档位响应时间平滑沿输入方向的速变。只修正推进量，保留侧向力、制动和滑坡。
         // 分母取上一步未经修正的请求量。否则顶墙时会把零预测当成驱动恢复的证据。
         if (hasPrevious) {
@@ -126,10 +128,18 @@ final class WalkTrajectory {
         for (int i = 1; i <= count; i++) advancePhase(i);
     }
 
+    /** 只重算本次交接涉及的相位，不重复积分驱动力和档位。 */
+    void handoff(float gap, float rate) {
+        handoffPhase = gap;
+        handoffRate = rate;
+        for (int i = 1; i <= count; i++) advancePhase(i);
+    }
+
     private void advancePhase(int i) {
         double speed = Math.hypot(vx[i], vz[i]) * slope;
         float rate = running ? cycle.flightRate(speed)
                 : Math.max(cycle.playbackRate(speed), Math.min(WalkCycle.MAX_RATE, (float) speed * cycle.period() / strideLimit));
+        if (phase[i - 1] < handoffPhase) rate = Math.max(rate, handoffRate);
         phase[i] = phase[i - 1] + dt * rate / cycle.period();
     }
 

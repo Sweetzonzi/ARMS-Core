@@ -48,6 +48,20 @@ class WalkTrajectoryTest {
     }
 
     @Test
+    void supportDeadlineRetimesTheForecastOnlyUpToTheHandoffWithoutMovingTheRoot() {
+        begin(new double[]{0, 0, 1}, true, 0, 1, 0);
+        path.timing(new WalkCycle(1f, 10f, List.of()), false, Float.POSITIVE_INFINITY);
+        path.sample(0.4f);
+        float z = path.offsetZ;
+        float tail = path.phaseAt(0.4f) - path.phaseAt(0.2f);
+        path.handoff(0.15f, 1.5f);
+        assertEquals(0.1f, path.timeAt(0.15f), 1e-5f);
+        assertEquals(tail, path.phaseAt(0.4f) - path.phaseAt(0.2f), 1e-5f);
+        path.sample(0.4f);
+        assertEquals(z, path.offsetZ);
+    }
+
+    @Test
     void rejectsUnrealizedAccelerationAndDoesNotLearnFromDebugQueries() {
         double[] weights = {0, 0, 1};
         begin(weights, true, 0, 1, 0);

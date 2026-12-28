@@ -663,7 +663,7 @@ class DirectionalWalkTest {
         assertEquals(TurnInPlace.NONE, TurnInPlace.current(stand));
         assertSame(clips.get("walk_right"), stand.getActiveAnimInstances().getFirst().getOrigin());
 
-        // 冲刺起步也不再被 turn_* 劫持。
+        // 大偏航输入下，冲刺起步直接进入 sprint。
         MechaStateActions.writeGaitPreservingFlags(vars, Gait.SPRINT);
         step(0f, 0.6f, -200f, false);
         assertEquals("sprint", stand.getCurrentNode().getName());
@@ -672,13 +672,17 @@ class DirectionalWalkTest {
     }
 
     @Test
-    void resumePhaseStartsWalkAtRequestedHalfCycleOffset() {
+    void scheduledTrackTimeDoesNotAdvanceAgainWhenSparkStepsTheLayer() {
         start(Gait.IDLE);
         step(0, 0);
-        vars.set(MechaPlayAnimAction.RESUME_PHASE, 0.54f);
         MechaStateActions.writeGaitPreservingFlags(vars, Gait.CREEP);
         step(0, 1.0f);
         var walk = active("walk");
+        float length = walk.getOrigin().getAnimationLength();
+        MechaAnimPresenter.bindWalk(walk, java.util.Map.of("hip", 0), new float[]{0.19f * length}, 0.54f * length);
+        walk.physTick(1f);
+        assertEquals(0.19f, walk.trackTime("hip") / length, 1e-4f);
+        assertEquals(0.54f, walk.trackTime("root") / length, 1e-4f);
         assertEquals(0.54f, walk.getTypedTime() / walk.getOrigin().getAnimationLength(), 1e-4f);
     }
 }

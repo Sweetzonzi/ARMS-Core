@@ -185,8 +185,6 @@ public final class LocomotionAssembly {
         footprintRequested = false;
     }
     private final List<FootGaitCoordinator.FootInput> walkInputs = new ArrayList<>();
-    /** 最近一次在步行或停步收步中处于摆动/落稳的腿挂点名，供下次从 idle 起步对齐起始半周期。 */
-    private @Nullable String lastSwungHip;
     // 仅保留已发布素体的共享数据，值中没有部件、世界或物理对象。
     private static final Map<ArmsFrame, FrameGaitData> FRAME_GAIT_DATA =
             Collections.synchronizedMap(new IdentityHashMap<>());
@@ -239,6 +237,13 @@ public final class LocomotionAssembly {
             var in = walkInputs.get(i);
             if (!in.available || !feet.get(i).ik.isWalkRequested()) continue;
             var sample = samples.get(i);
+            var st = footGait.state(i);
+            var slot = footGait.scheduler.slot(i);
+            out.append("|walk_event_").append(in.hip).append('=').append(st.sequence).append('/')
+                    .append(st.mode == FootGaitCoordinator.Mode.SWINGING && st.progress >= 1f
+                            ? "PENDING" : st.mode.name()).append('/').append(st.window).append('/').append(slot.reason).append('/')
+                    .append(slot.foot == null ? -1f : slot.sample).append('/')
+                    .append(slot.foot == null || !Float.isFinite(slot.deadline) ? -1f : slot.deadline);
             out.append("|walk_pose_").append(in.hip).append('=')
                     .append(in.hipX).append('/').append(in.hipY).append('/').append(in.hipZ).append('/')
                     .append(in.animX).append('/').append(in.animY).append('/').append(in.animZ).append('/')
@@ -250,9 +255,6 @@ public final class LocomotionAssembly {
     public float fitWalkRate(WalkCycle clip, double speed, float base) {
         return footGait.plan.fitRate(clip, speed, base);
     }
-
-    /** 最近一次在步行或停步收步中摆动落稳的腿挂点名，供起步时选择另一条腿先迈出。 */
-    public @Nullable String lastSwungHip() { return lastSwungHip; }
 
     /** 按加载期 {@code idle} 静立脚底高度计算的目标站高偏移（m），未采样时返回 NaN。 */
     float idleSupportOffsetY(float halfHeight) {
@@ -359,7 +361,6 @@ public final class LocomotionAssembly {
         feet.clear();
         clearGait();
         walkInputs.clear();
-        lastSwungHip = null;
         walkBinding = WalkBinding.EMPTY;
         order = new Node[tree.order().size()];
         loadOrder = cyclic ? new Node[order.length] : order;
@@ -444,7 +445,6 @@ public final class LocomotionAssembly {
         stepFootprints = List.of();
         if (!enabled || frame.mode != LocomotionMode.WALK || (!frame.plant && !frame.walking)) {
             clearGait();
-            lastSwungHip = null;
         }
         for (int i = 0; i < feet.size(); i++) {
             var foot = feet.get(i);
@@ -453,6 +453,25 @@ public final class LocomotionAssembly {
                     && (frame.mode != LocomotionMode.DRIVE || foot.wheel)
                     && support.node.powered && support.node.subPart.getHitBox(support.hitBoxId).isActive();
             foot.ik.requestPose(frame, foot.knee.incoming.joint(), available);
+        }
+        if (!enabled || frame.mode != LocomotionMode.WALK || (!frame.plant && !frame.walking)) return;
+        while (walkInputs.size() < feet.size()) walkInputs.add(new FootGaitCoordinator.FootInput());
+        if (walkInputs.size() > feet.size()) walkInputs.subList(feet.size(), walkInputs.size()).clear();
+        boolean requested = false;
+        for (int i = 0; i < feet.size(); i++) {
+            feet.get(i).ik.prepareStepInput(walkInputs.get(i));
+            requested |= walkInputs.get(i).available;
+        }
+        if (!requested) return;
+        var plan = footGait.plan;
+        plan.motion(frame.root.x, frame.root.z, frame.rootYaw, frame.walkVelocity.x,
+                frame.walkVelocity.z, frame.yawRate, frame.yaw, frame.steeringSpeed);
+        plan.rhythm(frame.walkCycle(), walkCycles().get("walk"), Float.NaN, frame.walkRate(),
+                frame.walkPathScale, frame.travelling, frame.running, frame.dt);
+        footGait.prepare(walkInputs, frame.dt);
+        var schedule = footGait.scheduler;
+        if (frame.presenter != null && frame.walkCycle() != null && schedule.enabled()) {
+            frame.presenter.sampleWalk(schedule.clock(), schedule.samples(), plan.rate());
         }
     }
 
@@ -466,25 +485,14 @@ public final class LocomotionAssembly {
             }
         }
         if (frame != null) {
-            while (walkInputs.size() < feet.size()) walkInputs.add(new FootGaitCoordinator.FootInput());
-            if (walkInputs.size() > feet.size()) walkInputs.subList(feet.size(), walkInputs.size()).clear();
             for (int i = 0; i < feet.size(); i++) {
                 feet.get(i).ik.prepareWalkInput(rig, walkInputs.get(i));
             }
-            var plan = footGait.plan;
-            plan.motion(frame.root.x, frame.root.z, frame.rootYaw, frame.walkVelocity.x,
-                    frame.walkVelocity.z, frame.yawRate, frame.yaw, frame.steeringSpeed);
-            plan.rhythm(frame.walkCycle(), walkCycles().get("walk"), frame.walkPhase(), frame.walkRate(),
-                    frame.walkPathScale, frame.travelling, frame.running, frame.dt);
             footGait.advance(walkInputs, frame.dt, frame.ground);
             stepFootprints = null;
             if (footprintRequested) {
                 footprints = debugWalkFootprints();
                 footprintRequested = false;
-            }
-            int settled = footGait.lastSwungIndex();
-            if (settled >= 0 && settled < feet.size()) {
-                lastSwungHip = feet.get(settled).ik.hipName();
             }
             for (int i = 0; i < feet.size(); i++) {
                 feet.get(i).ik.applyWalkState(rig, footGait.state(i));

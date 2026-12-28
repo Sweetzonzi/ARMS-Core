@@ -7,13 +7,11 @@ import cn.solarmoon.spark_core.animation.anim.origin.OAnimation;
 import cn.solarmoon.spark_core.animation.state.MultiAnimStateMachine;
 import cn.solarmoon.spark_core.state_machine.graph.StateAction;
 import cn.solarmoon.spark_core.state_machine.graph.StateGraphController;
-import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import com.mojang.serialization.MapCodec;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import kotlin.Unit;
 import kotlin.jvm.JvmClassMappingKt;
-import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
@@ -41,11 +39,6 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  * @author Sweetzonzi
  */
 public final class MechaPlayAnimAction implements StateAction {
-
-    /** 从待机重新起步时注入的归一化起始相位 {@code [0, 1)}，使上次承重/落稳腿进入支撑段、另一条腿先迈出。 */
-    static final StateVariableKey<Float> RESUME_PHASE = new StateVariableKey<>(
-            ResourceLocation.fromNamespaceAndPath("arms_core", "walk_resume_phase"),
-            JvmClassMappingKt.getKotlinClass(Float.class), 0f);
 
     /** 默认片段。步行状态按局部速度选择方向片段，缺片的目标使用默认片段。 */
     private final String animationName;
@@ -76,22 +69,15 @@ public final class MechaPlayAnimAction implements StateAction {
         boolean standGraph = machine.getStateMachineGraph() == MechaPresentationGraphs.STAND;
         boolean directional = standGraph
                 && (animationName.equals(MechaAnimPreset.WALK) || animationName.equals(MechaAnimPreset.RUN));
-        boolean walkMove = standGraph
-                && (animationName.equals(MechaAnimPreset.WALK)
-                || animationName.equals(MechaAnimPreset.RUN)
-                || animationName.equals(MechaAnimPreset.SPRINT));
         boolean turnable = standGraph && animationName.equals(MechaAnimPreset.IDLE);
         var turn = turnable ? TurnInPlace.current(machine) : TurnInPlace.NONE;
         var direction = directional ? WalkDirection.current(machine) : WalkDirection.FORWARD;
-        float resumePhase = walkMove ? machine.getVariables().get(RESUME_PHASE) : 0f;
         for (IAnimatable<?> target : machine.getAnimTargets()) {
             OAnimation animation = turn != TurnInPlace.NONE ? movement(machine, target, turn.clip) : null;
             if (animation == null && direction != WalkDirection.FORWARD) animation = movement(machine, target, direction.clip);
             if (animation == null) animation = resolveClip(machine, target, animationName);
             if (animation == null) continue;
-            float startTime = resumePhase > 0f && animation.getAnimationLength() > 0f
-                    ? (resumePhase - (float) Math.floor(resumePhase)) * animation.getAnimationLength() : 0f;
-            machine.getActiveAnimInstances().add(play(machine, target, animation, blendIn, blendOut, startTime));
+            machine.getActiveAnimInstances().add(play(machine, target, animation, blendIn, blendOut, 0f));
         }
     }
 

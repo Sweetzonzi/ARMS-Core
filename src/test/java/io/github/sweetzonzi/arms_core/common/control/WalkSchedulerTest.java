@@ -1,0 +1,257 @@
+package io.github.sweetzonzi.arms_core.common.control;
+
+import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis.Stance;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import static io.github.sweetzonzi.arms_core.common.control.FootGaitCoordinator.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class WalkSchedulerTest {
+    private static final float DT = 0.01f;
+    private final FootGaitCoordinator gait = new FootGaitCoordinator();
+    private final ArrayList<FootInput> legs = new ArrayList<>();
+
+    private WalkCycle clip(float stance, float... landings) {
+        var tracks = new ArrayList<WalkCycle.Foot>();
+        legs.clear();
+        for (int i = 0; i < landings.length; i++) {
+            var in = new FootInput();
+            in.available = in.hasRestOffset = true;
+            in.hip = "socket" + i;
+            in.chainLength = 2f;
+            in.hipY = 1.25f;
+            in.restOffsetX = (i - (landings.length - 1) * 0.5f) * 0.15f;
+            in.surfaceSampler = (x, z) -> 0f;
+            legs.add(in);
+            tracks.add(new WalkCycle.Foot(in.hip,
+                    new Stance(landings[i], WalkCycle.wrap(landings[i] + stance), 1f), List.of()));
+        }
+        return new WalkCycle(1f, 1f, tracks);
+    }
+
+    private void move(WalkCycle clip, float t, float vx) {
+        for (var leg : legs) {
+            leg.hipX = leg.animX = leg.restX = vx * t - leg.restOffsetX;
+            leg.hipZ = leg.animZ = leg.restZ = t;
+        }
+        gait.plan.motion(vx * t, t, 0, vx, 1, 0, 0, 0);
+        gait.plan.rhythm(clip, null, Float.NaN, 1, 1, true, false, DT);
+        gait.prepare(legs, DT);
+        gait.advance(legs, DT, 0f);
+    }
+
+    @Test
+    void mirrorOpeningFollowsIntentEvenWhenBindingsArePermuted() {
+        for (float vx : new float[]{-1f, 1f}) {
+            for (boolean reverse : new boolean[]{true, false}) {
+                gait.clear();
+                var clip = clip(0.55f, 0.20f, 0.70f);
+                if (reverse) Collections.reverse(legs);
+                move(clip, 0f, vx);
+                for (int i = 0; i < legs.size(); i++) {
+                    boolean opens = legs.get(i).restOffsetX * vx < 0;
+                    assertEquals(opens ? Mode.SWINGING : Mode.PLANTED, gait.state(i).mode);
+                    assertEquals(opens ? 1 : 0, gait.state(i).sequence);
+                }
+            }
+        }
+    }
+
+    @Test
+    void authoredGroupsLaunchTogetherAndRemainDistinctAcrossCycles() {
+        for (float[] landings : List.of(new float[]{0, 0.5f, 0.5f, 0},
+                new float[]{0.5f, 0, 0.5f, 0, 0.5f, 0})) {
+            gait.clear();
+            var clip = clip(0.6f, landings);
+            for (int i = 0; i < 260; i++) {
+                move(clip, i * DT, 0f);
+                int swinging = 0;
+                for (int j = 0; j < legs.size(); j++) {
+                    int leader = landings[j] == landings[0] ? 0 : 1;
+                    assertEquals(gait.state(leader).mode, gait.state(j).mode);
+                    assertEquals(gait.state(leader).sequence, gait.state(j).sequence);
+                    if (gait.state(j).mode == Mode.SWINGING) swinging++;
+                }
+                assertTrue(swinging == 0 || swinging == landings.length / 2);
+                if (i == 0) {
+                    var marks = WalkFootprint.capture(gait, legs);
+                    assertEquals(2 * legs.size(), marks.stream().filter(m -> m.kind() == WalkFootprint.Kind.FORECAST).count());
+                    assertEquals(marks, WalkFootprint.capture(gait, legs));
+                }
+            }
+            assertTrue(gait.state(0).sequence >= 5);
+            assertTrue(gait.state(1).sequence >= 5);
+        }
+    }
+
+    @Test
+    void threeAndFourBeatWalkRetainsOverlappingSwingsAndSupport() {
+        for (float[] phases : List.of(new float[]{0f, 0.34f, 0.68f}, new float[]{0f, 0.25f, 0.5f, 0.75f})) {
+            gait.clear();
+            var clip = clip(0.60f, phases);
+            int peak = 0;
+            for (int step = 0; step < 300; step++) {
+                move(clip, step * DT, 0f);
+                int swinging = 0;
+                for (int i = 0; i < phases.length; i++) {
+                    if (gait.state(i).mode == Mode.SWINGING) swinging++;
+                }
+                assertTrue(swinging < phases.length);
+                peak = Math.max(peak, swinging);
+            }
+            assertEquals(2, peak);
+            for (int i = 0; i < phases.length; i++) assertTrue(gait.state(i).sequence >= 6);
+        }
+    }
+
+    @Test
+    void missingAndRejectedMembersDoNotBlockTheirGroupOrConsumeTheirWindow() {
+        var clip = clip(0.6f, 0f, 0.5f, 0f, 0.5f, 0f, 0.5f);
+        legs.get(2).available = false;
+        legs.get(4).landingSampler = (x, z, dt, yaw) -> Float.NaN;
+        move(clip, 0f, 0f);
+        assertEquals(Mode.SWINGING, gait.state(0).mode);
+        assertEquals(Mode.INACTIVE, gait.state(2).mode);
+        assertEquals(Mode.PLANTED, gait.state(4).mode);
+        assertEquals(WalkScheduler.Reason.NO_SURFACE, gait.scheduler.slot(4).reason);
+        assertEquals(0, gait.state(4).sequence);
+        legs.get(4).landingSampler = null;
+        move(clip, DT, 0f);
+        assertEquals(Mode.SWINGING, gait.state(4).mode);
+        assertEquals(1, gait.state(0).sequence);
+        assertEquals(2, gait.state(4).sequence);
+    }
+
+    @Test
+    void asymmetricWindowsAreVisitedTwicePerCycleAndPreviewMatchesOrder() {
+        clip(0.5f, 0, 0.5f);
+        var a = new Stance(0.1f, 0.33f, 1f);
+        var b = new Stance(0.52f, 0.79f, 1f);
+        var c = new Stance(0.32f, 0.54f, 1f);
+        var d = new Stance(0.77f, 0.12f, 1f);
+        var clip = new WalkCycle(1f, 1f, List.of(
+                new WalkCycle.Foot("socket0", b, List.of(), List.of(a, b)),
+                new WalkCycle.Foot("socket1", d, List.of(), List.of(c, d))));
+        var actual = new ArrayList<Integer>();
+        var windows = new ArrayList<Integer>();
+        var expected = new ArrayList<Integer>();
+        long last = 0;
+        for (int step = 0; step < 230; step++) {
+            move(clip, step * DT, 0);
+            if (step == 0) {
+                for (var mark : WalkFootprint.capture(gait, legs)) {
+                    if (mark.kind() != WalkFootprint.Kind.SUPPORT) expected.add(mark.leg());
+                }
+            }
+            for (int i = 0; i < legs.size(); i++) {
+                var st = gait.state(i);
+                if (st.sequence > last) {
+                    actual.add(i);
+                    if (i == 0) windows.add(st.window);
+                    last = st.sequence;
+                }
+            }
+        }
+        assertEquals(5, expected.size());
+        assertEquals(expected, actual.subList(0, expected.size()));
+        assertTrue(windows.size() >= 4);
+        assertEquals(List.of(0, 1, 0, 1), windows.subList(0, 4));
+    }
+
+    @Test
+    void anEarlyReleaseRetimesJustThatLegAndReturnsToTheSupportClock() {
+        var cycle = clip(0.7f, 0.2f, 0.7f);
+        move(cycle, 0f, 0f);
+        for (int i = 1; i < 35; i++) move(cycle, i * DT, 0);
+        assertEquals(Mode.PLANTED, gait.state(1).mode);
+        gait.state(1).targetZ = -1.3;
+        move(cycle, 0.35f, 0);
+        assertEquals(WalkScheduler.Reason.LIMIT, gait.scheduler.slot(1).reason);
+        assertEquals(Mode.SWINGING, gait.state(1).mode);
+        float previous = gait.scheduler.samples()[1];
+        boolean independent = false;
+        for (int tick = 36; tick <= 90; tick++) {
+            move(cycle, tick * DT, 0);
+            float local = gait.scheduler.samples()[1];
+            double diff = Math.IEEEremainder(local - previous, 1.0);
+            assertTrue(diff >= -1e-5 && diff < 0.04, "tick " + tick + " jump " + diff);
+            independent |= Math.abs(Math.IEEEremainder(local - gait.plan.phase(), 1.0)) > 0.04;
+            previous = local;
+        }
+        assertTrue(independent);
+    }
+
+    @Test
+    void earlyReleaseInFlightKeepsDistinctTouchdownsAndSynchronousPartners() {
+        // 两组在一圈中各落地一次。每次第一组刚锁定就触发扭转限位，放开支点时另一组仍在摆动。
+        for (float[] landings : List.of(new float[]{0f, 0.5f}, new float[]{0f, 0.5f, 0.5f, 0f})) {
+            gait.clear();
+            var tracks = new ArrayList<WalkCycle.Foot>();
+            var high = new WalkCycle.Sample(0, 0.1f, 0);
+            var low = new WalkCycle.Sample(0, 0, 0);
+            for (var foot : clip(0.2f, landings).feet()) {
+                tracks.add(new WalkCycle.Foot(foot.hip(), foot.stance(), foot.stance().landingPhase() == 0f
+                        ? List.of(low, high, high, high) : List.of(high, high, low, high)));
+            }
+            var run = new WalkCycle(1f, 1f, tracks);
+            int last = -1, landingsSeen = 0, releases = 0;
+            for (int i = 0; i < 450; i++) {
+                for (int j = 0; j < legs.size(); j++) {
+                    var leg = legs.get(j);
+                    leg.hipX = leg.animX = leg.restX = -leg.restOffsetX;
+                    leg.hipZ = leg.animZ = leg.restZ = i * DT;
+                    var st = gait.state(j);
+                    if (landings[j] == 0f && st.sequence > 0 && st.mode == Mode.PLANTED) {
+                        st.plantedYaw = 2f * STEP_TRIGGER_YAW;
+                    }
+                }
+                gait.plan.motion(0, i * DT, 0, 0, 1, 0, 0, 0);
+                gait.plan.rhythm(run, null, Float.NaN, 1, 1, true, true, DT);
+                boolean a = gait.state(0).mode == Mode.SWINGING, b = gait.state(1).mode == Mode.SWINGING;
+                gait.prepare(legs, DT);
+                gait.advance(legs, DT, 0f);
+                if (gait.scheduler.slot(0).reason == WalkScheduler.Reason.LIMIT) {
+                    assertEquals(Mode.SWINGING, gait.state(0).mode);
+                    releases++;
+                }
+                for (int j = 2; j < legs.size(); j++) {
+                    var leader = gait.state(landings[j] == 0f ? 0 : 1);
+                    assertEquals(leader.mode, gait.state(j).mode);
+                    assertEquals(leader.sequence, gait.state(j).sequence);
+                }
+                if (a && gait.state(0).mode == Mode.PLANTED || b && gait.state(1).mode == Mode.PLANTED) {
+                    if (last >= 0) assertEquals(0.5f, (i - last) * DT, 2f * DT, "touchdown at " + i);
+                    last = i;
+                    landingsSeen++;
+                }
+            }
+            assertTrue(landingsSeen >= 8);
+            assertTrue(releases >= 3);
+        }
+    }
+
+    @Test
+    void gapInContactWindowsNeedsSoleHeightEvidence() {
+        var low = new WalkCycle.Sample(0, 0, 0);
+        var high = new WalkCycle.Sample(0, 0.1f, 0);
+        var a = new WalkCycle.Foot("a", new Stance(0, 0.2f, 1), List.of(low, high, high, high));
+        var b = new WalkCycle.Foot("b", new Stance(0.5f, 0.7f, 1), List.of(high, low, low, low));
+        var c = new WalkCycle.Foot("b", b.stance(), List.of(high, high, low, high));
+        assertFalse(new WalkCycle(1, 1, List.of(a, b)).hasFlightWindow());
+        assertTrue(new WalkCycle(1, 1, List.of(a, c)).hasFlightWindow());
+    }
+
+    @Test
+    void waitingForSupportDoesNotAllowUnprovenFlight() {
+        var cycle = clip(0.45f, 0, 0, 0);
+        for (int tick = 0; tick < 200; tick++) {
+            move(cycle, tick * DT, 0f);
+            assertTrue(gait.state(0).mode == Mode.PLANTED || gait.state(1).mode == Mode.PLANTED
+                    || gait.state(2).mode == Mode.PLANTED);
+        }
+    }
+}

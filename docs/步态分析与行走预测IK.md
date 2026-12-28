@@ -15,12 +15,12 @@
 
 ## 2. 提取方法
 
-`common/control/WalkCycleLoader.java#sample` 处理 `walk`、`run`、`sprint`、`walk_back`、`walk_left`、`walk_right` 及各自带 `combat_` 前缀的片段。每周期均匀采 128 点，第 i 点相位 i/128，不重复末帧。根和参与驱动的腿部件需要有同名、同周期的循环。跳过缺片、相关轨道含动态表达式、几何无效或无法识别回撤的片段。当前沿用双段腿和可选被动轮轴的绑定规则。一个腿部件的单个支撑命中箱可以包含多个形状。
+`common/control/WalkCycleLoader.java#sample` 处理 `walk`、`run`、`sprint`、`walk_back`、`walk_left`、`walk_right` 及各自带 `combat_` 前缀的片段。每周期均匀采 128 点，第 i 点相位 i/128，不重复末帧。根部件需要可静态采样的循环。各腿单独检查同名同周期片段、静态轨道、有效几何与低位回撤。缺少共享根姿态或没有一条可分析的腿时跳过整段。当前沿用双段腿和可选被动轮轴的绑定规则。一个腿部件的单个支撑命中箱可以包含多个形状。
 
 1. 直接从 Spark 原片取得相关骨骼的局部姿态，不切换播放层、不推进状态机。根质心作为原点，应用根动画旋转，排除世界偏航和位移。MM 的 `common/mech/subsystem/AssemblyIK.java#bindAnimation` 与 `common/mech/subsystem/AssemblyIK.java#composeAnimation` 复用驱动挂点换基、轴序和限位，按正向运动学求末端变换。被动轴取限位内的中性值。
-2. 分别求末端位置和支撑高度。末端位置使用腿部 IK 的目标参考点，普通足取足底参考点，轮足取轮心。支撑高度取所有相应盒顶点或球底的最低 Y，轮心需减半径。各脚最低 Y 减同帧全脚最低 Y 得到相对净空 `soleClearance`。`common/control/WalkCycle.java#Sample` 保存末端 XYZ 和净空，`common/control/WalkCycle.java#lift` 从起落点之间的净空曲线提取摆动抬升。该参考平面始终有至少一只脚高度为零，无法独立判定双脚腾空。
-3. 把末端投影到移动方向得到 s，前、后、左、右依次取 −Z、+Z、−X、+X。`util/control/GaitAnalysis.java#findStance` 选择净空不超过 1 cm、中心差分显示向后回撤的最长连续段，首尾相连。慢走时普通右脚在约 29% 至 39% 相位也很低，但正向前摆，单用高度会误判。侧移可能出现多个短段，当前每脚每循环仅保留一段。单脚结果 `Stance` 保存候选落地相位、离地相位和单脚自然速度。回撤距离仅参与计算。
-4. 落地和离地相位取候选段首末样本。跨零时离地相位小于落地相位。若连续命中 k 点，经过时间为 (k−1) × 周期 / 128。单脚自然速度为 (s首 − s末) / 经过时间。各脚等权平均得到片段自然速度，乘原周期得到同一脚两次落地之间的完整行程。这个行程与支撑段回撤距离、左右两脚间一步的步长各有不同含义。
+2. 分别求末端位置和支撑高度。末端位置使用腿部 IK 的目标参考点，普通足取足底参考点，轮足取轮心。支撑高度取所有相应盒顶点或球底的最低 Y，轮心需减半径。各脚最低 Y 减同帧全脚最低 Y 得到相对净空 `soleClearance`。`common/control/WalkCycle.java#Sample` 保存末端 XYZ、净空和该脚最低 Y，`common/control/WalkCycle.java#lift` 从起落点之间的净空曲线提取摆动抬升。该参考平面始终有至少一只脚高度为零。`common/control/WalkCycle.java#hasFlightWindow` 另查各脚相对自身周期最低 Y 的抬高量与全脚接触空档。
+3. 把末端投影到移动方向得到 s，前、后、左、右依次取 −Z、+Z、−X、+X。`util/control/GaitAnalysis.java#findStances` 收集净空不超过 1 cm、中心差分显示向后回撤、至少有两个样本且首末净回撤为正的所有连续段，首尾相连。慢走时普通右脚在约 29% 至 39% 相位也很低，但正向前摆，单用高度会误判。同一脚多个窗口按触地相位排列。每个 `Stance` 保存候选落地与离地相位、自然速度及相对匀速回撤的均方根误差。
+4. 落地和离地相位取候选段首末样本。跨零时离地相位小于落地相位。若连续命中 k 点，经过时间为 (k−1) × 周期 / 128。单脚自然速度为 (s首 − s末) / 经过时间。各脚取最长窗口的自然速度等权平均，乘原周期得到一个完整循环的行程。这个行程与支撑段回撤距离、左右两脚间一步的步长各有不同含义。
 
 支撑候选只描述动画中的低位回撤。真实接触还受垂直起伏、地形、关节跟随和碰撞影响。尤其冲刺时，平地回放的普通足在候选起止处离地约 8.5 和 11 cm。直接把整个候选段硬锁到地面会造成跳变。
 
@@ -59,7 +59,7 @@
 - `common/control/presentation/MechaMotionInputs.java#updateServerInputs` 使用扣除支撑面速度后的水平速率，复用 0.05 s 的指数平滑。移动平台平移、楼梯竖直升降都不计入步频。
 - `common/control/WalkCycle.java#playbackRate` 给出基础倍率。主动输入时最低 0.35 倍，最高 2 倍。`common/control/WalkStepPlan.java#fitRate` 用上个物理步测出的支撑行程限制提高必要的步频。常跑和冲刺进入可腾空规划时用 `common/control/WalkCycle.java#flightRate`，以实际速度和自然速度之比的平方根分担倍率，步幅放大上限为 1.5 倍。
 - `common/control/WalkCycle.java#strideAtRate` 根据速度比和选定倍率求主动步幅缩放。松键时使用 `common/control/WalkCycle.java#strideScale` 的减速分支。速率与行程限制同时生效时，控制器位移优先。
-- 整机当前节点各实例共用倍率。`common/control/presentation/MechaAnimPresenter.java#applyWalkRate` 更新播放速度，同片段调速时保留播放进度。常驻层、观察、闪避和 DRIVE 各自独立计时。
+- `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 用调度器提交的展开相位驱动共享轨道，同周期的各腿独占轨道按腿取时。常驻层、观察、闪避和 DRIVE 各自独立计时。
 - `common/ArmsCore.java#DATA_WALK_RATE` 是同步到客户端的浮点播放倍率。倍率随 `common/control/presentation/PoseMotionBuffer.java#advance` 的位姿样本交给客户端。客户端不重算步态。只同步倍率，不保证中途加入时两端步相完全对齐。
 
 **独立调速实验，未启用锁脚。** 按 §4 的 800 点参考支撑窗口复测，两个素体三档平地直行，各约 19 m，略过起步 1.2 s 后共得到 73 个完整窗口。对各侧先求均值，再对六组等权平均。首末前后位置差绝对值从原速的 11.34 cm 降到约 2.25 cm，窗口内前后活动范围从 21.65 cm 降到约 13.78 cm。§4 的 0.92 cm 来自按空载速度固定倍率的独立实验。实速调节会响应加减速，无法消除支撑段内非匀速回撤，锁脚处理见 §7。
@@ -70,14 +70,15 @@
 
 `common/control/WalkStepPlan.java#predict` 在预计触地时刻求髋位，在随后的支撑中段附近选择站位。`common/control/WalkTrajectory.java#start` 从实速起算，按物理步积分驱动、制动和坡向力。行进意图按观测到的更新间隔变化，挂点按机身偏航旋转。各腿、预览和录制查询同一条轨迹。支撑前伸与预转受腿长和站距约束。`common/control/FootGaitCoordinator.java#retarget` 结合踏面、当前进度和可达性修正目标。
 
-`common/control/WalkFootprint.java#capture` 复制协调器状态，枚举当前支点、已起摆的在途目标和最多四次后续预测尝试。无有效踏面的预测可缺席。`common/control/LocomotionAssembly.java#debugWalkFootprints` 在同一物理步复用快照。客户端 F3+B 按需请求，服务端录制由 `common/debug/MechaTelemetry.java#footDiagnostic` 写入物理 CSV 的 `support_diag`。时间从取样物理步起算。`foot_` 字段在积分前读取物理脚高度，`foot_post` 行在积分后读取物理脚位置。配对方法见 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §2。
+`common/control/WalkFootprint.java#capture` 复制协调器状态，枚举当前支点、已起摆的在途目标和最多四组后续预测。无有效踏面的预测可缺席。`common/control/LocomotionAssembly.java#debugWalkFootprints` 在同一物理步复用快照。客户端 F3+B 按需请求，服务端录制由 `common/debug/MechaTelemetry.java#footDiagnostic` 写入物理 CSV 的 `support_diag`。时间从取样物理步起算。`foot_` 字段在积分前读取物理脚高度，`foot_post` 行在积分后读取物理脚位置。配对方法见 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §2。
 
 | 字段 | 含义 |
 | --- | --- |
 | `walk_origin` | 积分前参考根的世界 X、Z，单位 m |
 | `walk_forecast_100`、`walk_forecast_200`、`walk_forecast_400` | 对应毫秒后的单组预测位移 ΔX、ΔZ，单位 m |
 | `walk_pose_<髋挂点名>` | 积分前髋、IK 前、IK 后末端的三组世界 XYZ。未执行 IK 时末组三项可为 NaN |
-| `walk_rate` | 已进入正常播放的 WALK 片段倍率 |
+| `walk_event_<髋挂点名>` | 本腿的步序号、接触状态、触地窗号、裁决原因、原片采样相位、估计剩余支撑秒数。斜杠分隔，后两项无数据为 −1。PENDING 表示目标已到期且仍在等可达条件 |
+| `walk_rate` | WALK 片段本步的倍率，包括混入和提前交接 |
 | `walk_phase` | 该片段归一化步相，范围 [0, 1) |
 | `walk_mark_<序号>` | 按到达时间排列的类型、髋挂点名、剩余秒数、世界 X、Y、Z、偏航弧度，以斜杠分隔。`SUPPORT` 为支点，`ACTIVE` 为在途目标，`FORECAST` 为试算落点 |
 | `landing_<髋挂点名>` | 该脚首个非支撑标记的秒数、世界 X、世界 Z，以斜杠分隔 |
@@ -104,11 +105,11 @@
 
 ## 7. 支撑、转向和跑步腾空
 
-`common/control/LocomotionAssembly.java#submitFootTargets` 汇总各条腿的世界髋位、静立偏移、动画末端和地形采样入口。`common/control/FootGaitCoordinator.java#advance` 维护 `INACTIVE`、`PLANTED` 和 `SWINGING`，在每步复核支点、推进摆动并裁决下一条腿。
+`common/control/LocomotionAssembly.java#submitFootTargets` 汇总各条腿的世界髋位、静立偏移、动画末端和地形采样入口。`common/control/FootGaitCoordinator.java#advance` 维护 `INACTIVE`、`PLANTED` 和 `SWINGING`，在每步复核支点、推进摆动并提交通过检查的腿组。
 
-- **支撑与起摆**　锁定世界 XZ 与脚掌朝向，逐步核对踏面高度。`common/control/FootGaitCoordinator.java#pickNextStepFoot` 在行进中比较相位、剩余行程和可达性，原地转向按位置、偏航偏差和转向意图选择。收步保留在途脚的连续性。
+- **支撑与起摆**　锁定世界 XZ 与脚掌朝向，逐步核对踏面高度。`common/control/WalkScheduler.java#begin` 在采样前按事件组、支撑可达期限和开步方向选腿。`common/control/FootGaitCoordinator.java#commitGroup` 在本步采样后逐脚验证落点。原地转向由 `common/control/FootGaitCoordinator.java#pickAdjustment` 按位置、偏航偏差和转向意图选择。收步保留在途脚的连续性。
 - **姿态与几何**　`common/control/LegIk.java#prepareWalkInput` 读取本步动画姿态与足底高度偏移。普通足按最低接触点补偿，轮足采用轮半径。`common/control/LegIk.java#applyWalkState` 在摆动段同样可以提交满权重 IK。判断是否摆腿需结合锁定状态和实际足底高度。
-- **腾空**　`common/control/WalkStepPlan.java#swingSpan` 在步行时限制相邻脚的摆动衔接。常跑与冲刺允许保留原片腾空，行程过长时围绕原支撑中心缩短锁脚窗口。`common/control/FootGaitCoordinator.java#evaluateSwing` 在满足跟片条件时使用 IK 前摆姿，纵向相对髋缩放，摆动两端逐渐衔接世界锚点。
+- **腾空**　`common/control/WalkStepPlan.java#swingSpan` 在步行时限制相邻脚的摆动衔接。常跑与冲刺允许保留原片腾空，行程过长时围绕原支撑中心缩短锁脚窗口。支点因扭转或伸展超限提前解锁时，`common/control/FootGaitCoordinator.java#prepareStep` 按本次触地事件的剩余相位分配摆动时间。`common/control/FootGaitCoordinator.java#evaluateSwing` 在满足跟片条件时使用 IK 前摆姿，纵向相对髋缩放，起摆和落地分别以相邻两段计划支撑时长的一半衔接世界锚点，起摆时还会留出追赶原片的时间，每端过渡最多占摆动的一半。
 - **站高边界**　只有脚已锁定、当前没有行进预测、允许站高评估且关节权重完整时，才进入 `common/control/LegIk.java#evaluate` 的站高检查。解算状态和水平残差合格后才汇总高度信息。
 
 **历史锁脚测量。** 对应实现快照为 `src/main/java/io/github/sweetzonzi/arms_core/common/control/WalkFootLock.java:74 @ 946a9bf`。普通腿和轮足平地慢走 3.6 s 后停步，支撑期内物理足底前后跨度由未锁脚实验的约 13.78 cm 分别收敛至约 **1.77 cm** 与 **0.68 cm**，物理竖直贴地误差分别低于 1.7 cm 与 0.8 cm。这些读数不能代替当前实现的复测。常驻用例见 `common/gametest/WalkCycleGameTest.java#walkLocksStanceFootOnFlatGround`、`common/gametest/WalkCycleGameTest.java#wheelWalkLocksStanceFootOnFlatGround` 和 `common/control/WalkFootLockTest.java#keepsWorldSupportAcrossBlendAndStopEvenWhenClipHasContactGaps`。
@@ -118,7 +119,7 @@
 `common/control/FootGaitCoordinator.java#evaluateSwing` 根据摆动进度和选定落点设置水平轨迹，调用 `common/control/WalkSwingPlanner.java#update` 处理目标踏面和越障高度。没有有效地形修正时，协调器用原片净空或程序抬升计算足高，保留摆动 IK。
 
 - **足底覆盖选面**　`common/control/LocomotionAssembly.java#footprintReach` 按支撑几何导出前后半脚采样偏移（轮足 `0.8 r`，盒足 `min(0.10 m, 0.4 × 盒前后长)`）。`GroundProbe#footPatchSurface` 沿当前或预测朝向采样脚心、前缘、后缘三点，经 `common/control/GroundProbe.java#selectPatchSurface` 取多数覆盖面（三点均有效取中位数，平地与均匀斜坡精确等于脚心，孤立边缘不造踏面）。支撑锁脚与摆动落点共用同一套选面。
-- **目标修正与末段锁层**　`common/control/FootGaitCoordinator.java#advanceSwing` 在摆动进度 `u < 0.80` 时按预测调整落点。越障踏面高差超过 `0.03 m` 需连续 `3` 个物理步确认，跟进速度以 `3.5 m/s` 为基准按腿长修正。末段锁定目标踏面层，触地时复核实际地面与可达性。
+- **目标修正与末段锁层**　`common/control/FootGaitCoordinator.java#advanceSwing` 在摆动进度 `u < 0.80` 时按预测调整落点。越障踏面高差超过 `0.03 m` 需连续 `3` 个物理步确认，跟进速度以 `3.5 m/s` 为基准按腿长修正。修正时如果落点与预计触地髋位的水平距离已超过最大伸展长度，`common/control/FootGaitCoordinator.java#retarget` 直接检测新落点，通过时仅从当前脚位重排剩余水平轨迹。末段锁定目标踏面层，触地时复核实际地面与可达性。
 - **非对称抬脚包络**　以下为链长不超过 1 m 时的基准值。
   - 平地（起落点高差不超过 `0.03 m` 且无中途凸起）无需额外越障修正，保留协调器提供的摆动高度。
   - 上阶采用前凸爬升基线（`smoothstep(0, 0.45, u)`）与跨棱净空拱起（最高 `+0.08 m`，在过立面处 `u ≈ 0.45` 达峰值），先抬高越过立面再压落至上踏面。

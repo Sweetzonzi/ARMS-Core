@@ -19,7 +19,9 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
         int count = Math.min(inputs.size(), MAX_MARKS - LOOKAHEAD);
         var preview = new FootGaitCoordinator();
         var feet = new ArrayList<FootInput>(count);
-        float[] next = new float[count]; // 从当前时刻算起的起摆相位差
+        float[] next = new float[count];
+        int[] windows = new int[count];
+        double[] landings = new double[count];
         Arrays.fill(next, Float.POSITIVE_INFINITY);
         float ready = 0f;
         int previous = live.lastSwungIndex();
@@ -54,20 +56,19 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
             copy.needsSettle = st.needsSettle;
             var track = motion.track(in);
             if (motion.travelling() && track != null) {
-                float span = motion.swingSpan(in, track);
-                float gap = motion.untilLanding(in, track);
-                // 当前摆动已经有一个实线目标。下一次摆动不能早于它的触地时间。
-                float start = gap - span;
-                float free = motion.phaseAdvance(time);
-                if (active ? start < free : gap < MIN_SWING_FRACTION * span) {
-                    start += Math.max(1f, (float) Math.ceil(free - start));
-                }
-                next[i] = start;
+                var s = live.scheduler.slot(i);
+                if (s.foot == null) continue;
+                windows[i] = s.window;
+                landings[i] = s.landing - live.scheduler.clock();
+                next[i] = nextLift(motion, in, track, s.window, landings[i], motion.phaseAdvance(time));
             }
         }
 
         // 行进按下一次起摆事件跳时，原地转身在前一脚着地后重新选腿。两者都按实际触地时间排序。
-        for (int step = 0; step < LOOKAHEAD; step++) {
+        WalkCycle.EventGroup group = null;
+        float groupStart = -1f;
+        int step = 0;
+        for (int attempt = 0; attempt < LOOKAHEAD * count && marks.size() < MAX_MARKS; attempt++) {
             int leg = -1;
             if (motion.travelling()) {
                 for (int i = 0; i < count; i++) {
@@ -75,11 +76,18 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
                 }
                 if (leg < 0) break;
                 // 变速时相邻周期的秒数不同。事件按展开相位递增，逐次反查起摆时间。
-                ready = motion.seconds(next[leg]);
-                next[leg] += 1f;
+                var track = motion.track(feet.get(leg));
+                var candidate = motion.cycle().liftGroup(track, windows[leg]);
+                if (group == null || candidate != group || next[leg] - groupStart >= 0.5f) {
+                    if (step++ >= LOOKAHEAD) break;
+                    groupStart = next[leg];
+                    group = candidate;
+                }
+                ready = motion.seconds(groupStart);
                 motion.projectInto(preview.plan, ready);
                 projectFoot(motion, preview.plan, inputs.get(leg), feet.get(leg), ready);
             } else {
+                if (step++ >= LOOKAHEAD) break;
                 leg = pivotAt(motion, preview, inputs, feet, ready, previous);
                 if (leg < 0) {
                     // 落稳后可能还要等机体转出容差。只在换脚条件上二分，不逐帧跑 IK 或探地。
@@ -98,7 +106,12 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
             }
             var in = feet.get(leg);
             var st = preview.state(leg);
-            if (!preview.prepareStep(in, st, (float) st.targetGroundY)) {
+            var track = motion.track(in);
+            boolean valid = motion.travelling()
+                    ? preview.prepareStep(in, st, (float) st.targetGroundY, windows[leg],
+                    (float) landings[leg] + motion.landingShift(in, track, windows[leg]) - groupStart)
+                    : preview.prepareStep(in, st, (float) st.targetGroundY);
+            if (!valid) {
                 if (!motion.travelling()) break;
                 next[leg] = Float.POSITIVE_INFINITY;
                 continue;
@@ -106,7 +119,11 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
             float arrival = ready + st.duration;
             marks.add(landing(leg, Kind.FORECAST, st, arrival, in.chainLength));
             plantAt(st, st.endX, st.endGroundY, st.endZ, in.tipAboveSole, st.targetYaw);
-            if (!motion.travelling()) {
+            if (motion.travelling()) {
+                landings[leg] += track.interval(windows[leg]);
+                windows[leg] = track.next(windows[leg]);
+                next[leg] = nextLift(motion, in, track, windows[leg], landings[leg], motion.phaseAdvance(arrival));
+            } else {
                 previous = leg;
                 ready = arrival;
                 for (int i = 0; i < count; i++) preview.state(i).needsSettle = i != leg;
@@ -114,6 +131,12 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
         }
         marks.sort(Comparator.comparingDouble(WalkFootprint::seconds));
         return List.copyOf(marks);
+    }
+
+    private static float nextLift(WalkStepPlan plan, FootInput in, WalkCycle.Foot foot,
+                                  int window, double landing, float free) {
+        float start = (float) landing + plan.landingShift(in, foot, window) - plan.swingSpan(in, foot, window);
+        return Math.max(free, start);
     }
 
     private static int pivotAt(WalkStepPlan motion, FootGaitCoordinator preview, List<FootInput> inputs,

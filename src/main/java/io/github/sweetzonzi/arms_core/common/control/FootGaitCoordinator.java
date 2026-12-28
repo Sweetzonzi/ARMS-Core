@@ -10,7 +10,7 @@ import java.util.List;
  * 片段、速度、运动方向发生变化时均从上一物理步的脚位继续。
  */
 final class FootGaitCoordinator {
-    /** 停步收步死区（相对链长 L）：落在死区内不再多迈一步。 */
+    /** 停步收步死区（相对链长 L）：足端在死区内保持当前支点。 */
     static final float SETTLE_DEADZONE_RATIO = 0.16f;
     /** 站立或缓动期间因水平位移误差主动触发迈步的阈值（相对链长 L）。 */
     static final float STEP_TRIGGER_RADIUS_RATIO = 0.26f;
@@ -85,7 +85,10 @@ final class FootGaitCoordinator {
         float targetYaw = Float.NaN;
         float obstacleGroundY = Float.NaN;
         float progress;
-        float duration, span;
+        float duration, span, redirectProgress;
+        int window;
+        float sampleEnd, sampleSpan;
+        long sequence;
         boolean travel, keepSide;
         // 支撑约束在离地和触地两端的作用范围，按实际支撑半窗占本次摆动的比例计。
         float contactBlend, releaseBlend, strideScale, initialLift;
@@ -112,6 +115,8 @@ final class FootGaitCoordinator {
             obstacleGroundY = Float.NaN;
             progress = 0f;
             duration = 0f;
+            window = 0;
+            sequence = 0;
             travel = keepSide = false;
             clip = null;
             track = null;
@@ -121,6 +126,8 @@ final class FootGaitCoordinator {
 
     private final List<FootState> states = new ArrayList<>();
     final WalkStepPlan plan = new WalkStepPlan();
+    final WalkScheduler scheduler = new WalkScheduler();
+    private boolean prepared;
     private boolean initialized;
     private boolean wasTravelling;
     private boolean wasTurning;
@@ -128,7 +135,8 @@ final class FootGaitCoordinator {
 
     void clear() {
         for (int i = 0; i < states.size(); i++) states.get(i).reset();
-        initialized = false;
+        initialized = prepared = false;
+        scheduler.clear();
         wasTravelling = false;
         plan.clear();
         wasTurning = false;
@@ -176,6 +184,16 @@ final class FootGaitCoordinator {
         while (states.size() < size) states.add(new FootState());
     }
 
+    /** 物理线程在骨骼采样前调用，只读支点并产生本步候选。 */
+    void prepare(List<FootInput> inputs, float dt) {
+        ensureCapacity(inputs.size());
+        plan.measureStride(inputs);
+        plan.prepareTiming();
+        scheduler.begin(this, inputs, dt);
+        prepared = true;
+    }
+
+    /** 基础姿态给出真实髋位与足底几何后复核，推进和提交各一次。 */
     void advance(List<FootInput> inputs, float dt, float groundY) {
         int count = inputs.size();
         ensureCapacity(count);
@@ -189,8 +207,8 @@ final class FootGaitCoordinator {
         wasTurning = turning;
         wasTravelling = plan.travelling();
 
-        plan.measureStride(inputs);
-        plan.prepareTiming();
+        if (!prepared) prepare(inputs, dt);
+        prepared = false;
         int planted = 0, swinging = 0;
         for (int i = 0; i < count; i++) {
             var in = inputs.get(i);
@@ -213,11 +231,6 @@ final class FootGaitCoordinator {
                 advanceSwing(in, st, dt);
                 if (st.mode == Mode.PLANTED) lastSwungIndex = i;
             }
-            if (st.mode == Mode.INACTIVE && plan.permitsFlight()) {
-                // 未探到落点的腿暂随原片，独立尝试恢复，不能占住其他腿的迈步名额。
-                st.needsSettle = false;
-                startStepSwing(in, st, groundY);
-            }
             if (st.mode == Mode.PLANTED) planted++;
             if (st.mode == Mode.SWINGING) swinging++;
             if (stopping && st.mode != Mode.INACTIVE) st.needsSettle = true;
@@ -228,12 +241,15 @@ final class FootGaitCoordinator {
             if (anchor >= 0 && plantAtRestOrAnim(inputs.get(anchor), states.get(anchor), plan.yaw)) planted++;
         }
 
+        if (scheduler.enabled() && commitGroup(inputs, planted, groundY)) return;
         if (swinging > 0 && !plan.travelling()) return;
-        int candidate = pickNextStepFoot(inputs, planted);
+        int candidate = pickAdjustment(inputs, planted);
         if (candidate < 0) return;
         var in = inputs.get(candidate);
         var st = states.get(candidate);
-        if (startStepSwing(in, st, groundY)) {
+        if (prepareStep(in, st, groundY)) {
+            scheduler.slot(candidate).reason = WalkScheduler.Reason.ADJUST;
+            startStepSwing(in, st, scheduler.nextSequence());
             for (int j = 0; j < count; j++) {
                 if (states.get(j).mode == Mode.PLANTED) states.get(j).needsSettle = true;
             }
@@ -246,13 +262,85 @@ final class FootGaitCoordinator {
         }
     }
 
+    /** 先确认整组的地面与可达性，再提交可用成员。未命中者不消费事件。 */
+    private boolean commitGroup(List<FootInput> inputs, int planted, float groundY) {
+        int count = 0, usable = 0;
+        int hold = -1;
+        for (int i = 0; i < inputs.size(); i++) {
+            var in = inputs.get(i);
+            if (!in.available) continue;
+            usable++;
+            var st = states.get(i);
+            var s = scheduler.slot(i);
+            if (s.foot == null || st.mode == Mode.SWINGING) continue;
+            if (st.mode == Mode.INACTIVE) {
+                s.selected = true;
+                s.reason = WalkScheduler.Reason.RECOVER;
+                st.needsSettle = false;
+            }
+            if (!s.selected) continue;
+            if (!prepareStep(in, st, groundY, s.window, s.gap)) {
+                s.selected = false;
+                s.reason = WalkScheduler.Reason.NO_SURFACE;
+                if (st.mode == Mode.PLANTED && !reachable(in, st.targetX, st.targetTipY, st.targetZ)
+                        && plan.permitsFlight()) {
+                    st.reset();
+                    planted--;
+                }
+                continue;
+            }
+            // 在计划的展开时长附近取原片相位差，保留跨整圈的提前解锁及本腿局部相位。
+            float offset = (float) Math.IEEEremainder(st.sampleEnd - s.sample - st.span, 1.0);
+            st.sampleSpan = st.span + offset;
+            if (st.sampleSpan <= 1e-6f) st.sampleSpan = st.span;
+            if (st.mode == Mode.PLANTED) {
+                count++;
+                if (hold < 0 || s.deadline > scheduler.slot(hold).deadline
+                        || s.deadline == scheduler.slot(hold).deadline && in.hip.compareTo(inputs.get(hold).hip) > 0) {
+                    hold = i;
+                }
+            }
+        }
+        // 不能让同步组带走最后的支点。原片有明确腾空或仅剩一条可用腿时允许跨过空档。
+        if (hold >= 0 && count == planted && usable > 1 && !allowsOverlap(inputs)) {
+            var s = scheduler.slot(hold);
+            s.selected = false;
+            s.reason = WalkScheduler.Reason.SUPPORT;
+        }
+        long sequence = 0;
+        for (int i = 0; i < inputs.size(); i++) {
+            var s = scheduler.slot(i);
+            var st = states.get(i);
+            if (!s.selected || !inputs.get(i).available || st.mode == Mode.SWINGING) continue;
+            if (sequence == 0) sequence = scheduler.nextSequence();
+            startStepSwing(inputs.get(i), st, sequence);
+            s.next();
+        }
+        if (sequence == 0) return false;
+        for (int i = 0; i < inputs.size(); i++) if (states.get(i).mode == Mode.PLANTED) states.get(i).needsSettle = true;
+        return true;
+    }
+
+    private boolean allowsOverlap(List<FootInput> inputs) {
+        if (!plan.permitsFlight() || !scheduler.flightWindow()) return false;
+        boolean replacing = false;
+        for (int i = 0; i < inputs.size(); i++) {
+            if (!inputs.get(i).available) continue;
+            var s = scheduler.slot(i);
+            if (s.foot == null || s.foot.samples().isEmpty()) return false;
+            var st = states.get(i);
+            if (st.mode == Mode.SWINGING && st.travel && st.progress < 1f) replacing = true;
+        }
+        return replacing;
+    }
+
     /** 仅在预览副本上选择收步腿，保留最近着地顺序和转向状态。 */
     int nextPivot(List<FootInput> inputs, int previous) {
         lastSwungIndex = previous;
         wasTurning = Math.abs(plan.omega) > TURNING_RATE;
         int planted = 0;
         for (var in : inputs) if (in.available) planted++;
-        return pickNextStepFoot(inputs, planted);
+        return pickAdjustment(inputs, planted);
     }
 
     private int pickBestImmediatePlant(List<FootInput> inputs) {
@@ -270,8 +358,8 @@ final class FootGaitCoordinator {
         return best;
     }
 
-    /** 选出最需要迈步/收步的腿：未着地腿优先，其次选超行程、超旋转/位移阈值或需收稳的最大误差腿。 */
-    private int pickNextStepFoot(List<FootInput> inputs, int plantedCount) {
+    /** 转身、收步与缺轨腿按几何误差补步。已绑定的行进腿由事件表裁决。 */
+    private int pickAdjustment(List<FootInput> inputs, int plantedCount) {
         float rootYaw = plan.yaw;
         float yawRate = plan.omega;
         int best = -1;
@@ -285,7 +373,7 @@ final class FootGaitCoordinator {
             var st = states.get(i);
             if (!in.available || !(in.chainLength > 0f)) continue;
             if (st.mode == Mode.INACTIVE) {
-                if (plan.permitsFlight()) continue;
+                if (plan.travelling() && plan.track(in) != null) continue;
                 // 未着地腿优先落地；多腿时需至少 1 腿撑地（已在步骤 2 保障）。
                 double err = horizontalError(st.targetX, st.targetZ, in.restX, in.restZ);
                 double score = 1000.0 + err;
@@ -298,25 +386,7 @@ final class FootGaitCoordinator {
             if (st.mode != Mode.PLANTED) continue;
             // 双足及以上至少保留一条支撑腿；仅单腿可用时只在水平超限时允许自救。
             boolean overReach = !isHorizontallyReachable(in, st.targetX, st.targetZ, MAX_STAND_HORIZ_REACH_RATIO);
-            var track = plan.track(in);
-            if (plan.travelling() && track != null) {
-                // 实际髋高度随动画和地面而变。上一落点超出腿链行程时必须提前离地，
-                // 否则位置已随根滑动，协调器却仍把它当成支撑点。
-                boolean release = !reachable(in, st.targetX, st.targetTipY, st.targetZ)
-                        || insideMargin(in, st.targetX, st.targetZ) < 0.6f;
-                float span = plan.swingSpan(in, track);
-                float left = plan.untilLanding(in, track);
-                // 刚切片且已临近触地时跳过这次残缺摆动，避免刚落即抬。
-                if (release || left <= span + 1e-5f && left >= MIN_SWING_FRACTION * span && (plantedCount >= 2
-                        || plan.permitsFlight() || availableCount == 1)) {
-                    double score = (release ? 100.0 : 10.0) + (span - left) / span + (i == lastSwungIndex ? 0.0 : 1.0);
-                    if (score > bestScore) {
-                        bestScore = score;
-                        best = i;
-                    }
-                }
-                if (!overReach) continue;
-            }
+            if (plan.travelling() && plan.track(in) != null) continue;
             if (availableCount >= 2 && plantedCount < 2) continue;
 
             double posErr = horizontalError(st.targetX, st.targetZ, in.restX, in.restZ);
@@ -358,8 +428,8 @@ final class FootGaitCoordinator {
         return best;
     }
 
-    private boolean startStepSwing(FootInput in, FootState st, float groundY) {
-        if (!prepareStep(in, st, groundY)) return false;
+    private void startStepSwing(FootInput in, FootState st, long sequence) {
+        st.sequence = sequence;
         st.mode = Mode.SWINGING;
         st.swingCenterX = st.travel ? Double.NaN : plan.rootX;
         st.swingCenterZ = st.travel ? Double.NaN : plan.rootZ;
@@ -367,11 +437,16 @@ final class FootGaitCoordinator {
         st.terrain.onStance(st.clip, (float) st.startGroundY);
         st.needsSettle = false;
         evaluateSwing(in, st, 0f, 0f);
-        return true;
     }
 
     /** 只求下一次触地，预览在独立状态上调用同一段选点和探地逻辑。 */
     boolean prepareStep(FootInput in, FootState st, float groundY) {
+        var track = plan.track(in);
+        return prepareStep(in, st, groundY, track == null ? 0 : track.contacts().indexOf(track.stance()),
+                !plan.travelling() || track == null ? 0f : plan.untilLanding(in, track));
+    }
+
+    boolean prepareStep(FootInput in, FootState st, float groundY, int window, float gap) {
         boolean planted = st.mode == Mode.PLANTED;
         st.startX = planted || st.needsSettle ? st.targetX : in.animX;
         st.startZ = planted || st.needsSettle ? st.targetZ : in.animZ;
@@ -379,22 +454,30 @@ final class FootGaitCoordinator {
         if (!Float.isFinite(st.plantedYaw)) st.plantedYaw = plan.yaw;
         st.track = plan.track(in);
         st.clip = plan.cycle();
+        st.window = window;
         st.travel = plan.travelling();
         st.keepSide = st.travel;
-        st.contactBlend = st.initialLift = 0f;
+        st.contactBlend = st.initialLift = st.redirectProgress = 0f;
         double distance = horizontalError(st.startX, st.startZ, in.restX, in.restZ);
         float angular = Math.max(Math.abs(plan.omega), Math.abs(plan.turnAhead(0.4f)) / 0.4f);
         st.duration = stepDuration(in.chainLength, distance, angular);
         if (st.travel && st.track != null) {
-            float gap = plan.untilLanding(in, st.track);
-            float span = plan.swingSpan(in, st.track);
-            boolean reschedule = gap < MIN_SWING_FRACTION * span || insideMargin(in, st.startX, st.startZ) < 0.6f;
-            st.span = reschedule ? span : gap;
+            float span = plan.swingSpan(in, st.track, window);
+            boolean missed = gap < MIN_SWING_FRACTION * span;
+            boolean reschedule = missed || insideMargin(in, st.startX, st.startZ) < 0.6f;
+            // 跑姿允许提前释放支点，但触地仍按展开事件计时。每次从解锁点重算完整摆动
+            // 会让连续超限的腿逐圈抢拍，最终与在途的另一组同时落脚。
+            if (plan.permitsFlight() && !missed) st.span = gap;
+            else st.span = reschedule ? span : Math.min(span, gap);
+            st.sampleEnd = plan.landingPhase(in, st.track, window);
+            st.sampleSpan = st.span;
             st.duration = Math.max(0.08f, plan.seconds(st.span));
             if (!reschedule && plan.follows(st.clip) && !st.track.samples().isEmpty()) {
-                st.contactBlend = Math.min(0.5f, 0.5f * (1f - span) / st.span);
-                // 切片后可能从摆动中段才开始迈步，给脚从旧支点追上原片留出时间。
-                st.releaseBlend = Math.min(0.5f, st.contactBlend + Math.max(0f, span - st.span) / st.span);
+                // 只在相邻的实际支撑半窗内接管姿态。多次落地时前后两段支撑时长可以不同。
+                float before = plan.support(in, st.track, st.track.previous(window));
+                float after = plan.support(in, st.track, window);
+                st.contactBlend = Math.min(0.5f, 0.5f * after / st.span);
+                st.releaseBlend = Math.min(0.5f, (0.5f * before + Math.max(0f, span - st.span)) / st.span);
                 st.strideScale = plan.strideScale(st.span, st.duration);
             }
         } else if (angular > 0.35f && st.track != null) {
@@ -417,7 +500,12 @@ final class FootGaitCoordinator {
     private boolean retarget(FootInput in, FootState st, float remaining, boolean initial, float dt) {
         plan.predict(in, st, remaining);
         float blend = initial ? 1f : 1f - smoothstep((st.progress - 0.5f) / 0.30f);
-        if (st.travel && !initial) {
+        double reach = in.chainLength * WalkSwingPlanner.MAX_REACH_RATIO;
+        boolean redirect = st.travel && !initial && horizontalError(
+                st.endX, st.endZ, plan.landingHipX, plan.landingHipZ) > reach;
+        // 超出整条腿长时，限速后的候选也可能全部不可达。直接复核新目标，保持触地时刻。
+        if (redirect) blend = 1f;
+        else if (st.travel && !initial) {
             // 逐步收紧着地点允许移动的距离，避免微小速度抖动在临近触地时横向抽脚。
             double distance = horizontalError(st.endX, st.endZ, plan.goalX, plan.goalZ);
             double maxDelta = in.chainLength * (1f - st.progress) * 4f * dt;
@@ -433,7 +521,6 @@ final class FootGaitCoordinator {
         double x = initial ? plan.goalX : st.endX + (plan.goalX - st.endX) * blend;
         double z = initial ? plan.goalZ : st.endZ + (plan.goalZ - st.endZ) * blend;
         float yaw = initial ? plan.goalYaw : st.targetYaw + wrapAngle(plan.goalYaw - st.targetYaw) * blend;
-        double reach = in.chainLength * WalkSwingPlanner.MAX_REACH_RATIO;
         for (float fraction : FALLBACK_FRACTIONS) {
             double cx = st.startX + (x - st.startX) * fraction;
             double cz = st.startZ + (z - st.startZ) * fraction;
@@ -443,10 +530,15 @@ final class FootGaitCoordinator {
             float surface = in.landingSampler == null ? in.surfaceSampler.sample(cx, cz)
                     : in.landingSampler.sample(cx, cz, remaining, yaw);
             if (!Float.isFinite(surface)) continue;
-            // 短暂探不到更远的踏面时，已有落点仍然有效就保留它。按整步距离回退会绕过
+            // 短暂探不到更远的踏面时，保留已确认且有效的落点。按整步距离回退会绕过
             // 上面的每步修正上限，令在途脚突然倒退。初次选点仍可使用较近的踏面。
-            if (fraction < 1f && !initial && st.travel && Float.isFinite(in.surfaceSampler.sample(st.endX, st.endZ))) {
-                return false;
+            if (fraction < 1f && !initial && st.travel && !redirect
+                    && Float.isFinite(in.surfaceSampler.sample(st.endX, st.endZ))) return false;
+            if (redirect) {
+                // 在途脚从本步位置接续剩余水平轨迹。垂直净空、轨道采样和支撑窗均保留原进度。
+                st.startX = st.targetX;
+                st.startZ = st.targetZ;
+                st.redirectProgress = st.progress;
             }
             st.endX = cx;
             st.endZ = cz;
@@ -465,7 +557,7 @@ final class FootGaitCoordinator {
         st.initialLift = (float) Math.max(0.0, st.targetTipY - in.tipAboveSole - st.startGroundY);
         st.plantedYaw = st.heading();
         st.duration = Math.max(0.08f, st.remaining());
-        st.progress = st.contactBlend = 0f;
+        st.progress = st.contactBlend = st.redirectProgress = 0f;
         st.track = null;
         st.terrain.onStance(st.clip, (float) st.startGroundY);
     }
@@ -496,7 +588,7 @@ final class FootGaitCoordinator {
                     st.startZ = st.targetZ;
                     st.startGroundY = st.targetTipY - in.tipAboveSole;
                     st.plantedYaw = st.heading();
-                    st.progress = 0f;
+                    st.progress = st.redirectProgress = 0f;
                     st.duration = stepDuration(in.chainLength, 0.0);
                     st.contactBlend = st.initialLift = 0f;
                     st.clip = null;
@@ -538,8 +630,10 @@ final class FootGaitCoordinator {
 
     private void evaluateSwing(FootInput in, FootState st, float u, float dt) {
         float h = smoothstep(u);
-        double x = st.startX + (st.endX - st.startX) * h;
-        double z = st.startZ + (st.endZ - st.startZ) * h;
+        float alongPath = st.redirectProgress > 0f
+                ? smoothstep((u - st.redirectProgress) / (1f - st.redirectProgress)) : h;
+        double x = st.startX + (st.endX - st.startX) * alongPath;
+        double z = st.startZ + (st.endZ - st.startZ) * alongPath;
         // 旋转迈步时若起落点绕根张角较大，将直线弦径向投影到圆弧半径，避免摆动脚切入中心穿过承重腿。
         if (Double.isFinite(st.swingCenterX) && Double.isFinite(st.swingCenterZ)) {
             double sx = st.startX - st.swingCenterX, sz = st.startZ - st.swingCenterZ;
@@ -596,12 +690,12 @@ final class FootGaitCoordinator {
             // 两脚同时离地时，相对最低脚的净空会丢掉腾空高度。直接取原片足底与踏面的高度差。
             double surface = st.startGroundY + (st.endGroundY - st.startGroundY) * u;
             float clearance = (float) Math.max(0.0, in.animY - in.tipAboveSole - surface);
-            // 接近踏面时平滑接入原有最小净空，避免在前摆途中碰地。过渡两端高度、斜率均连续。
+            // 接近踏面时平滑接入按步长计算的最小净空，避免在前摆途中碰地。过渡两端高度、斜率均连续。
             float height = pose * clearance;
             lift = height < 2f * lift ? lift + height * height / (4f * lift) : height;
         } else if (st.track != null) {
             float amplitude = Math.clamp((float) (stepDist / st.clip.stride()), 0f, 1f);
-            lift = Math.max(lift, st.track.lift(u) * amplitude);
+            lift = Math.max(lift, st.track.lift(st.window, u) * amplitude);
         }
         float mid = in.surfaceSampler.sample((st.startX + st.endX) * 0.5, (st.startZ + st.endZ) * 0.5);
         if (Float.isFinite(mid)) st.obstacleGroundY = Math.max(mid, st.obstacleGroundY);
@@ -667,6 +761,10 @@ final class FootGaitCoordinator {
     }
 
     private double insideMargin(FootInput in, double x, double z) {
+        return insideMargin(plan, in, x, z);
+    }
+
+    static double insideMargin(WalkStepPlan plan, FootInput in, double x, double z) {
         if (!in.hasRestOffset || Math.abs(in.restOffsetX) < 1e-4f) return 1.0;
         return (-Math.cos(plan.yaw) * (x - plan.rootX) - Math.sin(plan.yaw) * (z - plan.rootZ)) / in.restOffsetX;
     }

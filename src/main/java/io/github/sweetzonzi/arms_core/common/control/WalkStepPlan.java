@@ -78,8 +78,8 @@ final class WalkStepPlan {
         requestedYaw = nextYaw;
     }
 
-    /** 片段混入时其时间可能冻结，沿上一份有效节奏推进，脚的在途计划不跟片段一起重置。 */
-    void rhythm(@Nullable WalkCycle clip, @Nullable WalkCycle fallback, float clipPhase,
+    /** 片段只提供节奏与事件。显式相位用于从已知取样点接续，普通起步由调度器选相。 */
+    void rhythm(@Nullable WalkCycle clip, @Nullable WalkCycle fallback, float seed,
                 float playback, float slope, boolean travel, boolean flight, float dt) {
         stepSeconds = dt;
         sampleTime += dt;
@@ -87,22 +87,15 @@ final class WalkStepPlan {
         if (followTime == 0f) courseRate = 0f;
         moving = travel;
         running = travel && flight;
-        sampled = travel && clip != null && Float.isFinite(clipPhase);
-        if (!travel) {
-            cycle = fallback;
-            phase = Float.NaN;
-            rate = 1f;
-        } else if (sampled) {
-            cycle = clip;
-            phase = clipPhase - (float) Math.floor(clipPhase);
+        sampled = travel && clip != null;
+        cycle = sampled ? clip : fallback;
+        phase = Float.isFinite(seed) ? WalkCycle.wrap(seed) : Float.NaN;
+        rate = 1f;
+        if (sampled) {
             rate = Float.isFinite(playback) ? Math.max(WalkCycle.MIN_RATE, playback) : 1f;
-        } else {
-            if (cycle == null) cycle = fallback;
-            if (cycle != null) {
-                double speed = Math.hypot(vx, vz) * (Float.isFinite(slope) ? Math.max(1f, slope) : 1f);
-                rate = running ? cycle.flightRate(speed) : cycle.playbackRate(speed);
-                phase = Float.isFinite(phase) ? (phase + dt * rate / cycle.period()) % 1f : 0f;
-            }
+        } else if (travel && cycle != null) {
+            double speed = Math.hypot(vx, vz) * (Float.isFinite(slope) ? Math.max(1f, slope) : 1f);
+            rate = running ? cycle.flightRate(speed) : cycle.playbackRate(speed);
         }
         originTime = originX = originZ = 0f;
         trajectory().start(vx, vz, courseRate, slope, cycle == null ? 0f : rate / cycle.period());
@@ -120,8 +113,11 @@ final class WalkStepPlan {
             if (!in.available || !(in.chainLength > 0f)) continue;
             var foot = track(in);
             if (foot == null) continue;
-            float support = 1f - swingSpan(foot);
-            if (support > 0f) strideLimit = Math.min(strideLimit, SUPPORT_TRAVEL * in.chainLength / support);
+            float travel = SUPPORT_TRAVEL * in.chainLength;
+            for (int w = 0; w < foot.contacts().size(); w++) {
+                float support = foot.interval(w) - swingSpan(in, foot, foot.next(w));
+                if (support > 0f) strideLimit = Math.min(strideLimit, travel / support);
+            }
         }
     }
 
@@ -211,30 +207,108 @@ final class WalkStepPlan {
         return cycle != null && in.hip != null ? cycle.foot(in.hip) : null;
     }
 
-    /** 低位回撤给出候选支撑窗。步行需等前一组脚落地，奔跑才允许保留原片的腾空段。 */
-    float swingSpan(WalkCycle.Foot track) {
-        float swing = 1f - track.stance().fraction();
-        return running ? swing : Math.min(swing, cycle.landingInterval(track));
+    float rate() { return rate; }
+
+    void handoff(float gap, float deadline) {
+        float minimum = gap * cycle.period() / Math.max(stepSeconds, deadline);
+        rate = Math.clamp(minimum, rate, Math.max(rate, WalkCycle.MAX_RATE));
+        path.handoff(gap, rate);
     }
 
-    /** 腾空步态保留原片承重中心，跨距超出锁脚行程时对称缩短支撑窗。 */
-    private float support(FootInput in, WalkCycle.Foot track) {
-        float duration = track.stance().fraction();
-        if (!running) return duration;
+    float phase() { return phase; }
+    void phase(double value) { phase = WalkCycle.wrap(value); }
+    float tickPhase(float dt) { return cycle == null ? 0f : dt * rate / cycle.period(); }
+
+    /** 按同一支撑中心对称收短长行程中的接触窗。 */
+    float support(FootInput in, WalkCycle.Foot track, int window) {
+        float duration = track.contacts().get(window).fraction();
+        // 步行接替会延长短支撑窗。落点必须覆盖实际锁定区间的中点。
+        if (!running) return track.interval(window) - swingSpan(in, track, track.next(window));
         double travel = Math.hypot(vx, vz) * seconds(1f);
         if (!(travel > 0)) return duration;
         return (float) Math.min(duration, SUPPORT_TRAVEL * in.chainLength / travel);
     }
 
+    float landingShift(FootInput in, WalkCycle.Foot track, int window) {
+        return running ? 0.5f * (track.contacts().get(window).fraction() - support(in, track, window)) : 0f;
+    }
+
+    float swingSpan(WalkCycle.Foot track) {
+        return swingSpan(null, track, track.contacts().indexOf(track.stance()));
+    }
+
     float swingSpan(FootInput in, WalkCycle.Foot track) {
-        return running ? 1f - support(in, track) : swingSpan(track);
+        return swingSpan(in, track, track.contacts().indexOf(track.stance()));
+    }
+
+    float swingSpan(@Nullable FootInput in, WalkCycle.Foot track, int window) {
+        float swing = track.swing(window);
+        if (running) return in == null ? swing : swing + landingShift(in, track, window)
+                + landingShift(in, track, track.previous(window));
+        // 其他支撑窗覆盖起摆时允许多组交叠，否则等待前组落地。
+        float lift = track.contacts().get(track.previous(window)).liftOffPhase();
+        for (int i = 0; i < cycle.feet().size(); i++) {
+            var other = cycle.feet().get(i);
+            if (other == track) continue;
+            for (int j = 0; j < other.contacts().size(); j++) {
+                var stance = other.contacts().get(j);
+                if (WalkCycle.wrap(lift - stance.landingPhase()) < stance.fraction()) return swing;
+            }
+        }
+        return Math.min(swing, cycle.landingInterval(track, window));
     }
 
     float untilLanding(FootInput in, WalkCycle.Foot track) {
-        var stance = track.stance();
-        float landing = stance.landingPhase() + 0.5f * (stance.fraction() - support(in, track));
-        float gap = landing - (float) Math.floor(landing) - phase;
-        return gap > 0f ? gap : gap + 1f;
+        float gap = 1f;
+        for (int w = 0; w < track.contacts().size(); w++) {
+            float left = WalkCycle.wrap(landingPhase(in, track, w) - phase);
+            if (left > 0f) gap = Math.min(gap, left);
+        }
+        return gap;
+    }
+
+    /** 原片触地相位加上本腿接触窗的偏移。 */
+    float landingPhase(FootInput in, WalkCycle.Foot track, int window) {
+        return track.contacts().get(window).landingPhase() + landingShift(in, track, window);
+    }
+
+    /** 预测固定支点因伸展或扭转越界的时刻，查询只读本步的根轨迹。 */
+    float deadline(FootInput in, FootState st, float horizon) {
+        if (st.mode != Mode.PLANTED || !in.hasRestOffset || !Float.isFinite(horizon)) return Float.POSITIVE_INFINITY;
+        double budget = horizontalBudget(in, st);
+        float lo = 0f;
+        for (int i = 1; i <= 4; i++) {
+            float hi = horizon * i / 4;
+            if (canHold(in, st, hi, budget)) {
+                lo = hi;
+                continue;
+            }
+            while (hi - lo > Math.max(stepSeconds, 0.001f)) {
+                float mid = (lo + hi) * 0.5f;
+                if (canHold(in, st, mid, budget)) lo = mid;
+                else hi = mid;
+            }
+            return hi;
+        }
+        return Float.POSITIVE_INFINITY;
+    }
+
+    private static double horizontalBudget(FootInput in, FootState st) {
+        double reach = in.chainLength * WalkSwingPlanner.MAX_REACH_RATIO;
+        double height = Math.max(0.0, in.hipY - st.targetTipY);
+        double tolerance = SETTLE_DEADZONE_RATIO * in.chainLength;
+        return Math.max(reach * reach - height * height, tolerance * tolerance);
+    }
+
+    private boolean canHold(FootInput in, FootState st, float time, double budget) {
+        float turn = turnAhead(time);
+        if (Math.abs(wrapAngle(yaw + turn - st.plantedYaw)) > STEP_TRIGGER_YAW) return false;
+        double sin = Math.sin(turn), cos = Math.cos(turn);
+        path.sample(originTime + time);
+        double x = in.hipX - rootX, z = in.hipZ - rootZ;
+        double dx = rootX + cos * x - sin * z + path.offsetX - originX - st.targetX;
+        double dz = rootZ + sin * x + cos * z + path.offsetZ - originZ - st.targetZ;
+        return dx * dx + dz * dz <= budget;
     }
 
     void prepareTiming() {
@@ -258,20 +332,25 @@ final class WalkStepPlan {
     }
 
     /** 只用实际播放量推进本步。以轨迹上的剩余时间交接换片，避免把低速瞬时倍率冻结到落地。 */
+    float progress(FootState st, float dt) {
+        float duration = st.travel && moving && cycle == st.clip && st.track != null
+                ? Math.max(0.08f, st.span * cycle.period() / rate) : st.duration;
+        return duration > 0f ? Math.min(1f, st.progress + dt / duration) : 1f;
+    }
+
     float advance(FootState st, float dt) {
+        float progress = progress(st, dt);
         if (st.travel && moving && cycle == st.clip && st.track != null) {
-            float currentDuration = Math.max(0.08f, st.span * cycle.period() / rate);
-            float progress = Math.min(1f, st.progress + dt / currentDuration);
             float left = 1f - progress;
             if (left > 0f) st.duration = Math.max(0.08f, seconds(st.span * left) / left);
             return progress;
         }
-        return Math.min(1f, st.progress + dt / st.duration);
+        return progress;
     }
 
     /**
      * 选取承重中段的根位置作为下一站位。对行走按原片支撑长度外推，收步沿制动轨迹预测。
-     * 仅在升脚前及摆动前段更新，落地后世界锚点不再跟随根。
+     * 仅在升脚前及摆动前段更新，落地后锚点固定在世界坐标系内。
      */
     void predict(FootInput in, FootState st, float remaining) {
         goalX = in.restX;
@@ -286,7 +365,7 @@ final class WalkStepPlan {
         float landingTime = originTime + remaining;
         float lead = remaining;
         if (travel && st.track != null && st.clip == cycle) {
-            float center = path.phaseAt(landingTime) + 0.5f * support(in, st.track);
+            float center = path.phaseAt(landingTime) + 0.5f * support(in, st.track, st.window);
             lead = path.timeAt(center) - originTime;
         }
         float arrival = turnAhead(remaining);

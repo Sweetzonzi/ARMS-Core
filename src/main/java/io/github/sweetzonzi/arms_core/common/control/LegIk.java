@@ -85,17 +85,11 @@ final class LegIk {
             return ground + Math.clamp(walkClimbRate * seconds, -chainLength, chainLength);
         }
 
-        /** 部件动画推进后读取与本步基础姿态对齐的 WALK 片段，混入或非行走时返回空。 */
+        /** 目标片段混入时即参与选腿。 */
         @Nullable WalkCycle walkCycle() {
             return walking && presenter != null ? presenter.activeWalkCycle() : null;
         }
 
-        /** 部件动画推进后读取与本步基础姿态对齐的归一化步相。 */
-        float walkPhase() {
-            return walking && presenter != null ? presenter.walkPhase() : Float.NaN;
-        }
-
-        /** 部件动画推进后读取当前 WALK 播放倍率。 */
         float walkRate() {
             return walking && presenter != null ? presenter.getWalkRate() : 1f;
         }
@@ -268,6 +262,20 @@ final class LegIk {
     }
 
     /** 采集本条腿在 WALK 期间的几何与地面采样入口，供整机足端协调器统一决策。 */
+    void prepareStepInput(FootGaitCoordinator.FootInput out) {
+        out.available = walkRequested && chain != null && frame != null;
+        if (!out.available) return;
+        frame.rotation.transform(chain.origin(), pivot);
+        out.chainLength = chain.length();
+        out.hip = hipName();
+        out.hipX = frame.root.x + pivot.x;
+        out.hipY = frame.root.y + pivot.y;
+        out.hipZ = frame.root.z + pivot.z;
+        out.hasRestOffset = hasRestOffset;
+        out.restOffsetX = restOffsetX;
+        out.restOffsetZ = restOffsetZ;
+    }
+
     void prepareWalkInput(SkeletonInstance rig, FootGaitCoordinator.FootInput out) {
         out.available = false;
         var binding = chain == null ? null : chain.binding();
@@ -283,7 +291,6 @@ final class LegIk {
         lastTipAboveSole = tipAboveSole;
 
         out.available = true;
-        out.chainLength = chain.length();
         out.tipAboveSole = tipAboveSole;
         out.hipX = frame.root.x + pivot.x;
         out.hipY = frame.root.y + pivot.y;
@@ -291,9 +298,6 @@ final class LegIk {
         out.animX = frame.root.x + animated.x;
         out.animY = frame.root.y + animated.y;
         out.animZ = frame.root.z + animated.z;
-        out.hasRestOffset = hasRestOffset;
-        out.restOffsetX = restOffsetX;
-        out.restOffsetZ = restOffsetZ;
         if (hasRestOffset) {
             float sin = (float) Math.sin(frame.rootYaw), cos = (float) Math.cos(frame.rootYaw);
             out.restX = frame.root.x - cos * restOffsetX + sin * restOffsetZ;
@@ -302,7 +306,6 @@ final class LegIk {
             out.restX = out.animX;
             out.restZ = out.animZ;
         }
-        out.hip = hipName();
         out.landingSampler = landingSampler;
         out.surfaceSampler = surfaceSampler;
         out.floorSampler = floorSampler;

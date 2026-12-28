@@ -172,15 +172,75 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<
     /** 按自然速度前进时，同一脚两次落地之间的行程（m）。 */
     public float stride() { return period * naturalSpeed; }
 
-    /** 前一组落地到本脚落地的相位差。并足落地共用同一个时间窗。 */
+    /** 至少存在一帧全脚同时离开原片低位，且没有一条腿处在接触窗内。只在换片时查询。 */
+    boolean hasFlightWindow() {
+        if (feet.isEmpty()) return false;
+        int n = feet.getFirst().samples.size();
+        if (n == 0) return false;
+        float[] low = new float[feet.size()];
+        for (int j = 0; j < feet.size(); j++) {
+            var samples = feet.get(j).samples;
+            if (samples.size() != n) return false;
+            low[j] = Float.POSITIVE_INFINITY;
+            for (int i = 0; i < n; i++) low[j] = Math.min(low[j], samples.get(i).soleY);
+        }
+        for (int i = 0; i < n; i++) {
+            float phase = (float) i / n;
+            boolean clear = true;
+            for (int j = 0; clear && j < feet.size(); j++) {
+                var foot = feet.get(j);
+                clear = foot.samples.get(i).soleY > low[j];
+                for (int k = 0; clear && k < foot.contacts.size(); k++) {
+                    clear = !Float.isFinite(foot.contacts.get(k).progress(phase));
+                }
+            }
+            if (clear) return true;
+        }
+        return false;
+    }
+
+    /** 支撑窗下标指向摆动终点，起摆属于该腿的上一个支撑窗。 */
+    EventGroup liftGroup(Foot foot, int window) {
+        int previous = foot.previous(window);
+        for (int i = 0; i < events.size(); i++) {
+            var group = events.get(i);
+            if (group.landing) continue;
+            for (int j = 0; j < group.members.size(); j++) {
+                var event = group.members.get(j);
+                if (event.window == previous && event.hip.equals(foot.hip)) return group;
+            }
+        }
+        return null;
+    }
+
     float landingInterval(Foot foot) {
+        return landingInterval(foot, foot.contacts.indexOf(foot.stance));
+    }
+
+    /** 同步落脚共用同一个时间窗。 */
+    float landingInterval(Foot foot, int window) {
+        float phase = foot.contacts.get(window).landingPhase();
         float gap = 1f;
-        for (int i = 0; i < feet.size(); i++) {
-            float d = foot.stance.landingPhase() - feet.get(i).stance.landingPhase();
-            if (d < 0f) d += 1f;
-            if (d > 0f) gap = Math.min(gap, d);
+        for (int i = 0; i < events.size(); i++) {
+            var group = events.get(i);
+            if (!group.landing) continue;
+            for (int j = 0; j < group.members.size(); j++) {
+                var event = group.members.get(j);
+                if (event.hip.equals(foot.hip) && event.window == window) {
+                    phase = group.phase;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < events.size(); i++) {
+            var group = events.get(i);
+            if (group.landing && phase != group.phase) gap = Math.min(gap, wrap(phase - group.phase));
         }
         return gap;
+    }
+
+    static float wrap(double phase) {
+        return (float) (phase - Math.floor(phase));
     }
 
     /** 按髋部挂点名查单脚轨迹，未匹配时返回空。 */
@@ -197,7 +257,7 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<
      *
      * @param hip 连接该腿的髋部挂点名，用于匹配装配中的腿
      * @param stance 低位回撤段，提供候选落地、离地相位和这只脚的自然速度
-     * @param contacts 按触地相位排序的全部支撑窗，stance 是调度使用的主窗口
+     * @param contacts 按触地相位排序的全部支撑窗，stance 是自然速度估计用的主窗口
      * @param samples 按时间排列的足端样本，第 i 点相位为 {@code i / samples.size()}，不重复末帧
      */
     public record Foot(String hip, Stance stance, List<Sample> samples, List<Stance> contacts) {
@@ -210,12 +270,29 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<
             this(hip, stance, samples, List.of(stance));
         }
 
+        int previous(int window) { return window == 0 ? contacts.size() - 1 : window - 1; }
+
+        int next(int window) { return window + 1 == contacts.size() ? 0 : window + 1; }
+
+        float swing(int window) {
+            return wrap(contacts.get(window).landingPhase() - contacts.get(previous(window)).liftOffPhase());
+        }
+
+        float interval(int window) {
+            if (contacts.size() == 1) return 1f;
+            return wrap(contacts.get(next(window)).landingPhase() - contacts.get(window).landingPhase());
+        }
+
         /** 按归一化摆动进度重采样原片净空，消掉两端残余的触地误差。 */
         float lift(float u) {
+            return lift(contacts.indexOf(stance), u);
+        }
+
+        float lift(int window, float u) {
             if (samples.isEmpty() || !(u > 0f && u < 1f)) return 0f;
-            float start = stance.liftOffPhase();
-            float span = 1f - stance.fraction();
-            float baseline = (1f - u) * clearance(start) + u * clearance(stance.landingPhase());
+            float start = contacts.get(previous(window)).liftOffPhase();
+            float span = swing(window);
+            float baseline = (1f - u) * clearance(start) + u * clearance(contacts.get(window).landingPhase());
             return Math.max(0f, clearance(start + u * span) - baseline);
         }
 

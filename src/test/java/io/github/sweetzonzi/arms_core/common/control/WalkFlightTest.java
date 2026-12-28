@@ -57,6 +57,8 @@ class WalkFlightTest {
         var st = gait.state(0);
         assertEquals(SWINGING, st.mode);
         assertEquals(0, st.targetZ, 1e-5);
+        assertEquals(0.1f / 0.8f, st.contactBlend, 1e-5);
+        assertEquals(st.contactBlend, st.releaseBlend, 1e-5);
         double mark = st.endZ;
         assertEquals(2.7, mark, 1e-5);
         for (int i = 1; i <= 85; i++) {
@@ -114,6 +116,34 @@ class WalkFlightTest {
         gait.advance(feet, 0.01f, 0);
         assertEquals(z, st.endZ);
         assertEquals(in.animZ, st.targetZ, 1e-5);
+    }
+
+    @Test
+    void cornerReplacesImpossibleGoalWithinTheSameSwingAndRequiresASurface() {
+        var feet = List.of(in);
+        for (int i = 0; i <= 20; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+        }
+        var st = gait.state(0);
+        double first = st.endZ;
+        long sequence = st.sequence;
+        float remaining = st.remaining();
+        // 控制器转了直角。在转向后的预计触地时刻，旧目标离髋超过整条腿长。
+        gait.plan.motion(0, in.hipZ, 0, 3f, 0, 0, 0, 0);
+        gait.plan.rhythm(null, cycle, Float.NaN, 1, 1, true, true, 0.01f);
+        in.landingSampler = (x, z, time, yaw) -> Float.NaN;
+        gait.advance(feet, 0.01f, 0);
+        assertEquals(first, st.endZ, 1e-6);
+        assertEquals(SWINGING, st.mode);
+        double x = st.targetX, z = st.targetZ;
+        in.landingSampler = null;
+        gait.advance(feet, 0.01f, 0);
+        assertEquals(sequence, st.sequence);
+        assertEquals(remaining - 0.02f, st.remaining(), 1e-5);
+        assertEquals(in.hipZ, st.endZ, 1e-5);
+        assertEquals(3 * st.remaining(), st.endX, 1e-5);
+        assertTrue(Math.hypot(st.targetX - x, st.targetZ - z) < 0.05);
     }
 
     @Test
