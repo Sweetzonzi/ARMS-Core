@@ -23,6 +23,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.SkimDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.util.control.GearResponse;
 import io.github.sweetzonzi.arms_core.util.control.GroundDrive;
 import io.github.sweetzonzi.arms_core.util.control.HoverDrive;
 import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
@@ -349,6 +350,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     private final Vector3f tmp4 = new Vector3f();
 
     private final Vector3f faceNormal = new Vector3f();
+    private float walkWallX, walkWallZ;
     private final Vector3f deckArm = new Vector3f();
     private final Vector3f velocity = new Vector3f();
     private final Vector3f center = new Vector3f();
@@ -709,15 +711,28 @@ public class MechaCharacter extends PhysicsRigidBody {
         idleFeet = enabled && !driving && standing && !inputHasMove
                 && getHSpeed() < (idleFeet ? 0.20f : 0.10f);
         boolean walking = enabled && !driving && standing && !idleFeet;
-        boolean hasWalkPrediction = walking && walkPredictionVelocity(legFrame.walkVelocity);
-        if (!hasWalkPrediction) getHorizontalVelocity(legFrame.walkVelocity);
+        boolean travelling = walking && walkPredictionVelocity(legFrame.walkVelocity);
+        if (!travelling) getHorizontalVelocity(legFrame.walkVelocity);
+        var drive = driveInput;
+        if (walking && drive != null && !drive.attrs().isEmpty()
+                && dt > 0f && Float.isFinite(dt) && mass > 0f && gravity > 0f) {
+            float friction = supportFriction();
+            float slide = slideForce(friction);
+            float slope = inputHasMove ? slopePathScale(surfaceGradeAlong(inputDirX, inputDirZ)) : getWalkPathScale();
+            assembly.walkTrajectory().drive(drive.attrs(), drive.weights(), GearResponse.GEARS.indexOf(gait),
+                    inputHasMove, inputDirX, inputDirZ,
+                    slope, controlForceScale(), dt, mass, friction, mass * gravity * groundNormal.y, gravity,
+                    groundNormal.x * slide, groundNormal.z * slide, walkWallX, walkWallZ);
+        } else if (walking || idleFeet) {
+            assembly.walkTrajectory().reset();
+        }
         legFrame.running = gait == Gait.JOG || gait == Gait.SPRINT;
         legFrame.steeringSpeed = controlAttr.locomotion().walk().steeringSpeed();
-        float walkPathScale = hasWalkPrediction ? getWalkPathScale() : 1f;
-        float walkClimbRate = hasWalkPrediction ? walkClimbRate(legFrame.walkVelocity) : 0f;
+        float walkPathScale = travelling ? getWalkPathScale() : 1f;
+        float walkClimbRate = travelling ? walkClimbRate(legFrame.walkVelocity) : 0f;
         boolean acceptHeight = idleFeet || (!followingSteps && !trackingDriveStep());
         legFrame.begin(enabled ? assembly.reference() : null, space, groundProbe, mode, dt, smoothGroundY,
-                controlAttr.stepHeight(driving), driving || idleFeet, walking, presenter, hasWalkPrediction,
+                controlAttr.stepHeight(driving), driving || idleFeet, walking, presenter, travelling,
                 walkPathScale, walkClimbRate, acceptHeight, bodyYaw);
         assembly.prepareFeet(legFrame, enabled);
     }
@@ -763,6 +778,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (followingSteps && velocity.y > Math.max(SupportHeight.MAX_SPEED, driveStepVy) + GROUNDED_VERTICAL_SNAP) {
             releaseSupport();
         }
+        walkWallX = walkWallZ = 0f;
         boolean wasGrounded = grounded;
         poseRootOffsetY = requestedRootOffsetY;
         float rootY = center.y;
@@ -1532,30 +1548,24 @@ public class MechaCharacter extends PhysicsRigidBody {
             float friction = supportFriction();
             lastEffectiveLoad = mass * gravity * groundNormal.y;
             float pathScale = inputHasMove ? slopePathScale(surfaceGradeAlong(dx, dz)) : 1f;
-            double along = inputHasMove ? (x * dx + z * dz) * pathScale : speed;
-            var plan = GroundDrive.evaluate(drive.attrs(), drive.weights(), inputHasMove, along,
-                    -x * dz + z * dx, dt, mass, friction, lastEffectiveLoad, gravity);
-            if (inputHasMove) {
-                float force = (float) plan.forceAlong() * controlForceScale();
-                float side = (float) plan.forceSide();
-                lastAppliedForce.set(force * dx - side * dz, 0f, force * dz + side * dx);
-            } else if (speed > 0f) {
-                // 制动力已按本步相对动量限幅。只在零速时跳过归一化，避免微小后坐持续滑移。
-                float brake = (float) (plan.brakeMagnitude() / speed);
-                lastAppliedForce.set(-x * brake, 0f, -z * brake);
-            }
+            GroundDrive.driveForce(drive.attrs(), drive.weights(), inputHasMove, dx, dz, x, z, pathScale,
+                    controlForceScale(), dt, mass, friction, lastEffectiveLoad, gravity, lastAppliedForce);
             applyGroundForce(dt, motion, friction);
         }
         motion.velocity(velocity);
     }
 
+    private float slideForce(float friction) {
+        float downhill = (float) Math.hypot(groundNormal.x, groundNormal.z);
+        return downhill > EPSILON
+                ? Math.max(0f, downhill - friction * groundNormal.y) * mass * gravity * groundNormal.y / downhill
+                : 0f;
+    }
+
     /** 两种模式共用坡向下滑和动态甲板反冲，水平方向施力不改变各段相对速度。 */
     private void applyGroundForce(float dt, AssemblyMotion motion, float friction) {
-        float downhill = (float) Math.hypot(groundNormal.x, groundNormal.z);
-        if (downhill > EPSILON) {
-            float slide = Math.max(0f, downhill - friction * groundNormal.y) * mass * gravity * groundNormal.y;
-            lastAppliedForce.addLocal(groundNormal.x * slide / downhill, 0, groundNormal.z * slide / downhill);
-        }
+        float slide = slideForce(friction);
+        lastAppliedForce.addLocal(groundNormal.x * slide, 0, groundNormal.z * slide);
         react(lastAppliedForce.x * dt, 0, lastAppliedForce.z * dt);
         motion.accelerate(lastAppliedForce.x * dt / mass, 0f, lastAppliedForce.z * dt / mass);
     }
@@ -1612,6 +1622,9 @@ public class MechaCharacter extends PhysicsRigidBody {
         float distance = probeForward(motion, controllerBottomY, dx, dz, Math.max(STEP_PROBE_FORWARD, advance + STEP_CONTACT_MARGIN));
         // 前探余量只用于识别候选，不能把它计入实际停车距离。
         if (!Float.isFinite(distance) || distance > advance + STEP_CLEARANCE_PENETRATION) return;
+        // 已排除可迈上的台阶。只给下一次预测保留阻挡法线，真实碰撞仍由原路径处理。
+        walkWallX = faceNormal.x;
+        walkWallZ = faceNormal.z;
         if (bodyBlocked(motion, 0f, dx * advance, dz * advance)) return;
         float into = velocity.x * faceNormal.x + velocity.z * faceNormal.z;
         if (into >= 0f) return;
@@ -1835,7 +1848,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         getLinearVelocity(storeResult).subtractLocal(deckVelocity);
     }
 
-    /** 换向时沿控制器实测速度预测，不按输入方向截断。松键切入收步，剩余行程仍用实测速度。 */
+    /** 行进节奏需要移动输入与实际位移。松键后切入收步，继续从实测速率预测制动。 */
     public boolean walkPredictionVelocity(Vector3f velocity) {
         if (!supported || deckSupport != null || !inputHasMove || jumpHeld || isBoosting()) return false;
         getHorizontalVelocity(velocity);

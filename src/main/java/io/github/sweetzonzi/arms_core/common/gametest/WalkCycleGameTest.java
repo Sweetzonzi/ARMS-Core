@@ -1136,6 +1136,9 @@ public final class WalkCycleGameTest {
                 helper.assertTrue(cycles.get(gait).equals(cycles.get("combat_" + gait)),
                         frame + " 战斗步态改变了足底采样 " + gait);
             }
+            var groups = assembly.walkTrackGroups(core.getRootSubPart().part.uuid);
+            helper.assertTrue(new java.util.HashSet<>(groups.values()).size() == cycles.get("walk").feet().size(),
+                    frame + " 髋分支未独立绑定");
             float walkSpeed = cycles.get("walk").naturalSpeed();
             float runSpeed = cycles.get("run").naturalSpeed();
             float sprintSpeed = cycles.get("sprint").naturalSpeed();
@@ -1166,6 +1169,8 @@ public final class WalkCycleGameTest {
             }
             assembly.loadWalkCycles(null);
             helper.assertTrue(assembly.walkCycles().equals(cycles), frame + " 重载后采样不一致");
+            helper.assertTrue(assembly.walkTrackGroups(core.getRootSubPart().part.uuid).equals(groups),
+                    frame + " 重载后轨道归属不一致");
             helper.assertTrue(core.getPartMap().values().stream().noneMatch(p -> p.getAnimController().isPlayingAnim()),
                     frame + " 采样意外启动动画");
         } finally {

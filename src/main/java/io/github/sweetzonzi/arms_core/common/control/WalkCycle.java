@@ -2,8 +2,9 @@ package io.github.sweetzonzi.arms_core.common.control;
 
 import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis.Stance;
 import org.jetbrains.annotations.Nullable;
-import org.joml.Vector2f;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -12,10 +13,75 @@ import java.util.List;
  * @param period 动画完整循环的时长（s）
  * @param naturalSpeed 各脚支撑期自然速度的算术平均值（m/s），用于估算播放倍率
  * @param feet 参与 WALK 的各脚轨迹，所有脚按同一组相位采样
+ * @param events 装配加载时编排的接触与起摆组，按片段内相位排序
  */
-public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
+public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<EventGroup> events) {
     public WalkCycle {
         feet = List.copyOf(feet);
+        events = List.copyOf(events);
+    }
+
+    public WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
+        this(period, naturalSpeed, feet, groupEvents(feet));
+    }
+
+    /** 序号是该腿在本片段内按触地相位排列的支撑窗下标，跨零的起摆仍指向同一窗。 */
+    public record Event(String hip, int window, float phase) {}
+
+    public record EventGroup(boolean landing, float phase, List<Event> members) {
+        public EventGroup {
+            members = List.copyOf(members);
+        }
+    }
+
+    private static List<EventGroup> groupEvents(List<Foot> feet) {
+        var land = new ArrayList<Event>();
+        var lift = new ArrayList<Event>();
+        int resolution = 0;
+        for (var foot : feet) {
+            resolution = Math.max(resolution, foot.samples.size());
+            for (int i = 0; i < foot.contacts.size(); i++) {
+                var contact = foot.contacts.get(i);
+                land.add(new Event(foot.hip, i, contact.landingPhase()));
+                lift.add(new Event(foot.hip, i, contact.liftOffPhase()));
+            }
+        }
+        var groups = new ArrayList<EventGroup>();
+        float tolerance = resolution > 0 ? 1f / resolution : 0f;
+        group(groups, land, true, tolerance);
+        group(groups, lift, false, tolerance);
+        groups.sort(Comparator.comparingDouble(EventGroup::phase));
+        return groups;
+    }
+
+    /** 从最大空隙切开圆环。与组首比较，防止相邻样本连锁合并成一大组。 */
+    private static void group(List<EventGroup> result, List<Event> events, boolean landing, float tolerance) {
+        int n = events.size();
+        if (n == 0) return;
+        events.sort(Comparator.comparingDouble(Event::phase).thenComparing(Event::hip));
+        int start = 0;
+        float gap = 1f + events.getFirst().phase - events.getLast().phase;
+        for (int i = 1; i < n; i++) {
+            float delta = events.get(i).phase - events.get(i - 1).phase;
+            if (delta > gap) {
+                start = i;
+                gap = delta;
+            }
+        }
+        for (int i = start; i < start + n;) {
+            var members = new ArrayList<Event>();
+            var first = events.get(i % n);
+            i++;
+            members.add(first);
+            while (i < start + n) {
+                var event = events.get(i % n);
+                float delta = event.phase - first.phase;
+                if ((delta < 0 ? delta + 1f : delta) > tolerance) break;
+                members.add(event);
+                i++;
+            }
+            result.add(new EventGroup(landing, first.phase, members));
+        }
     }
 
     static final float MIN_RATE = 0.35f;
@@ -26,8 +92,6 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
     static final float DRIFT_STRIDE_REFERENCE = 0.75f;
     /** 超速时允许步幅与步频共同分担的放大上限，缓解短步幅侧移片段的高频小碎步且保持不滑步。 */
     static final float MAX_STRIDE_SCALE = 1.50f;
-    /** 单次摆动预测允许外推的最大偏航转角（rad），避免瞬间角冲击外推多圈。 */
-    static final float MAX_PREDICT_TURN = (float) (Math.PI * 0.5);
 
     /**
      * @param groundSpeed 相对支撑面的平滑水平速率（m/s）
@@ -129,102 +193,21 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
     }
 
     /**
-     * 按剩余步相预测直线行走的落点。步频跟随速度时，根的剩余行程约等于整周期行程乘剩余相位。
-     * 到达倍率上下限时这个比例失效，按当前速度和剩余时间外推。
-     *
-     * @param foot 当前片段内的一只脚
-     * @param phase 本步动画采样后的归一化相位，范围 {@code [0, 1)}
-     * @param rate 该片段实际播放倍率
-     * @param yaw 控制器偏航（rad），零时面向世界 +Z
-     * @param vx 相对支撑面的世界 X 速度（m/s）
-     * @param vz 相对支撑面的世界 Z 速度（m/s）
-     * @param offset 输出相对于该步相对应的根质心的世界 X、Z 偏移（m），失败时保持原值
-     * @return 预计距落地的秒数。支撑期、静止或输入无效时返回 {@link Float#NaN}
-     */
-    public float predictLanding(Foot foot, float phase, float rate, float yaw, float vx, float vz, Vector2f offset) {
-        return predictLanding(foot, phase, rate, 1f, yaw, vx, vz, offset);
-    }
-
-    /**
-     * 按剩余步相与沿坡弧长倍率预测直线行走的落点。
-     * 在斜坡与楼梯上步频按 3D 沿坡速度推进，水平剩余行程相应除以 {@code pathScale}（即乘 {@code cos θ}）。
-     */
-    public float predictLanding(Foot foot, float phase, float rate, float pathScale, float yaw,
-                                float vx, float vz, Vector2f offset) {
-        return predictLanding(foot, phase, rate, pathScale, 1f, 0f, 0f, yaw, vx, vz, offset);
-    }
-
-    /**
-     * 按剩余步相、沿坡弧长倍率与步幅缩放预测直线行走的落点。
-     * 落地局部偏移以静立站位 {@code (restX, restZ)} 为中心按 {@code strideScale} 缩放，
-     * 保证步幅缩放时楼梯预测落点与实际脚落点一致。
-     */
-    public float predictLanding(Foot foot, float phase, float rate, float pathScale,
-                                float strideScale, float restX, float restZ,
-                                float yaw, float vx, float vz, Vector2f offset) {
-        return predictLanding(foot, phase, rate, pathScale, strideScale, restX, restZ,
-                yaw, 0f, vx, vz, offset);
-    }
-
-    /**
-     * 按剩余步相、沿坡弧长倍率、步幅缩放与绕 Y 轴角速度预测平面刚体运动的落点。
-     * <p>
-     * {@code yawRate}（rad/s，右转为正、左转为负，与 {@code yaw} 增向一致）非零时，
-     * 根位移按恒曲率圆弧积分外推，落地局部偏移按预计落地偏航 {@code yaw + yawRate × seconds} 旋转，
-     * 使弯道行走时外侧腿自然展长步幅、内侧腿自然收短步幅；{@code yawRate = 0} 时退化为直线预测。
-     */
-    public float predictLanding(Foot foot, float phase, float rate, float pathScale,
-                                float strideScale, float restX, float restZ,
-                                float yaw, float yawRate, float vx, float vz, Vector2f offset) {
-        if (!(phase >= 0f && phase < 1f && rate > 0f && pathScale >= 1f)
-                || !Float.isFinite(rate) || !Float.isFinite(pathScale) || !Float.isFinite(yaw)) {
-            return Float.NaN;
-        }
-        var stance = foot.stance();
-        float remaining = stance.landingPhase() - phase;
-        if (remaining < 0f) remaining += 1f;
-        if (remaining == 0f || remaining > 1f - stance.fraction()) return Float.NaN;
-        float speed = (float) Math.hypot(vx, vz);
-        float omega = Float.isFinite(yawRate) ? yawRate : 0f;
-        boolean hasLinear = speed > 0f && Float.isFinite(speed);
-        boolean hasTurn = Math.abs(omega) > 1e-4f;
-        if (!hasLinear && !hasTurn) return Float.NaN;
-
-        float s = Float.isFinite(strideScale) ? Math.clamp(strideScale, 0f, MAX_STRIDE_SCALE) : 1f;
-        float seconds = remaining * period / rate;
-        float turnAngle = Math.clamp(omega * seconds, -MAX_PREDICT_TURN, MAX_PREDICT_TURN);
-        float scale = !hasLinear ? 0f : rate <= MIN_RATE || rate >= MAX_RATE || Math.abs(s - 1f) > 1e-4f
-                ? seconds : remaining * stride() / (speed * pathScale);
-        var track = foot.samples();
-        var landing = track.get(Math.round(stance.landingPhase() * track.size()) % track.size());
-        float lx = Float.isFinite(restX) ? restX + s * (landing.x() - restX) : landing.x();
-        float lz = Float.isFinite(restZ) ? restZ + s * (landing.z() - restZ) : landing.z();
-        project(scale, turnAngle, vx, vz, yaw + turnAngle, lx, lz, offset);
-        return seconds;
-    }
-
-    /** 匀角速率的平面刚体积分。根目标把模型 -Z 对准控制器前方。 */
-    static void project(float seconds, float turnAngle, float vx, float vz, float futureYaw,
-                        float lx, float lz, Vector2f offset) {
-        float sinc = Math.abs(turnAngle) < 1e-4f ? 1f : (float) (Math.sin(turnAngle) / turnAngle);
-        float cosc = Math.abs(turnAngle) < 1e-4f ? 0f : (float) ((1.0 - Math.cos(turnAngle)) / turnAngle);
-        float rootDx = seconds * (vx * sinc - vz * cosc);
-        float rootDz = seconds * (vx * cosc + vz * sinc);
-        float sin = (float) Math.sin(futureYaw), cos = (float) Math.cos(futureYaw);
-        offset.set(rootDx - cos * lx + sin * lz,
-                rootDz - sin * lx - cos * lz);
-    }
-
-    /**
      * 一只脚的完整轨迹和从中推断的支撑期。
      *
      * @param hip 连接该腿的髋部挂点名，用于匹配装配中的腿
      * @param stance 低位回撤段，提供候选落地、离地相位和这只脚的自然速度
+     * @param contacts 按触地相位排序的全部支撑窗，stance 是调度使用的主窗口
      * @param samples 按时间排列的足端样本，第 i 点相位为 {@code i / samples.size()}，不重复末帧
      */
-    public record Foot(String hip, Stance stance, List<Sample> samples) {
+    public record Foot(String hip, Stance stance, List<Sample> samples, List<Stance> contacts) {
         public Foot {
             samples = List.copyOf(samples);
+            contacts = List.copyOf(contacts);
+        }
+
+        public Foot(String hip, Stance stance, List<Sample> samples) {
+            this(hip, stance, samples, List.of(stance));
         }
 
         /** 按归一化摆动进度重采样原片净空，消掉两端残余的触地误差。 */
@@ -252,9 +235,14 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
      * @param x 末端横向位置（m），向右为正
      * @param y 末端竖向位置（m），向上为正
      * @param z 末端纵向位置（m），向后为正
+     * @param soleY 支撑几何在根质心系的最低点（m），保留所有脚同时抬高的信息
      * @param clearance 本脚支撑形状最低点相对于同帧最低脚底的净空（m）
      */
-    public record Sample(float x, float y, float z, float clearance) {
+    public record Sample(float x, float y, float z, float clearance, float soleY) {
+        public Sample(float x, float y, float z, float clearance) {
+            this(x, y, z, clearance, y);
+        }
+
         public Sample(float x, float y, float z) {
             this(x, y, z, 0f);
         }

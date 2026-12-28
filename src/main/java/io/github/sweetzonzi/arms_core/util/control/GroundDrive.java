@@ -2,6 +2,8 @@ package io.github.sweetzonzi.arms_core.util.control;
 
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 
+import com.jme3.math.Vector3f;
+
 import java.util.List;
 
 /**
@@ -44,6 +46,24 @@ public final class GroundDrive {
      * @param holdSpeedBound {@code v_hold} 的上界（m/s），见 {@link ContactBudget#holdSpeedBound}
      */
     public record Plan(double forceAlong, double forceSide, double brakeMagnitude, double holdSpeedBound) {
+    }
+
+    /** 控制器与预测共用的地面驱动。输入方向是世界轴系下的单位向量，与身体偏航无关。 */
+    public static void driveForce(List<LegDriveAttr> legs, double[] weights, boolean moving, float dx, float dz,
+                           float vx, float vz, float slope, float scale, float dt, float mass, float friction,
+                           double load, float gravity, Vector3f out) {
+        float speed = moving ? 0f : (float) Math.hypot(vx, vz);
+        double along = moving ? (vx * dx + vz * dz) * slope : speed;
+        var plan = evaluate(legs, weights, moving, along, -vx * dz + vz * dx,
+                dt, mass, friction, load, gravity);
+        if (moving) {
+            float force = (float) plan.forceAlong() * scale;
+            float side = (float) plan.forceSide();
+            out.set(force * dx - side * dz, 0f, force * dz + side * dx);
+        } else {
+            float brake = speed > 0f ? (float) (plan.brakeMagnitude() / speed) : 0f;
+            out.set(-vx * brake, 0f, -vz * brake);
+        }
     }
 
     /**

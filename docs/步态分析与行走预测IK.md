@@ -1,6 +1,6 @@
 # 步态分析与行走预测 IK
 
-> **适用版本**　ARMS-Core `716bb96`。§3、§4、§5 的独立调速实验、§6.1、§6.2 和 §7 的历史读数保留各自的测量条件。后续方案见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §3–10。
+> **适用版本**　除 §6 的运行入口和录制字段外，本文描述 ARMS-Core `716bb96`。§6 的入口和字段对应 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §1–2。§3、§4、§5 的独立调速实验、§6.1、§6.2 和 §7 的历史读数保留各自的测量条件。后续方案见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §3–10。
 
 ## 1. 何时分析
 
@@ -68,21 +68,24 @@
 
 ## 6. 调速后的落点预测与录制
 
-`common/control/WalkStepPlan.java#predict` 在预计触地时刻求髋位，在随后的支撑中段附近选择站位。控制器平移按实测速度和行进方向变化外推，挂点按机身偏航旋转，两者分别处理。支撑前伸与预转受腿长和站距约束。`common/control/FootGaitCoordinator.java#retarget` 结合踏面、当前进度和可达性修正目标。
+`common/control/WalkStepPlan.java#predict` 在预计触地时刻求髋位，在随后的支撑中段附近选择站位。`common/control/WalkTrajectory.java#start` 从实速起算，按物理步积分驱动、制动和坡向力。行进意图按观测到的更新间隔变化，挂点按机身偏航旋转。各腿、预览和录制查询同一条轨迹。支撑前伸与预转受腿长和站距约束。`common/control/FootGaitCoordinator.java#retarget` 结合踏面、当前进度和可达性修正目标。
 
-`common/control/WalkFootprint.java#capture` 复制协调器状态，枚举当前支点、已起摆的在途目标和最多四次后续预测尝试。无有效踏面的预测可缺席。`common/control/LocomotionAssembly.java#debugWalkFootprints` 在同一物理步复用快照。客户端 F3+B 按需请求，服务端录制由 `common/debug/MechaTelemetry.java#footDiagnostic` 写入物理 CSV 的 `support_diag`。时间从取样物理步起算，物理脚位置在积分前读取。
+`common/control/WalkFootprint.java#capture` 复制协调器状态，枚举当前支点、已起摆的在途目标和最多四次后续预测尝试。无有效踏面的预测可缺席。`common/control/LocomotionAssembly.java#debugWalkFootprints` 在同一物理步复用快照。客户端 F3+B 按需请求，服务端录制由 `common/debug/MechaTelemetry.java#footDiagnostic` 写入物理 CSV 的 `support_diag`。时间从取样物理步起算。`foot_` 字段在积分前读取物理脚高度，`foot_post` 行在积分后读取物理脚位置。配对方法见 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §2。
 
 | 字段 | 含义 |
 | --- | --- |
+| `walk_origin` | 积分前参考根的世界 X、Z，单位 m |
+| `walk_forecast_100`、`walk_forecast_200`、`walk_forecast_400` | 对应毫秒后的单组预测位移 ΔX、ΔZ，单位 m |
+| `walk_pose_<髋挂点名>` | 积分前髋、IK 前、IK 后末端的三组世界 XYZ。未执行 IK 时末组三项可为 NaN |
 | `walk_rate` | 已进入正常播放的 WALK 片段倍率 |
 | `walk_phase` | 该片段归一化步相，范围 [0, 1) |
 | `walk_mark_<序号>` | 按到达时间排列的类型、髋挂点名、剩余秒数、世界 X、Y、Z、偏航弧度，以斜杠分隔。`SUPPORT` 为支点，`ACTIVE` 为在途目标，`FORECAST` 为试算落点 |
 | `landing_<髋挂点名>` | 该脚首个非支撑标记的秒数、世界 X、世界 Z，以斜杠分隔 |
 | `foot_<髋挂点名>` | IK 权重、关节权重、求解状态、基础动画 Y、目标 Y、解算 Y、物理 Y，以斜杠分隔。轮足末端 Y 为轮心高度 |
 
-本步没有对应字段时不沿用上一行。`common/control/MechaCharacter.java#walkPredictionVelocity` 在受支撑、非动态甲板、有移动输入且无跳跃或助推时接受非零实测水平速度，允许反向制动。松键后 `common/control/MechaCharacter.java#prepareLegs` 保留实速供收步使用。原地转向也可有预览。传送步不发布落点。
+本步没有对应字段时不沿用上一行。`common/control/MechaCharacter.java#walkPredictionVelocity` 在受支撑、非动态甲板、有移动输入且无跳跃或助推时接受非零实测水平速度，允许反向制动。松键后 `common/control/MechaCharacter.java#prepareLegs` 以实速为起点推演收步时的制动。原地转向也可有预览。传送步不发布落点。
 
-§6.1 与 §6.2 记录按剩余步相外推的直线实验。该算法见 `common/control/WalkCycle.java#predictLanding`，录制入口快照为 `src/main/java/io/github/sweetzonzi/arms_core/common/debug/MechaTelemetry.java:336 @ 946a9bf`。实验用落地相位差乘原周期再除以播放倍率得到余时，在匀速行程上叠加原片落地偏移。表中误差仅用于该方法。
+§6.1 与 §6.2 记录按剩余步相外推的直线实验。该算法的快照见 `src/main/java/io/github/sweetzonzi/arms_core/common/control/WalkCycle.java:176 @ 5bbfbb4`，录制入口快照为 `src/main/java/io/github/sweetzonzi/arms_core/common/debug/MechaTelemetry.java:336 @ 946a9bf`。实验用落地相位差乘原周期再除以播放倍率得到余时，在匀速行程上叠加原片落地偏移。表中误差仅用于该方法。
 
 ### 6.1 连续半砖回放
 
@@ -129,4 +132,4 @@
   - `common/control/WalkSwingPlanner.java#evaluateSoleHeight` 在 `|Δy| > 0.55 L` 时将上阶前凸截止点从 `0.45` 平滑过渡向 `0.85`（下阶起降点从 `0.35` 过渡向 `0.15`），由单级前凸自然退化为沿坡弦线，并叠加当前脚位及脚尖微前探的局部地形 `currentFloorY` 包络（末段 `u > 0.80` 收敛回预测落点），防止中段踢穿中间台阶棱角或前半程顶髋。
   - 抬脚净空、换层限速与髋部净空对腿长大于 `1 m` 的大机体按 `L` 等比例放大（`L <= 1 m` 保持标定基准）。
 
-常驻 GameTest `common/gametest/WalkCycleGameTest.java#walkSwingsOverStairs` 与 `common/gametest/WalkCycleGameTest.java#sprintSwingsOverMultiStepStairs` 分别验证普通腿在 4 级上行 + 4 级下行半砖楼梯（+2.0 m 再回 0.0 m）全程连续慢走与冲刺。检查控制器接地、身体高度连续性、沿坡倍率、支撑锁脚与越障抬脚。纯算法、尺度归一化与滞回单测见 `common/control/WalkSwingPlannerTest.java#stepUpLiftsEarlyToClearRiserAndLandsOnUpperTread` 与 `common/control/WalkCycleTest.java#handlesWrappedSwingAndRateLimits`。
+常驻 GameTest `common/gametest/WalkCycleGameTest.java#walkSwingsOverStairs` 与 `common/gametest/WalkCycleGameTest.java#sprintSwingsOverMultiStepStairs` 分别验证普通腿在 4 级上行 + 4 级下行半砖楼梯（+2.0 m 再回 0.0 m）全程连续慢走与冲刺。检查控制器接地、身体高度连续性、沿坡倍率、支撑锁脚与越障抬脚。纯算法、尺度归一化与滞回单测见 `common/control/WalkSwingPlannerTest.java#stepUpLiftsEarlyToClearRiserAndLandsOnUpperTread` 与 `common/control/WalkPredictionTest.java#uphillStrideIsMeasuredAlongTheSurfaceAndProjectedHorizontallyOnce`。

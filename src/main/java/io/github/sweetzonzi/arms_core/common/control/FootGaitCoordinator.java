@@ -93,6 +93,10 @@ final class FootGaitCoordinator {
         @Nullable WalkCycle.Foot track;
         final WalkSwingPlanner terrain = new WalkSwingPlanner();
 
+        float remaining() {
+            return (1f - progress) * duration;
+        }
+
         float heading() {
             if (mode != Mode.SWINGING) return plantedYaw;
             return plantedYaw + wrapAngle(targetYaw - plantedYaw) * smoothstep(progress);
@@ -186,6 +190,7 @@ final class FootGaitCoordinator {
         wasTravelling = plan.travelling();
 
         plan.measureStride(inputs);
+        plan.prepareTiming();
         int planted = 0, swinging = 0;
         for (int i = 0; i < count; i++) {
             var in = inputs.get(i);
@@ -390,7 +395,7 @@ final class FootGaitCoordinator {
                 st.contactBlend = Math.min(0.5f, 0.5f * (1f - span) / st.span);
                 // 切片后可能从摆动中段才开始迈步，给脚从旧支点追上原片留出时间。
                 st.releaseBlend = Math.min(0.5f, st.contactBlend + Math.max(0f, span - st.span) / st.span);
-                st.strideScale = plan.strideScale();
+                st.strideScale = plan.strideScale(st.span, st.duration);
             }
         } else if (angular > 0.35f && st.track != null) {
             // 大步转身的节奏由原片落地间隔限制，短小修正沿用按腿长缩放的时长。
@@ -459,7 +464,7 @@ final class FootGaitCoordinator {
         st.startGroundY += st.progress * (st.endGroundY - st.startGroundY);
         st.initialLift = (float) Math.max(0.0, st.targetTipY - in.tipAboveSole - st.startGroundY);
         st.plantedYaw = st.heading();
-        st.duration = Math.max(0.08f, (1f - st.progress) * st.duration);
+        st.duration = Math.max(0.08f, st.remaining());
         st.progress = st.contactBlend = 0f;
         st.track = null;
         st.terrain.onStance(st.clip, (float) st.startGroundY);
@@ -521,7 +526,7 @@ final class FootGaitCoordinator {
             return;
         }
         if (st.progress < WalkSwingPlanner.COMMIT_PROGRESS && in.hasRestOffset) {
-            retarget(in, st, (1f - st.progress) * st.duration, false, dt);
+            retarget(in, st, st.remaining(), false, dt);
             // 前半步探地不足仍有机会恢复原计划。过中点落点仍在预计髋后，就用余程收脚。
             if (st.contactBlend > 0f && st.progress >= 0.5f
                     && (st.endX - plan.landingHipX) * plan.landingVx + (st.endZ - plan.landingHipZ) * plan.landingVz < 0) {

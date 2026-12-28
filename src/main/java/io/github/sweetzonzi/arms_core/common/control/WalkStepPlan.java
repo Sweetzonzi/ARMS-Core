@@ -1,7 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
 import org.jetbrains.annotations.Nullable;
-import org.joml.Vector2f;
 
 import static io.github.sweetzonzi.arms_core.common.control.FootGaitCoordinator.*;
 
@@ -10,8 +9,11 @@ import static io.github.sweetzonzi.arms_core.common.control.FootGaitCoordinator.
  * 所有腿使用同一根运动预测，局部站位随预测朝向旋转，因而弯道的内外脚有不同的步长和落向。
  */
 final class WalkStepPlan {
-    private final Vector2f offset = new Vector2f();
     private @Nullable WalkCycle cycle;
+    // 按装配延迟分配。预览只读实时计划的同一条世界轨迹。
+    private WalkTrajectory path;
+
+    private float originTime, originX, originZ;
     private float phase, rate;
     // 两次转向输入之间，控制器实际行进方向的变化。身体追赶目标角度时可以保持直行。
     private float courseRate, sampleTime, sampleVx, sampleVz;
@@ -29,8 +31,14 @@ final class WalkStepPlan {
     double goalX, goalZ;
     float goalYaw;
 
+    WalkTrajectory trajectory() {
+        if (path == null) path = new WalkTrajectory();
+        return path;
+    }
+
     void clear() {
         cycle = null;
+        if (path != null) path.reset();
         phase = Float.NaN;
         moving = running = sampled = false;
         followTime = courseRate = sampleTime = sampleVx = sampleVz = 0f;
@@ -84,19 +92,20 @@ final class WalkStepPlan {
             cycle = fallback;
             phase = Float.NaN;
             rate = 1f;
-            return;
-        }
-        if (clip != null && Float.isFinite(clipPhase)) {
+        } else if (sampled) {
             cycle = clip;
             phase = clipPhase - (float) Math.floor(clipPhase);
             rate = Float.isFinite(playback) ? Math.max(WalkCycle.MIN_RATE, playback) : 1f;
         } else {
             if (cycle == null) cycle = fallback;
-            if (cycle == null) return;
-            double speed = Math.hypot(vx, vz) * (Float.isFinite(slope) ? Math.max(1f, slope) : 1f);
-            rate = running ? cycle.flightRate(speed) : cycle.playbackRate(speed);
-            phase = Float.isFinite(phase) ? (phase + dt * rate / cycle.period()) % 1f : 0f;
+            if (cycle != null) {
+                double speed = Math.hypot(vx, vz) * (Float.isFinite(slope) ? Math.max(1f, slope) : 1f);
+                rate = running ? cycle.flightRate(speed) : cycle.playbackRate(speed);
+                phase = Float.isFinite(phase) ? (phase + dt * rate / cycle.period()) % 1f : 0f;
+            }
         }
+        originTime = originX = originZ = 0f;
+        trajectory().start(vx, vz, courseRate, slope, cycle == null ? 0f : rate / cycle.period());
     }
 
     /**
@@ -147,20 +156,22 @@ final class WalkStepPlan {
         return Math.clamp(lead, -limit, limit);
     }
 
-    /** 只投影控制器观测值。调试推演用独立副本，时间从本帧起算，不累计浮点积分误差。 */
+    /** 预览只复制计划状态，沿本步轨迹查询未来的根、速度和相位。 */
     void projectInto(WalkStepPlan out, float seconds) {
         // 一次小幅输入只能证明有一个新朝向。至少再观测到一次同向更新才外推连续转身。
         boolean following = sustainedTurn && followingTurn();
         float limit = turnLimit * seconds;
         float turn = following ? turnAhead(seconds) : Math.clamp(turnError(), -limit, limit);
-        float arc = courseRate * seconds;
-        WalkCycle.project(seconds, arc, vx, vz, 0f, 0f, 0f, out.offset);
-        out.rootX = rootX + out.offset.x;
-        out.rootZ = rootZ + out.offset.y;
+        out.path = path;
+        out.originTime = originTime + seconds;
+        path.sample(out.originTime);
+        out.originX = path.offsetX;
+        out.originZ = path.offsetZ;
+        out.rootX = rootX + (out.originX - originX);
+        out.rootZ = rootZ + (out.originZ - originZ);
         out.yaw = wrapAngle(yaw + turn);
-        out.vx = (float) (vx * Math.cos(arc) - vz * Math.sin(arc));
-        out.vz = (float) (vx * Math.sin(arc) + vz * Math.cos(arc));
-        out.courseRate = courseRate;
+        out.vx = path.velocityX;
+        out.vz = path.velocityZ;
         out.turnLimit = turnLimit;
         out.followTime = following ? followTime : 0f;
         out.followDirection = followDirection;
@@ -172,8 +183,21 @@ final class WalkStepPlan {
         out.running = running;
         out.sampled = sampled;
         out.cycle = cycle;
-        out.phase = moving && cycle != null ? (phase + seconds / seconds(1f)) % 1f : phase;
+        out.phase = phase;
+        if (moving && cycle != null) {
+            out.phase = (phase + phaseAdvance(seconds)) % 1f;
+        }
         out.rate = rate;
+    }
+
+    /** 水平位移与实际落点规划共用本物理步的轨迹，单位 m。 */
+    void appendForecast(StringBuilder out) {
+        if (path == null || !path.started()) return;
+        out.append("|walk_origin=").append(rootX).append('/').append(rootZ);
+        for (int ms = 100; ms <= 400; ms *= 2) {
+            path.sample(ms / 1000f);
+            out.append("|walk_forecast_").append(ms).append('=').append(path.offsetX).append('/').append(path.offsetZ);
+        }
     }
 
     /** 原地连续转向转过两侧触发界限后，当前支撑脚必已超出容差。有限转向只推到目标角。 */
@@ -213,24 +237,40 @@ final class WalkStepPlan {
         return gap > 0f ? gap : gap + 1f;
     }
 
-    float strideScale() {
-        return cycle == null ? 1f : cycle.strideAtRate(Math.hypot(vx, vz), rate);
+    void prepareTiming() {
+        if (moving && cycle != null) path.timing(cycle, running, strideLimit);
+    }
+
+    float strideScale(float span, float duration) {
+        if (cycle == null || !(span > 0f && duration > 0f)) return 1f;
+        path.sample(originTime);
+        float start = path.distance;
+        path.sample(originTime + duration);
+        return cycle.strideAtRate((path.distance - start) / duration, span * cycle.period() / duration);
+    }
+
+    float phaseAdvance(float seconds) {
+        return path.phaseAt(originTime + seconds) - path.phaseAt(originTime);
     }
 
     float seconds(float gap) {
-        return gap * cycle.period() / rate;
+        return gap > 0f ? path.timeAt(path.phaseAt(originTime) + gap) - originTime : 0f;
     }
 
-    /** 每步积分当前倍率。发生换片或制动时从已有进度走完剩余部分。 */
+    /** 只用实际播放量推进本步。以轨迹上的剩余时间交接换片，避免把低速瞬时倍率冻结到落地。 */
     float advance(FootState st, float dt) {
         if (st.travel && moving && cycle == st.clip && st.track != null) {
-            st.duration = Math.max(0.08f, seconds(st.span));
+            float currentDuration = Math.max(0.08f, st.span * cycle.period() / rate);
+            float progress = Math.min(1f, st.progress + dt / currentDuration);
+            float left = 1f - progress;
+            if (left > 0f) st.duration = Math.max(0.08f, seconds(st.span * left) / left);
+            return progress;
         }
         return Math.min(1f, st.progress + dt / st.duration);
     }
 
     /**
-     * 选取承重中段的根位置作为下一站位。对行走按原片支撑长度外推，收步只补偿短时残速。
+     * 选取承重中段的根位置作为下一站位。对行走按原片支撑长度外推，收步沿制动轨迹预测。
      * 仅在升脚前及摆动前段更新，落地后世界锚点不再跟随根。
      */
     void predict(FootInput in, FootState st, float remaining) {
@@ -243,24 +283,23 @@ final class WalkStepPlan {
         landingVz = vz;
         if (!Double.isFinite(rootX) || !Double.isFinite(rootZ)) return;
         boolean travel = st.travel && moving;
-        float stance = 0f;
+        float landingTime = originTime + remaining;
+        float lead = remaining;
         if (travel && st.track != null && st.clip == cycle) {
-            stance = seconds(support(in, st.track));
+            float center = path.phaseAt(landingTime) + 0.5f * support(in, st.track);
+            lead = path.timeAt(center) - originTime;
         }
         float arrival = turnAhead(remaining);
-        float arc = travel ? courseRate * remaining : 0f;
-        float time = travel ? remaining : 0.5f * remaining;
-        WalkCycle.project(time, arc, vx, vz, 0f, 0f, 0f, offset);
-        float rootDx = offset.x, rootDz = offset.y;
+        trajectory().sample(landingTime);
+        float rootDx = path.offsetX - originX, rootDz = path.offsetZ - originZ;
         double hx = in.hipX - rootX, hz = in.hipZ - rootZ;
         landingHipX = rootX + rootDx + Math.cos(arrival) * hx - Math.sin(arrival) * hz;
         landingHipZ = rootZ + rootDz + Math.sin(arrival) * hx + Math.cos(arrival) * hz;
-        landingVx = (float) (vx * Math.cos(arc) - vz * Math.sin(arc));
-        landingVz = (float) (vx * Math.sin(arc) + vz * Math.cos(arc));
+        landingVx = path.velocityX;
+        landingVz = path.velocityZ;
         if (!in.hasRestOffset) return;
         // 站位前伸受腿长限制，只截取支撑的后续行程，不截短控制器到触地时的位移。
-        float lead = time + 0.5f * stance;
-        float speed = (float) Math.hypot(vx, vz);
+        float speed = (float) Math.hypot(landingVx, landingVz);
         if (travel && speed > 1e-4f) lead = Math.min(lead, remaining + 0.36f * in.chainLength / speed);
         float x = in.restOffsetX, z = in.restOffsetZ;
         // 质心离两足很远时，同样的转角会产生更大的扫掠。限制落地后的预转行程，
@@ -274,22 +313,27 @@ final class WalkStepPlan {
             // 沿实际行进方向，前伸从髋下算起，避免叠加静立时的脚尖偏移。
             float sin = (float) Math.sin(yaw), cos = (float) Math.cos(yaw);
             float hipX = (float) hx, hipZ = (float) hz;
-            float dx = (-cos * vx - sin * vz) / speed, dz = (sin * vx - cos * vz) / speed;
+            float dx = (-cos * landingVx - sin * landingVz) / speed;
+            float dz = (sin * landingVx - cos * landingVz) / speed;
             float bias = (x + cos * hipX + sin * hipZ) * dx + (z - sin * hipX + cos * hipZ) * dz;
             x -= dx * bias;
             z -= dz * bias;
         }
-        WalkCycle.project(lead, travel ? courseRate * lead : 0f, vx, vz, goalYaw, x, z, offset);
+        path.sample(originTime + lead);
+        float sine = (float) Math.sin(goalYaw), cosine = (float) Math.cos(goalYaw);
+        float offsetX = path.offsetX - originX - cosine * x + sine * z;
+        float offsetZ = path.offsetZ - originZ - sine * x - cosine * z;
         if (travel && speed > 1e-4f) {
             // 预测脚在着地瞬间相对于根的横向距离，内侧脚应给转弯留出余量。
             float landingYaw = yaw + arrival;
             float sin = (float) Math.sin(landingYaw), cos = (float) Math.cos(landingYaw);
-            float lateral = -cos * (offset.x - rootDx) - sin * (offset.y - rootDz);
+            float lateral = -cos * (offsetX - rootDx) - sin * (offsetZ - rootDz);
             float side = Math.signum(in.restOffsetX);
             float correction = side * Math.max(0f, Math.abs(in.restOffsetX) - side * lateral);
-            offset.add(-cos * correction, -sin * correction);
+            offsetX -= cos * correction;
+            offsetZ -= sin * correction;
         }
-        goalX = rootX + offset.x;
-        goalZ = rootZ + offset.y;
+        goalX = rootX + offsetX;
+        goalZ = rootZ + offsetZ;
     }
 }

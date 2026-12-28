@@ -30,6 +30,7 @@ import org.joml.Matrix4f;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -186,17 +187,64 @@ public final class LocomotionAssembly {
     private final List<FootGaitCoordinator.FootInput> walkInputs = new ArrayList<>();
     /** 最近一次在步行或停步收步中处于摆动/落稳的腿挂点名，供下次从 idle 起步对齐起始半周期。 */
     private @Nullable String lastSwungHip;
-    /** 加载期从 idle 提取的最低鞋底相对根高度，供原地转向时保持直立站高、不受 turn_* 屈膝帧拖低骨盆。 */
-    private volatile float idleLowestSoleY = Float.NaN;
     // 仅保留已发布素体的共享数据，值中没有部件、世界或物理对象。
     private static final Map<ArmsFrame, FrameGaitData> FRAME_GAIT_DATA =
             Collections.synchronizedMap(new IdentityHashMap<>());
-    private volatile Map<String, WalkCycle> walkCycles = Map.of();
+    // 同一素体共享曲线和接触事件，成员 UUID 与轨道归属只在本装配有效。
+    private record WalkBinding(FrameGaitData gait, Map<UUID, Map<String, Integer>> groups) {
+        static final WalkBinding EMPTY = new WalkBinding(FrameGaitData.EMPTY, Map.of());
+    }
+    private volatile WalkBinding walkBinding = WalkBinding.EMPTY;
 
     public static void clearFrameCycles() { FRAME_GAIT_DATA.clear(); }
 
     /** 按实际播放片段名查询，缺片或无法推断时没有条目。 */
-    public Map<String, WalkCycle> walkCycles() { return walkCycles; }
+    public Map<String, WalkCycle> walkCycles() { return walkBinding.gait.cycles(); }
+
+    /** 返回该成员的独占轨道到足索引的绑定。未出现的骨骼使用共享时钟。 */
+    public Map<String, Integer> walkTrackGroups(UUID part) {
+        return walkBinding.groups.getOrDefault(part, Map.of());
+    }
+
+    private Map<UUID, Map<String, Integer>> bindWalkTracks() {
+        if (root == null || feet.isEmpty()) return Map.of();
+        var groups = new HashMap<UUID, Map<String, Integer>>();
+        var parent = new HashMap<String, String>();
+        var hips = new HashMap<Integer, String>();
+        var model = root.subPart.part.modelController.getModel().getOrigin();
+        for (var bone : model.getBones().values()) parent.put(bone.getName(), bone.getParentName());
+        for (int i = 0; i < feet.size(); i++) {
+            var foot = feet.get(i);
+            if (!LocomotionMode.WALK.availableIn(foot.support.modes)) continue;
+            var locator = model.getLocators().get(foot.ik.hipName());
+            if (locator != null) hips.put(i, locator.getBone().getName());
+            // 受支持的腿部件只有一个独立末端。整件局部轨道（含附属装甲）跟随该腿。
+            var leg = foot.knee.subPart.part;
+            if (leg == root.subPart.part) continue;
+            var indices = new HashMap<String, Integer>();
+            for (var name : leg.getBones().keySet()) indices.put(name, i);
+            groups.put(leg.uuid, Map.copyOf(indices));
+        }
+        groups.put(root.subPart.part.uuid, WalkCycleLoader.exclusiveBranches(parent, hips));
+        return Map.copyOf(groups);
+    }
+
+    /**
+     * 仅在服务端录制时调用。物理步开始时的髋、IK 前足端和 IK 后足端都是世界坐标（m）。
+     * 比较积分后的实足与髋时，取下一物理步的髋，跳过传送和装配切换边界。
+     */
+    public void appendWalkForecast(StringBuilder out, List<FootSample> samples) {
+        footGait.plan.appendForecast(out);
+        for (int i = 0; i < Math.min(samples.size(), walkInputs.size()); i++) {
+            var in = walkInputs.get(i);
+            if (!in.available || !feet.get(i).ik.isWalkRequested()) continue;
+            var sample = samples.get(i);
+            out.append("|walk_pose_").append(in.hip).append('=')
+                    .append(in.hipX).append('/').append(in.hipY).append('/').append(in.hipZ).append('/')
+                    .append(in.animX).append('/').append(in.animY).append('/').append(in.animZ).append('/')
+                    .append(sample.solvedX()).append('/').append(sample.solvedY()).append('/').append(sample.solvedZ());
+        }
+    }
 
     /** 上一物理步的支撑行程对同一片段的步频约束。 */
     public float fitWalkRate(WalkCycle clip, double speed, float base) {
@@ -208,7 +256,7 @@ public final class LocomotionAssembly {
 
     /** 按加载期 {@code idle} 静立脚底高度计算的目标站高偏移（m），未采样时返回 NaN。 */
     float idleSupportOffsetY(float halfHeight) {
-        float low = idleLowestSoleY;
+        float low = walkBinding.gait.idleStand().lowestSoleY();
         return Float.isFinite(low) ? -halfHeight - low : Float.NaN;
     }
 
@@ -217,15 +265,18 @@ public final class LocomotionAssembly {
         try {
             var data = template == null ? buildGaitData()
                     : FRAME_GAIT_DATA.computeIfAbsent(template, ignored -> buildGaitData());
-            walkCycles = data.cycles();
-            idleLowestSoleY = data.idleStand().lowestSoleY();
+            var binding = new WalkBinding(data, bindWalkTracks());
+            clearGait();
             for (var foot : feet) {
                 var rest = data.idleStand().restOffsets().get(foot.ik.hipName());
                 if (rest != null) foot.ik.setRestOffset(rest.x, rest.y);
+                else foot.ik.setRestOffset(Float.NaN, Float.NaN);
             }
+            walkBinding = binding;
         } catch (RuntimeException error) {
-            walkCycles = Map.of();
-            idleLowestSoleY = Float.NaN;
+            clearGait();
+            for (var foot : feet) foot.ik.setRestOffset(Float.NaN, Float.NaN);
+            walkBinding = WalkBinding.EMPTY;
             ARMS.LOGGER.warn("无法绑定步态分析所需的腿部关节", error);
         }
     }
@@ -236,7 +287,7 @@ public final class LocomotionAssembly {
         for (var foot : feet) {
             if (!LocomotionMode.WALK.availableIn(foot.support.modes)) continue;
             var chain = foot.ik.bindChain(false);
-            if (chain == null) return FrameGaitData.EMPTY;
+            if (chain == null) continue;
             var shapes = new ArrayList<SupportShape>();
             for (var support : supports) {
                 if (support.node == foot.support.node && LocomotionMode.WALK.availableIn(support.modes)) {
@@ -309,7 +360,7 @@ public final class LocomotionAssembly {
         clearGait();
         walkInputs.clear();
         lastSwungHip = null;
-        walkCycles = Map.of();
+        walkBinding = WalkBinding.EMPTY;
         order = new Node[tree.order().size()];
         loadOrder = cyclic ? new Node[order.length] : order;
         loadCount = cyclic ? 0 : order.length;
@@ -387,6 +438,8 @@ public final class LocomotionAssembly {
 
     boolean hasFeet() { return !feet.isEmpty(); }
 
+    WalkTrajectory walkTrajectory() { return footGait.plan.trajectory(); }
+
     void prepareFeet(LegIk.Frame frame, boolean enabled) {
         stepFootprints = List.of();
         if (!enabled || frame.mode != LocomotionMode.WALK || (!frame.plant && !frame.walking)) {
@@ -421,8 +474,8 @@ public final class LocomotionAssembly {
             var plan = footGait.plan;
             plan.motion(frame.root.x, frame.root.z, frame.rootYaw, frame.walkVelocity.x,
                     frame.walkVelocity.z, frame.yawRate, frame.yaw, frame.steeringSpeed);
-            plan.rhythm(frame.walkCycle(), walkCycles.get("walk"), frame.walkPhase(), frame.walkRate(),
-                    frame.walkPathScale, frame.hasWalkPrediction, frame.running, frame.dt);
+            plan.rhythm(frame.walkCycle(), walkCycles().get("walk"), frame.walkPhase(), frame.walkRate(),
+                    frame.walkPathScale, frame.travelling, frame.running, frame.dt);
             footGait.advance(walkInputs, frame.dt, frame.ground);
             stepFootprints = null;
             if (footprintRequested) {

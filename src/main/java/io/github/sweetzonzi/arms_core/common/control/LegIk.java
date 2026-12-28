@@ -38,12 +38,12 @@ final class LegIk {
         LocomotionMode mode;
         @Nullable MechaAnimPresenter presenter;
         float ground, range, dt, yaw, rootYaw, yawRate, dx, dz, walkPathScale, walkClimbRate;
-        boolean plant, walking, hasWalkPrediction, acceptHeight, running;
+        boolean plant, walking, travelling, acceptHeight, running;
         float steeringSpeed;
 
         void begin(SubPart reference, PhysicsSpace space, GroundProbe probe, LocomotionMode mode,
                    float dt, float ground, float range, boolean plant, boolean walking,
-                   @Nullable MechaAnimPresenter presenter, boolean hasWalkPrediction,
+                   @Nullable MechaAnimPresenter presenter, boolean travelling,
                    float walkPathScale, float walkClimbRate,
                    boolean acceptHeight, float yaw) {
             height.begin();
@@ -51,7 +51,7 @@ final class LegIk {
             this.plant = plant;
             this.walking = walking;
             this.presenter = presenter;
-            this.hasWalkPrediction = hasWalkPrediction;
+            this.travelling = travelling;
             this.walkPathScale = Float.isFinite(walkPathScale) && walkPathScale >= 1f ? walkPathScale : 1f;
             this.walkClimbRate = Float.isFinite(walkClimbRate) ? walkClimbRate : 0f;
             this.acceptHeight = acceptHeight;
@@ -139,11 +139,9 @@ final class LegIk {
     private IKStatus result;
 
     void setRestOffset(float x, float z) {
-        if (Float.isFinite(x) && Float.isFinite(z)) {
-            restOffsetX = x;
-            restOffsetZ = z;
-            hasRestOffset = true;
-        }
+        hasRestOffset = Float.isFinite(x) && Float.isFinite(z);
+        restOffsetX = hasRestOffset ? x : 0f;
+        restOffsetZ = hasRestOffset ? z : 0f;
     }
 
     boolean isWalkRequested() {
@@ -321,7 +319,7 @@ final class LegIk {
         boolean planted = st.mode == FootGaitCoordinator.Mode.PLANTED;
         plantedContact = planted;
         targetY = (float) st.targetTipY;
-        evaluate = planted && !frame.hasWalkPrediction && frame.acceptHeight && jointWeight == 1f;
+        evaluate = planted && !frame.travelling && frame.acceptHeight && jointWeight == 1f;
         weight = blend(weight, true, frame.dt, planted ? FADE : WalkSwingPlanner.FADE_IN);
         if (weight == 0f) {
             release();

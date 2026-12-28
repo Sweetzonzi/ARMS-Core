@@ -45,6 +45,46 @@ final class WalkCycleLoader {
      */
     record Leg(LegIk ik, AssemblyIK.Chain chain, SubPart knee, List<LocomotionAssembly.SupportShape> shapes) {}
 
+    /**
+     * 标出通往各髋的独占分支，再让同一分支的子树继承归属。共享祖先和分支外的骨骼不入表。
+     * 单腿或多个不相交的根没有可证明的分叉点，此时只认挂点自身及其下游。
+     */
+    static Map<String, Integer> exclusiveBranches(Map<String, String> parent, Map<Integer, String> hips) {
+        var paths = new HashMap<String, Integer>();
+        hips.forEach((leg, bone) -> {
+            for (int depth = 0; bone != null && depth < parent.size(); depth++, bone = parent.get(bone)) {
+                paths.merge(bone, leg, (a, b) -> a.equals(b) ? a : -1);
+            }
+        });
+        var roots = new HashMap<String, Integer>();
+        hips.forEach((leg, hip) -> {
+            if (!leg.equals(paths.get(hip))) return;
+            String top = hip;
+            for (int depth = 0; depth < parent.size(); depth++) {
+                String next = parent.get(top);
+                if (next == null) {
+                    top = hip;
+                    break;
+                }
+                if (!leg.equals(paths.get(next))) break;
+                top = next;
+            }
+            roots.put(top, leg);
+        });
+        var groups = new HashMap<String, Integer>();
+        for (String bone : parent.keySet()) {
+            String node = bone;
+            for (int depth = 0; node != null && depth < parent.size(); depth++, node = parent.get(node)) {
+                Integer group = roots.get(node);
+                if (group != null) {
+                    groups.put(bone, group);
+                    break;
+                }
+            }
+        }
+        return Map.copyOf(groups);
+    }
+
     static Map<String, WalkCycle> load(SubPart root, List<Leg> legs) {
         var result = new HashMap<String, WalkCycle>();
         for (var name : CLIPS) {
@@ -203,7 +243,8 @@ final class WalkCycleLoader {
     private WalkCycle sample(SubPart root, List<Leg> legs, String name) {
         if (!bind(root, name, 0f)) return null;
         float period = clips.get(root.part).getOrigin().getAnimationLength();
-        for (var leg : legs) if (!bind(leg.knee, name, period)) return null;
+        boolean[] usable = new boolean[legs.size()];
+        for (int j = 0; j < legs.size(); j++) usable[j] = bind(legs.get(j).knee, name, period);
 
         var rootPose = new RootBonePose();
         var transform = new Matrix4f();
@@ -211,34 +252,46 @@ final class WalkCycleLoader {
         var rotation = new org.joml.Quaternionf();
         BiFunction<SubPart, String, KeyAnimData> pose = this::local;
         var samples = new WalkCycle.Sample[legs.size()][COUNT];
-        // 每帧先写各脚支撑形状最低 Y，等所有脚采完再原地换算相对净空。
         float[][] soleClearance = new float[legs.size()][COUNT];
         for (index = 0; index < COUNT; index++) {
             var r = rootPose.sample(root, bone -> local(root, bone)).getRotation();
-            float lowestSoleY = Float.POSITIVE_INFINITY;
+            if (dynamic) return null; // 所有腿都需要共享根的姿态。
             for (int j = 0; j < legs.size(); j++) {
+                if (!usable[j]) continue;
                 var leg = legs.get(j);
                 transform.rotation(rotation.set(r.getX(), r.getY(), r.getZ(), r.getW()));
                 leg.chain.composeAnimation(transform, pose);
-                if (dynamic || !transform.isFinite()) return null;
+                if (dynamic || !transform.isFinite()) {
+                    dynamic = false;
+                    usable[j] = false;
+                    continue;
+                }
                 leg.ik.transformTip(transform, tip);
                 float soleY = Float.POSITIVE_INFINITY;
                 for (var shape : leg.shapes) soleY = Math.min(soleY, shape.lowestY(transform));
-                if (!tip.isFinite() || !Float.isFinite(soleY)) return null;
-                samples[j][index] = new WalkCycle.Sample(tip.x, tip.y, tip.z);
-                soleClearance[j][index] = soleY;
-                lowestSoleY = Math.min(lowestSoleY, soleY);
+                if (!tip.isFinite() || !Float.isFinite(soleY)) {
+                    usable[j] = false;
+                    continue;
+                }
+                samples[j][index] = new WalkCycle.Sample(tip.x, tip.y, tip.z, 0f, soleY);
             }
-            for (var foot : soleClearance) foot[index] -= lowestSoleY;
+        }
+        // 整条腿采完才知道它是否可靠。不要让中途失效的腿影响前半段的参考平面。
+        for (int i = 0; i < COUNT; i++) {
+            float low = Float.POSITIVE_INFINITY;
+            for (int j = 0; j < legs.size(); j++) if (usable[j]) low = Math.min(low, samples[j][i].soleY());
+            if (!Float.isFinite(low)) return null;
+            for (int j = 0; j < legs.size(); j++) if (usable[j]) soleClearance[j][i] = samples[j][i].soleY() - low;
         }
 
         var feet = new ArrayList<WalkCycle.Foot>();
         float speed = 0f;
         float[] along = new float[COUNT];
         for (int j = 0; j < legs.size(); j++) {
+            if (!usable[j]) continue;
             for (int i = 0; i < COUNT; i++) {
                 var p = samples[j][i];
-                samples[j][i] = new WalkCycle.Sample(p.x(), p.y(), p.z(), soleClearance[j][i]);
+                samples[j][i] = new WalkCycle.Sample(p.x(), p.y(), p.z(), soleClearance[j][i], p.soleY());
                 // 无偏航的装配质心系里，前进沿 -Z，左移沿 -X。
                 along[i] = switch (name) {
                     case WALK_BACK, "combat_walk_back" -> p.z();
@@ -247,11 +300,12 @@ final class WalkCycleLoader {
                     default -> -p.z();
                 };
             }
-            var stance = GaitAnalysis.findStance(along, soleClearance[j], period);
-            if (stance == null) return null;
-            feet.add(new WalkCycle.Foot(legs.get(j).ik.hipName(), stance, List.of(samples[j])));
+            var contacts = GaitAnalysis.findStances(along, soleClearance[j], period);
+            var stance = GaitAnalysis.longest(contacts);
+            if (stance == null) continue;
+            feet.add(new WalkCycle.Foot(legs.get(j).ik.hipName(), stance, List.of(samples[j]), contacts));
             speed += stance.naturalSpeed();
         }
-        return new WalkCycle(period, speed / feet.size(), feet);
+        return feet.isEmpty() ? null : new WalkCycle(period, speed / feet.size(), feet);
     }
 }

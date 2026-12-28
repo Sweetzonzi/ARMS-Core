@@ -55,6 +55,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>列定义见 {@link #HEADER}。{@code role} 的取值：{@code controller}（控制器刚体）、
  * {@code anchor}（运动学锚点，仅服务端物理通道）、{@code sub}（核心 subPart 刚体）、
+ * {@code foot_post}（服务端积分后足端，{@code seq} 为装配物理步号，与支撑诊断的 {@code physics_step} 配对，
+ * {@code extra1} 为锁定标志，{@code extra2} 为轮半径）、
  * {@code sync_ctrl}（同步值）、{@code host}（宿主实体位置）、{@code sub_old}（零件渲染插值的起点）、
  * {@code sub_raw}（核心 subPart 自己的同步值，即它的网络真值）、
  * {@code pres_ctrl}（控制器呈现缓冲的右端，供宿主摆位与动画 LOD 使用）。速度列：控制器与核心刚体读刚体本身；
@@ -184,7 +186,7 @@ public final class MechaTelemetry {
                 appendRigid(session.physics, wall, nanos, tick, seq, session.side, "physics",
                         core.getAssemblyId(), "controller", "body", controller, dtText);
                 appendSupport(session.physics, wall, nanos, tick, seq, session.side,
-                        core.getAssemblyId(), controller, dt, warped, control);
+                        core.getAssemblyId(), controller, dt, warped, control, core.getPhysicsTickCount());
             }
             var physics = core.getBodyPhysics();
             if (physics != null) {
@@ -292,6 +294,22 @@ public final class MechaTelemetry {
                 extra1, "", "", "kinematic");
     }
 
+    /** 积分后的物理足。用装配 id 和 physics_step 与同一步积分前的 support 行配对。 */
+    public static void onFeetIntegrated(ArmsCore core) {
+        var session = serverSession;
+        if (session == null || !core.isAuthoritative()) return;
+        var control = core.getMechaControl();
+        if (control == null) return;
+        long step = core.getPhysicsTickCount();
+        long wall = System.currentTimeMillis(), nanos = System.nanoTime();
+        for (var foot : control.getLocomotion().footSamples()) {
+            append(session.physics, wall, nanos, core.getLevel().getGameTime(), step, session.side, "post",
+                    core.getAssemblyId(), "foot_post", foot.name(),
+                    new Vector3f(foot.physicalX(), foot.physicalY(), foot.physicalZ()), null, null, null,
+                    Boolean.toString(foot.locked()), format(foot.radius()), "", "", "physics_step=" + step);
+        }
+    }
+
     /**
      * 支撑诊断行（PRE、求解前）：x/y/z 分别是逻辑底部 controllerBottomY、支撑面 groundY、承重指令 minRootHeight；
      * vx 是本步将写入根约束的绝对下限 lastMinRootY，vy 是底部间隙 groundGap，vz 是姿态请求偏移 poseRootOffsetY。
@@ -299,7 +317,7 @@ public final class MechaTelemetry {
      * support_diag 记录探针路径、扫掠区间、原始/有效命中数、筛选计数、接地保留判据和最近有效命中。
      */
     private static void appendSupport(QueuedCsvWriter out, long wall, long nanos, long tick, long seq,
-                                      String side, UUID assembly, MechaCharacter controller, float dt, boolean warped, MechaControl control) {
+                                      String side, UUID assembly, MechaCharacter controller, float dt, boolean warped, MechaControl control, long physicsStep) {
         var root = control.getLocomotion().reference();
         float rootY = root == null ? Float.NaN : root.body.getPhysicsLocation(null).y;
         append(out, wall, nanos, tick, seq, side, "physics", assembly, "support", "state",
@@ -310,7 +328,7 @@ public final class MechaTelemetry {
                 controller.isSupported() + "/" + controller.isOnGround() + "/" + controller.isMinRootHeightValid(),
                 control.getCurrentLocomotionMode().name(),
                 format(dt), warped + "/" + controller.isSteppedUpThisStep(),
-                controller.getGroundProbeTrace().toCsv() + "|traction_legs=" + controller.getTractionLegCount()
+                controller.getGroundProbeTrace().toCsv() + "|physics_step=" + physicsStep + "|traction_legs=" + controller.getTractionLegCount()
                         + "|drop_extension=" + controller.getRequiredDropExtension()
                         + "|suspension_travel=" + controller.getDropSuspensionTravel()
                         + "|drive_extension=" + controller.getDriveExtension()
@@ -348,6 +366,7 @@ public final class MechaTelemetry {
         if (presenter.activeWalkCycle() != null) {
             result.append("|walk_rate=").append(presenter.getWalkRate()).append("|walk_phase=").append(presenter.walkPhase());
         }
+        locomotion.appendWalkForecast(result, samples);
         var marks = locomotion.debugWalkFootprints();
         long reported = 0;
         for (int i = 0; i < marks.size(); i++) {

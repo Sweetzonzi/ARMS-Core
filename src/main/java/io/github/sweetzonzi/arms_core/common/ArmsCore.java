@@ -931,6 +931,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         if (bodyPhysics != null) mechaControl.sampleBody();
         subsystemController.postPhysicsTick();
         partMap.values().forEach(AbstractPart::onPostPhysicsTick);
+        MechaTelemetry.onFeetIntegrated(this);
     }
 
     /** 主线程申请出生地形。身体入场前没有动态刚体参与求解。 */

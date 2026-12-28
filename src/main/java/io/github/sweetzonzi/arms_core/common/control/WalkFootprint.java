@@ -19,7 +19,7 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
         int count = Math.min(inputs.size(), MAX_MARKS - LOOKAHEAD);
         var preview = new FootGaitCoordinator();
         var feet = new ArrayList<FootInput>(count);
-        float[] next = new float[count];
+        float[] next = new float[count]; // 从当前时刻算起的起摆相位差
         Arrays.fill(next, Float.POSITIVE_INFINITY);
         float ready = 0f;
         int previous = live.lastSwungIndex();
@@ -32,7 +32,7 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
             var copy = preview.state(i);
             if (!source.available || st.mode == Mode.INACTIVE) continue;
             boolean active = st.mode == Mode.SWINGING;
-            float time = active ? (1f - st.progress) * st.duration : 0f;
+            float time = active ? st.remaining() : 0f;
             var mark = active
                     ? landing(i, Kind.ACTIVE, st, time, source.chainLength)
                     : new WalkFootprint(i, Kind.SUPPORT, st.targetX, st.targetGroundY, st.targetZ,
@@ -57,12 +57,12 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
                 float span = motion.swingSpan(in, track);
                 float gap = motion.untilLanding(in, track);
                 // 当前摆动已经有一个实线目标。下一次摆动不能早于它的触地时间。
-                float start = motion.seconds(gap - span);
-                if (active ? start < time : gap < MIN_SWING_FRACTION * span) {
-                    float period = motion.seconds(1f);
-                    start += period * Math.max(1f, (float) Math.ceil((time - start) / period));
+                float start = gap - span;
+                float free = motion.phaseAdvance(time);
+                if (active ? start < free : gap < MIN_SWING_FRACTION * span) {
+                    start += Math.max(1f, (float) Math.ceil(free - start));
                 }
-                next[i] = Math.max(0f, start);
+                next[i] = start;
             }
         }
 
@@ -74,8 +74,9 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
                     if (Float.isFinite(next[i]) && (leg < 0 || next[i] < next[leg])) leg = i;
                 }
                 if (leg < 0) break;
-                ready = next[leg];
-                next[leg] += motion.seconds(1f);
+                // 变速时相邻周期的秒数不同。事件按展开相位递增，逐次反查起摆时间。
+                ready = motion.seconds(next[leg]);
+                next[leg] += 1f;
                 motion.projectInto(preview.plan, ready);
                 projectFoot(motion, preview.plan, inputs.get(leg), feet.get(leg), ready);
             } else {

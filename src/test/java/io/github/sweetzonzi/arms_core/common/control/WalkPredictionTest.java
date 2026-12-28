@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
+import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis.Stance;
 import org.junit.jupiter.api.Test;
 
@@ -175,18 +176,97 @@ class WalkPredictionTest {
     }
 
     @Test
+    void uphillStrideIsMeasuredAlongTheSurfaceAndProjectedHorizontallyOnce() {
+        var p = gait.plan;
+        float scale = (float) Math.sqrt(2.0);
+        p.motion(0, 0, 0, 0, 2f / scale, 0, 0, 0);
+        p.rhythm(clip(2), null, 0.75f, 1f, scale, true, false, DT);
+        var st = gait.state(0);
+        st.travel = true;
+        st.clip = p.cycle();
+        st.track = p.track(feet.getFirst());
+        float span = p.untilLanding(feet.getFirst(), st.track);
+        float seconds = p.seconds(span);
+        assertEquals(0.25f, seconds, 1e-6f);
+        assertEquals(1f, p.strideScale(span, seconds), 1e-6f);
+        p.predict(feet.getFirst(), st, seconds);
+        assertEquals(0.5f / scale, p.landingHipZ, 1e-6f);
+        assertEquals(1.1f / scale, p.goalZ, 1e-6f);
+    }
+
+    @Test
+    void steeringLimitCapsSnapTurnAtActualReachableYaw() {
+        var p = gait.plan;
+        p.motion(0, 0, 0, 0, 0, 20f, HALF_PI, 1f);
+        p.rhythm(null, null, 0, 1, 1, false, false, DT);
+        var st = gait.state(0);
+        p.predict(feet.getFirst(), st, 0.25f);
+        assertEquals(0.25f, p.goalYaw, 1e-6);
+        assertEquals(0.2 * Math.cos(0.25), p.goalX, 1e-6);
+        assertEquals(0.2 * Math.sin(0.25), p.goalZ, 1e-6);
+    }
+
+    @Test
+    void outerFootTravelsFurtherOnMirroredCurves() {
+        double[] distances = new double[2];
+        for (int direction : new int[]{-1, 1}) {
+            var p = new WalkStepPlan();
+            var cycle = clip(2);
+            for (int i = -2; i <= 0; i++) {
+                float a = direction * i * 0.05f;
+                p.motion(0, 0, a, -2f * (float) Math.sin(a), 2f * (float) Math.cos(a), direction, a, 2);
+                p.rhythm(cycle, null, 0f, 1f, 1f, true, false, 0.05f);
+            }
+            for (int i = 0; i < 2; i++) {
+                var in = feet.get(i);
+                var st = new FootState();
+                st.travel = true;
+                st.clip = p.cycle();
+                st.track = p.track(in);
+                p.predict(in, st, 0.25f);
+                double distance = Math.hypot(p.goalX - in.restX, p.goalZ - in.restZ);
+                if (direction == -1) distances[i] = distance;
+                else assertEquals(distances[1 - i], distance, 1e-5);
+            }
+        }
+        assertTrue(distances[1] > distances[0]);
+    }
+
+    @Test
+    void invalidStateCannotPublishAFictitiousMotionOrPhase() {
+        var p = gait.plan;
+        p.motion(0, 0, Float.NaN, Float.NaN, Float.POSITIVE_INFINITY, 0, Float.NaN, 0);
+        p.rhythm(null, null, Float.NaN, Float.NaN, 1f, false, false, DT);
+        gait.advance(feet, DT, 0);
+        assertTrue(WalkFootprint.capture(gait, feet).stream().allMatch(mark -> mark.kind() == SUPPORT));
+        assertEquals(0, p.phaseAdvance(1f));
+        var future = new WalkStepPlan();
+        p.projectInto(future, 0.4f);
+        assertEquals(0, future.rootX);
+        assertEquals(0, future.rootZ);
+        var diagnostic = new StringBuilder();
+        p.clear();
+        p.appendForecast(diagnostic);
+        assertTrue(diagnostic.isEmpty());
+    }
+
+    @Test
     void samplingDoesNotAdvanceOrModifyLiveState() {
         var other = new FootGaitCoordinator();
         var clip = clip(1);
+        var drives = List.of(new LegDriveAttr(900, 900, 2, 4, 8, 1, 500, 0));
+        double[] gears = {1, 0, 0};
         for (int i = 0; i < 210; i++) {
             float z = i * DT;
             for (var in : feet) in.hipZ = in.animZ = in.restZ = z;
             for (var c : List.of(gait, other)) {
+                c.plan.trajectory().drive(drives, gears, 0, true, 0, 1, 1, 1, DT, 100, 1, 981, 9.81f, 0, 0, 0, 0);
                 c.plan.motion(0, z, 0, 0, 1, 0, 0, 2);
                 c.plan.rhythm(clip, null, z, 1, 1, true, false, DT);
                 c.advance(feet, DT, 0);
             }
             var marks = WalkFootprint.capture(gait, feet);
+            gait.plan.appendForecast(new StringBuilder());
             assertEquals(marks, WalkFootprint.capture(gait, feet));
             assertEquals(other.plan.goalX, gait.plan.goalX);
             assertEquals(other.plan.goalZ, gait.plan.goalZ);

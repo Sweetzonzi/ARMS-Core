@@ -58,14 +58,20 @@ public final class GearResponse {
      * @return 递推后的权重
      */
     public static double[] step(double[] weights, double alpha, int targetIndex) {
+        double[] next = zeroWeights();
+        stepInto(weights, alpha, targetIndex, next);
+        return next;
+    }
+
+    /** 预测可原地递推自己的权重副本，每个分量只读取对应的旧值。 */
+    public static void stepInto(double[] weights, double alpha, int targetIndex, double[] next) {
         requireWeights(weights);
+        requireWeights(next);
         requireGearIndex(targetIndex);
-        double[] next = new double[weights.length];
         for (int gear = 0; gear < weights.length; gear++) {
             double target = gear == targetIndex ? 1.0 : 0.0;
             next[gear] = (1.0 - alpha) * weights[gear] + alpha * target;
         }
-        return next;
     }
 
     /**
