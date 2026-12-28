@@ -7,17 +7,17 @@
   "axes": {
     "XR": {
       "spring": true,
-      "max_force": 1200,
+      "max_force": 12000,
       "max_speed": 900
     },
     "YR": {
       "spring": true,
-      "max_force": 1000,
+      "max_force": 10000,
       "max_speed": 900
     },
     "ZR": {
       "spring": true,
-      "max_force": 1000,
+      "max_force": 10000,
       "max_speed": 900
     }
   }

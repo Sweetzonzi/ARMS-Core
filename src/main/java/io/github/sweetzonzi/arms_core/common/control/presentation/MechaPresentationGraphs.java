@@ -39,13 +39,12 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  * 节点名取自它要播的动画语义，不取 gait 名：动画数量少于 gait 数量，两者不是一一对应。
  * <p>
  * <b>条件优先级</b>：STAND 优先选择 DRIVE 落地收腿，着地和残余滑行同帧成立时
- * 先播放收腿动作。其余地面选片由模式和 gait one-hot 决定；待机边在活跃节点上还要求 gait 回到 IDLE。
+ * 先播放收腿动作。其余地面选片由模式和 gait one-hot 决定。同模式内从移动切回待机要求 gait 回到 IDLE。
  * AIR / WATER / CROUCH 的活跃态条件覆盖各自姿态的状态。
  *
  * <h3>未映射的 gait</h3>
- * 姿态机对 {@code DODGE} / {@code STUN} / {@code HARD_LAND} 不设节点。它们期间 gait 的其余
- * one-hot 全为假，所在机器的活跃节点没有任何出边成立，于是停在原节点继续播循环动画；这是
- * 「没有出边」的自然结果，不是兜底逻辑。三者的时长由逻辑层常量界定，表现层不重复计时。
+ * 姿态机对 {@code DODGE} / {@code STUN} / {@code HARD_LAND} 不设节点。同模式内保留当前循环动画，
+ * 切换模式时使用目标模式的待机动画。三者的时长由逻辑层常量界定，表现层不重复计时。
  *
  * @author Sweetzonzi
  */
@@ -106,7 +105,7 @@ public final class MechaPresentationGraphs {
     private static StateMachineGraph dodge() {
         var states = new LinkedHashMap<String, StateCondition>();
         StateCondition walk = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.WALK);
-        // SKIM 沿用原有的行驶闪避。非地面模式由 dodgeDirection 排除。
+        // SKIM 与 DRIVE 共用行驶闪避。非地面模式由 dodgeDirection 排除。
         for (String prefix : List.of("", "drive_")) {
             var mode = prefix.isEmpty() ? walk : walk.not();
             states.put(prefix + "dash_F", all(mode, dodging(DodgeDirection.FORWARD)));
@@ -182,7 +181,9 @@ public final class MechaPresentationGraphs {
                     if (target.equals(name)) continue;
                     StateCondition condition = transition.getCondition();
                     if (!name.equals("drive_jump_end") && (target.endsWith("_idle") || target.equals("idle"))) {
-                        condition = all(condition, isTrue(IS_IDLE));
+                        // WALK 没有滑行片段。交接时若本模式没有匹配步态，必须离开另一模式的动画。
+                        condition = all(condition, new SimpleVariableCondition(v ->
+                                v.get(IS_IDLE) || v.get(LOCOMOTION_MODE) != mode));
                     }
                     edges.add(new StateTransition(null, target, condition));
                 }

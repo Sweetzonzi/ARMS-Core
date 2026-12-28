@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.util.control;
 
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -42,6 +43,19 @@ class GearResponseTest {
         double[] weights = GearResponse.step(new double[]{0.5, 0.5, 0.0}, 0.5, 2);
         assertArrayEquals(new double[]{0.25, 0.25, 0.5}, weights, 1e-12);
         assertEquals(1.0, weights[0] + weights[1] + weights[2], 1e-12);
+    }
+
+    @Test
+    void unavailableGearsStopContributingWithoutBoostingOtherWeights() {
+        var leg = new LegDriveAttr(600, 600, 0, 10, 0, 0, 600, 0, Gait.JOG.bit());
+        double[] weights = {0.2, 0.5, 0.3};
+        assertEquals(192, GearResponse.blendedForce(List.of(leg), weights, 6), 1e-9);
+        GearResponse.retainGears(weights, Gait.JOG.bit());
+        assertArrayEquals(new double[]{0, 0.5, 0}, weights);
+        GearResponse.retainGears(weights, Gait.ALL_GEARS);
+        assertArrayEquals(new double[]{0, 0.5, 0}, weights);
+        GearResponse.retainGears(weights, 0);
+        assertArrayEquals(GearResponse.zeroWeights(), weights);
     }
 
     @Test

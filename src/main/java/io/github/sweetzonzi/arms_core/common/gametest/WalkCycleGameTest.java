@@ -44,6 +44,55 @@ public final class WalkCycleGameTest {
         helper.succeed();
     }
 
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
+    public static void m18FootAndWheelShareOneWalkPhasePerLeg(GameTestHelper helper) {
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
+                ResourceLocation.parse("arms_core:m18_exosuit"), new Transform());
+        try {
+            var assembly = core.getMechaControl().getLocomotion();
+            var hips = assembly.walkHips();
+            var feet = assembly.footSamples();
+            var walk = assembly.walkCycles().get("walk");
+            var legs = core.getTopology().nodes().stream().filter(p -> p.subParts.containsKey("foot")).toList();
+            helper.assertTrue(legs.size() == 2 && hips.size() == 2 && !hips.getFirst().equals(hips.getLast())
+                            && feet.size() == 2 && feet.stream().allMatch(f -> f.radius() == 0f),
+                    "每条 M18 腿应只绑定一个脚掌盒，独立轮子不占步行相位 " + hips);
+            helper.assertTrue(walk != null && walk.feet().size() == 2 && walk.naturalSpeed() > 0f,
+                    "M18 需要沿髋、膝、踝采样两条有效步行轨迹");
+            var root = core.getRootSubPart();
+            var tree = core.getTopology().joints().rootedAt(root);
+            for (int i = 0; i < legs.size(); i++) {
+                var leg = legs.get(i);
+                var foot = tree.uniquePath(leg.subParts.get("foot"));
+                var wheel = tree.uniquePath(leg.subParts.get("wheel"));
+                helper.assertTrue(foot.size() == 3 && wheel.size() == 3
+                                && foot.getLast().parent == wheel.getLast().parent,
+                        "M18 脚掌和轮子应分别连接到同一小腿");
+                String hip = foot.getFirst().incoming.drive().attr.locatorName;
+                String ankle = foot.getLast().incoming.drive().attr.locatorName;
+                var hipBone = root.part.modelController.getModel().getOrigin().getLocators().get(hip).getBone();
+                var ankleBone = leg.modelController.getModel().getOrigin().getLocators().get(ankle).getBone();
+                var sampled = walk.feet().get(i);
+                helper.assertTrue(hip.equals(hips.get(i)) && hip.equals(feet.get(i).name())
+                                && hip.equals(sampled.hip()) && !sampled.samples().isEmpty()
+                                && assembly.walkTrackGroups(root.part.uuid).getOrDefault(hipBone.getName(), -1) == i
+                                && assembly.walkTrackGroups(leg.uuid).getOrDefault(ankleBone.getName(), -1) == i,
+                        "安装序、相位表、髋踝轨道和原片脚掌轨迹应一一对应 " + hip);
+            }
+            helper.assertTrue(assembly.gaitMask(LocomotionMode.WALK) == (Gait.CREEP.bit() | Gait.JOG.bit())
+                            && assembly.gaitMask(LocomotionMode.DRIVE) == Gait.ALL_GEARS,
+                    "M18 步行提供慢走和常速，轮驱提供三档");
+            for (var leg : legs) leg.subParts.get("foot").setDestroyed();
+            helper.assertTrue(assembly.refresh() == LocomotionMode.DRIVE.bit() && assembly.walkingLegs().isEmpty()
+                            && assembly.gaitMask(LocomotionMode.WALK) == 0
+                            && assembly.gaitMask(LocomotionMode.DRIVE) == Gait.ALL_GEARS,
+                    "双脚损坏应单独撤销步行动力，轮子仍可驱动");
+        } finally {
+            core.disposeBody();
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 1000)
     public static void walkRateFollowsClipWithoutRestarting(GameTestHelper helper) {
         var level = helper.getLevel();

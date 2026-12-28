@@ -5,6 +5,7 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.machine_max.common.mech.part.attr.VariantAttr;
 
@@ -34,21 +35,36 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
     private static final Codec<Float> FORCE = Codec.floatRange(0f, Float.MAX_VALUE);
     private static final Codec<Float> SPEED = Codec.floatRange(Float.MIN_VALUE, Float.MAX_VALUE);
 
+    /** 零只表示字段缺省。显式速度经 {@link LocomotionAttr#SPEED} 校验，编码时所有正值都写回。 */
+    private record GroundSpeeds(float walk, float jog, float sprint) {
+        static final MapCodec<GroundSpeeds> CODEC = RecordCodecBuilder.<GroundSpeeds>mapCodec(i -> i.group(
+                SPEED.optionalFieldOf("walk_speed", 0f).forGetter(GroundSpeeds::walk),
+                SPEED.optionalFieldOf("jog_speed", 0f).forGetter(GroundSpeeds::jog),
+                SPEED.optionalFieldOf("sprint_speed", 0f).forGetter(GroundSpeeds::sprint)
+        ).apply(i, GroundSpeeds::new)).validate(s -> s.mask() == 0
+                ? DataResult.error(() -> "walk 或 drive 至少需要声明一项 walk_speed、jog_speed 或 sprint_speed")
+                : DataResult.success(s));
+
+        int mask() {
+            return (walk > 0f ? Gait.CREEP.bit() : 0) | (jog > 0f ? Gait.JOG.bit() : 0)
+                    | (sprint > 0f ? Gait.SPRINT.bit() : 0);
+        }
+    }
+
     /** 两种模式共用平铺字段。制动力跟随本件解析出的最大力，显式零允许松键滑行。 */
     private static MapCodec<LegDriveAttr> legFields(LegDriveAttr defaults, MapCodec<Float> liftPower) {
         return RecordCodecBuilder.mapCodec(i -> i.group(
                 FORCE.optionalFieldOf("max_force", defaults.maxForce()).forGetter(LegDriveAttr::maxForce),
                 FORCE.optionalFieldOf("drag_limit", defaults.dragLimit()).forGetter(LegDriveAttr::dragLimit),
-                SPEED.optionalFieldOf("walk_speed", defaults.walkSpeed()).forGetter(LegDriveAttr::walkSpeed),
-                SPEED.optionalFieldOf("jog_speed", defaults.jogSpeed()).forGetter(LegDriveAttr::jogSpeed),
-                SPEED.optionalFieldOf("sprint_speed", defaults.sprintSpeed()).forGetter(LegDriveAttr::sprintSpeed),
+                GroundSpeeds.CODEC.forGetter(leg -> new GroundSpeeds(leg.walkSpeed(), leg.jogSpeed(), leg.sprintSpeed())),
                 Codec.floatRange(0f, 1f).optionalFieldOf("brake_assist", defaults.brakeAssist())
                         .forGetter(LegDriveAttr::brakeAssist),
                 FORCE.optionalFieldOf("brake_force").forGetter(leg -> leg.brakeForce() == leg.maxForce()
                         ? Optional.empty() : Optional.of(leg.brakeForce())),
                 liftPower.forGetter(LegDriveAttr::liftPower)
-        ).apply(i, (force, drag, walk, jog, sprint, assist, brake, lift) ->
-                new LegDriveAttr(force, drag, walk, jog, sprint, assist, brake.orElse(force), lift)));
+        ).apply(i, (force, drag, speeds, assist, brake, lift) ->
+                new LegDriveAttr(force, drag, speeds.walk, speeds.jog, speeds.sprint, assist,
+                        brake.orElse(force), lift, speeds.mask())));
     }
 
     public record Walk(List<String> supports, LegDriveAttr leg) {
@@ -190,7 +206,7 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
         return DataResult.success(attr);
     });
 
-    /** 旧列表只参与读取。每个声明 walk 的部件提供一份默认腿参数。 */
+    /** 列表格式只参与读取，步行和行驶各自采用三档齐备的默认参数。 */
     public static final MapCodec<LocomotionAttr> FIELDS = Codec.mapPair(CODEC.optionalFieldOf("locomotion"),
             LocomotionMode.CODEC.listOf().optionalFieldOf("locomotion_modes")).flatXmap(pair -> {
         var legacy = pair.getSecond();

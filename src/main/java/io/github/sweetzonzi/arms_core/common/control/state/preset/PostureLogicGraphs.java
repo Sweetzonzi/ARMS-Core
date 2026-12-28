@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.common.control.state.preset;
 
 import cn.solarmoon.spark_core.state_machine.graph.*;
 import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
 
@@ -115,6 +116,8 @@ public final class PostureLogicGraphs {
     private static final StateAction SET_POSTURE_PRONE   = MechaStateActions.postureFlags(Posture.PRONE);
     private static final StateAction SET_POSTURE_RIDING  = MechaStateActions.postureFlags(Posture.RIDING);
     private static final StateAction SET_POSTURE_RAGDOLL = MechaStateActions.postureFlags(Posture.RAGDOLL);
+    // 没有步态子图的姿态必须主动结束驱动，让宿主冲刺标记和下行步态同步清零。
+    private static final StateAction STOP_GAIT = MechaStateActions.gaitWithModifier(Gait.IDLE, 0f);
 
     // ═══════════════════════════════════════════════
     // 空列表复用
@@ -230,7 +233,7 @@ public final class PostureLogicGraphs {
                         new StateTransition(null, Posture.RAGDOLL.molangName(), COND_IS_DEAD),
                         new StateTransition("dismount", Posture.STAND.molangName(), StateCondition.True.INSTANCE)
                 ),
-                List.of(SET_POSTURE_RIDING),
+                List.of(SET_POSTURE_RIDING, STOP_GAIT),
                 NO_ACTIONS,
                 NO_SUBGRAPHS
         );
@@ -239,7 +242,7 @@ public final class PostureLogicGraphs {
         StateNode ragdollNode = new StateNode(
                 Posture.RAGDOLL.molangName(),
                 NO_TRANSITIONS,
-                List.of(SET_POSTURE_RAGDOLL),
+                List.of(SET_POSTURE_RAGDOLL, STOP_GAIT),
                 NO_ACTIONS,
                 NO_SUBGRAPHS
         );

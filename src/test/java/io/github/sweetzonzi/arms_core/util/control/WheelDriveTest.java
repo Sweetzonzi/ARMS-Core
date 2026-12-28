@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.util.control;
 
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -60,6 +61,18 @@ class WheelDriveTest {
         assertEquals(WheelDrive.Plan.ZERO, plan(List.of(LEFT), 0, 1, 0));
         assertEquals(new WheelDrive.Plan(350, 70), plan(List.of(LEFT), 1, 1, 0));
         assertEquals(new WheelDrive.Plan(-450, 90), plan(List.of(RIGHT), 0, 0, 5));
+    }
+
+    @Test
+    void singleGearWheelIgnoresOtherCurvesAndStillBrakes() {
+        var slow = new LegDriveAttr(350, 100, 3, 0, 0, 1, 450, 0, Gait.CREEP.bit());
+        var legs = List.of(new WheelDrive.Leg(slow, 0));
+        assertEquals(0, plan(legs, 1, 0, 0).force());
+        assertEquals(0, plan(legs, 1, 0, 20).force());
+        var drive = WheelDrive.evaluate(legs, new double[]{0.5, 0.5, 0},
+                1, 0, 1.5, 0, 1, 100, 0.01, 1, 1000);
+        assertEquals(0.5 * 350 * 0.75, drive.force(), 1e-9);
+        assertTrue(plan(legs, 0, 0, 1).force() < 0);
     }
 
     @Test

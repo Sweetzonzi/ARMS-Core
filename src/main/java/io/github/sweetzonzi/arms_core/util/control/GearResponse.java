@@ -14,7 +14,7 @@ import java.util.List;
  * <p>一阶响应用按步长算的精确离散系数 {@code α = 1 − exp(−dt/τ)}，权重按
  * {@code w_g ← (1−α)·w_g + α·[g=h]} 递推；权重恒非负、总和不超过 1。
  *
- * <p>三个档位按 {@link #GEARS} 的顺序索引，与 {@link LegDriveAttr} 的三个空载速度一一对应。
+ * <p>权重始终按 {@link #GEARS} 的顺序索引。部件仅在自己声明的档位上贡献推力和反拖。
  *
  * @author Sweetzonzi
  */
@@ -47,6 +47,15 @@ public final class GearResponse {
     /** 全零权重：从静止起步时的初始状态，出力自本步开始逐渐建立。 */
     public static double[] zeroWeights() {
         return new double[GEARS.size()];
+    }
+
+    /** 切换模式或失去驱动件时，就地清空不可用档的响应。保留档位按原权重继续递推。 */
+    public static void retainGears(double[] weights, int mask) {
+        requireWeights(weights);
+        if (mask == Gait.ALL_GEARS) return;
+        for (int gear = 0; gear < weights.length; gear++) {
+            if ((mask & GEARS.get(gear).bit()) == 0) weights[gear] = 0.0;
+        }
     }
 
     /**

@@ -21,6 +21,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
+import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
 import io.github.sweetzonzi.arms_core.util.control.GearResponse;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
@@ -687,6 +688,10 @@ public class MechaControl {
         float safeDt = Math.max(dt, 1.0e-6f);
         int available = refreshAvailableLocomotionModes();
         variables.set(LOCOMOTION_MODES, available);
+        if (locomotion.isBound()) {
+            variables.set(WALK_GEARS, locomotion.gaitMask(LocomotionMode.WALK));
+            variables.set(DRIVE_GEARS, locomotion.gaitMask(LocomotionMode.DRIVE));
+        }
         // 活跃姿态先消费步态意图，动力学与方向投影交由本步选中的模式。
         var previous = getCurrentLocomotionMode();
         boolean mobile = previous.availableIn(available);
@@ -775,13 +780,12 @@ public class MechaControl {
      */
     private void writeStateInputs(boolean mobile, MechaConditionSnapshot snap) {
         var move = snap.moveWorld();
-        boolean driving = getCurrentLocomotionMode() == LocomotionMode.DRIVE;
-        // 纯差速原地转向维持双轮着地的待机姿态，横向输入仍可供表现层读取。
-        boolean hasInput = driving && snap.facingWorld().present()
-                ? DriveIntent.manualThrottle(move, snap.facingWorld()) != 0 : move.present();
-        variables.set(TRY_SPRINT, mobile && snap.trySprint());
+        // 同一物理步可能交接模式，保留原始方向与行驶时的纯转向判据。
+        variables.set(HAS_INPUT, move.present());
+        variables.set(DRIVE_STEERING_ONLY, move.present() && snap.facingWorld().present()
+                && DriveIntent.manualThrottle(move, snap.facingWorld()) == 0);
+        variables.set(TRY_SPRINT, snap.trySprint());
         variables.set(StateVariableKeys.IS_DEAD, snap.isDead());
-        variables.set(HAS_INPUT, mobile && hasInput);
         boolean hovering = getCurrentLocomotionMode() == LocomotionMode.HOVER;
         variables.set(HOVER_LANDED, hovering && snap.tryCrouch() && !snap.jumpPressed() && body.isSupported());
         if (!snap.tryCrouch()) waitForCrouchRelease = false;
@@ -868,7 +872,7 @@ public class MechaControl {
         double radians = Math.toRadians(actual);
         wheelForward.set((float) -Math.sin(radians), 0, (float) Math.cos(radians));
         boolean manual = snap.facingWorld().present();
-        wheelControlEnabled = !snap.isDead() && (bypassObservation || canMove());
+        wheelControlEnabled = !snap.isDead() && acceptsHorizontalInput();
         var intent = DriveIntent.resolve(wheelControlEnabled ? snap.moveWorld() : WorldDirection.NONE,
                 snap.facingWorld(), actual, held, vehicleSteering || manual && !manualDrive,
                 attr.locomotion().drive().steeringSpeedAt(body.getHSpeed()));
@@ -975,6 +979,11 @@ public class MechaControl {
         return t * t * (3 - 2 * t);
     }
 
+    /** 旁路允许跳过动作许可，驱动部件与冲刺条件仍决定有无可用档位。 */
+    private boolean acceptsHorizontalInput() {
+        return bypassObservation ? GaitSubGraphs.requestedGear(variables) != Gait.IDLE : canMove();
+    }
+
     /**
      * 按运动许可传递世界移动意图，跳跃松键从单帧事件批取出。
      * @param snap 本步的连续输入
@@ -997,14 +1006,11 @@ public class MechaControl {
                     enabled && snap.trySprint());
             return;
         }
+        body.setMoveIntent(acceptsHorizontalInput() ? move : WorldDirection.NONE);
         if (bypassObservation) {
             // 旁路仍保留松键制动，腿力预算由控制器统一计算。
-            body.setMoveIntent(move);
             body.setJumpInput(!waitForJumpRelease && snap.jumpPressed(), jumpRelease);
         } else {
-            // 反向控制：CAN_MOVE / CAN_JUMP 门控
-            body.setMoveIntent(variables.get(CAN_MOVE) ? move : WorldDirection.NONE);
-
             // CAN_JUMP 只限制开始跳跃；已经开始助推后仍须透传 held/released 才能正常终止窗口。
             // 离地后的宽限期由 CAN_JUMP 的土狼分支放行；窗口结束或开始助推后靠「正在助推」旁路继续透传 held
             boolean boosting = body.isBoosting();
@@ -1069,15 +1075,20 @@ public class MechaControl {
         }
         boolean driving = mode == LocomotionMode.DRIVE;
         List<LegDriveAttr> attrs = locomotion.walkingLegs();
-        if (!driving && attrs.isEmpty()) {
+        int mask = GaitSubGraphs.gearMask(variables);
+        if (mask == 0 || !driving && attrs.isEmpty()) {
             driveWeights = null;
             body.clearDriveInput();
             return;
         }
         if (driveWeights == null) {
             driveWeights = GearResponse.zeroWeights();
+        } else {
+            // 支撑腿变化和切换模式都可能收窄档位。施力和足迹预测共用筛选后的权重。
+            GearResponse.retainGears(driveWeights, mask);
         }
-        int target = GearResponse.GEARS.indexOf(getCurrentGait());
+        var gait = getCurrentGait();
+        int target = (mask & gait.bit()) != 0 ? GearResponse.GEARS.indexOf(gait) : -1;
         if (target >= 0) {
             driveWeights = GearResponse.step(driveWeights,
                     GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU), target);

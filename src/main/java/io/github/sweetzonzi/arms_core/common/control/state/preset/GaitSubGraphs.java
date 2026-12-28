@@ -4,9 +4,12 @@ import cn.solarmoon.spark_core.state_machine.graph.*;
 import cn.solarmoon.spark_core.state_machine.graph.conditions.StateTimeCondition;
 import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
+import io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -55,33 +58,59 @@ public final class GaitSubGraphs {
     /** hard_land 重落地恢复持续时间 (s)，到时按输入/速度分支退出（可被 dodge 提前取消）。 */
     public static final float HARD_LAND_DURATION = 1.0f;
 
-    /**
-     * 时长型状态（dodge / stun / hard_land）的退出转移集合：
-     * 驻留达到 {@code duration} 秒后，按输入/残余速度分支到 idle / drift / creep / jog。
-     * <p>
-     * 四种分支全覆盖，避免时长结束后停留在无出口的终态。
-     */
-    private static List<StateTransition> timedExits(float duration) {
+    /** 到时按本步可用档位和残余速度退出，只有冲刺档的驱动也能从独立动作直接恢复。 */
+    private static List<StateTransition> timedExits(float duration, boolean hasSprint) {
         StateCondition time = new StateTimeCondition(duration);
-        return List.of(
-                new StateTransition(null, Gait.IDLE.molangName(),
-                        new StateCondition.All(List.of(time, COND_STOPPED))),
-                new StateTransition(null, Gait.DRIFT.molangName(),
-                        new StateCondition.All(List.of(time, COND_COASTING))),
-                new StateTransition(null, Gait.CREEP.molangName(),
-                        new StateCondition.All(List.of(time, COND_CREEP))),
-                new StateTransition(null, Gait.JOG.molangName(),
-                        new StateCondition.All(List.of(time, COND_JOG)))
-        );
+        var exits = new ArrayList<StateTransition>();
+        exits.add(new StateTransition(null, Gait.IDLE.molangName(), new StateCondition.All(List.of(time, COND_STOPPED))));
+        exits.add(new StateTransition(null, Gait.DRIFT.molangName(), new StateCondition.All(List.of(time, COND_COASTING))));
+        exits.add(new StateTransition(null, Gait.CREEP.molangName(), new StateCondition.All(List.of(time, COND_CREEP))));
+        exits.add(new StateTransition(null, Gait.JOG.molangName(), new StateCondition.All(List.of(time, COND_JOG))));
+        if (hasSprint) exits.add(new StateTransition(null, Gait.SPRINT.molangName(), new StateCondition.All(List.of(time, COND_SPRINT))));
+        return exits;
     }
 
     // ═══════════════════════════════════════════════
     // 通用条件
     // ═══════════════════════════════════════════════
 
-    private static final StateCondition COND_HAS_INPUT = isTrue(HAS_INPUT);
-    private static final StateCondition COND_NO_INPUT = isFalse(HAS_INPUT);
-    private static final StateCondition COND_WALK_KEY = isTrue(TRY_WALK);
+    /** 当前模式的整机档位。地效和悬浮有独立的推进器，按完整的三档接收输入。 */
+    public static int gearMask(StateVariableContainer v) {
+        var mode = v.get(LOCOMOTION_MODE);
+        if (!mode.availableIn(v.get(LOCOMOTION_MODES))) return 0;
+        return switch (mode) {
+            case WALK -> v.get(WALK_GEARS);
+            case DRIVE -> v.get(DRIVE_GEARS);
+            case SKIM, HOVER -> Gait.ALL_GEARS;
+        };
+    }
+
+    /** 给定当前按键、能量和姿态，可用于水平推进的档位。无可用档位时只允许滑行或待机。 */
+    public static Gait requestedGear(StateVariableContainer v) {
+        int mask = gearMask(v);
+        if (v.get(TRY_WALK) && v.get(StateVariableKeys.ON_GROUND) && v.get(LOCOMOTION_MODE) != LocomotionMode.HOVER) {
+            return (mask & Gait.CREEP.bit()) != 0 ? Gait.CREEP : Gait.defaultGear(mask);
+        }
+        if ((mask & Gait.SPRINT.bit()) != 0 && v.get(TRY_SPRINT) && v.get(ENERGY) > 0f
+                && v.get(POSTURE) != Posture.PRONE) return Gait.SPRINT;
+        return Gait.defaultGear(mask);
+    }
+
+    private static Gait nextGear(StateVariableContainer v) {
+        if (!v.get(HAS_INPUT) || v.get(LOCOMOTION_MODE) == LocomotionMode.DRIVE && v.get(DRIVE_STEERING_ONLY)) {
+            return Gait.IDLE;
+        }
+        Gait target = requestedGear(v);
+        // 有常速档时先进入常速再加速。缺少常速档时，获准的冲刺直接接管。
+        if (target == Gait.SPRINT && (gearMask(v) & Gait.JOG.bit()) != 0
+                && v.get(GAIT) != Gait.JOG && v.get(GAIT) != Gait.SPRINT) return Gait.JOG;
+        return target;
+    }
+
+    private static final StateCondition COND_NO_INPUT = new SimpleVariableCondition(v -> nextGear(v) == Gait.IDLE);
+    private static final StateCondition COND_CREEP = new SimpleVariableCondition(v -> nextGear(v) == Gait.CREEP);
+    private static final StateCondition COND_JOG = new SimpleVariableCondition(v -> nextGear(v) == Gait.JOG);
+    private static final StateCondition COND_SPRINT = new SimpleVariableCondition(v -> nextGear(v) == Gait.SPRINT);
 
     /** 无输入且已经停止。 */
     private static final StateCondition COND_STOPPED = new StateCondition.All(List.of(
@@ -101,42 +130,10 @@ public final class GaitSubGraphs {
             floatGt(StateVariableKeys.SPEED, DRIFT_ENTRY_SPEED_THRESHOLD)
     ));
 
-    /** 有输入 + 慢走请求 → creep gait；着地才成立，空中与游泳时该请求不生效 */
-    private static final StateCondition COND_CREEP = new StateCondition.All(List.of(
-            COND_HAS_INPUT,
-            COND_WALK_KEY,
-            isTrue(StateVariableKeys.ON_GROUND)
-    ));
-
-    /**
-     * 有输入 + 不满足 creep → jog gait（默认常速）。
-     * <p>
-     * 第二项写成「没有慢走请求，或不在空中」而不是单纯的「没有慢走请求」：慢走只在地面成立，
-     * 空中按住潜行键仍应走常速，而不是两个 creep/jog 条件同时为假、步态停在原地。
-     */
-    private static final StateCondition COND_JOG = new StateCondition.All(List.of(
-            COND_HAS_INPUT,
-            new StateCondition.Any(List.of(isFalse(TRY_WALK), isFalse(StateVariableKeys.ON_GROUND)))
-    ));
-
-    /** sprint 条件：有常速输入 + 冲刺请求 + 能量 > 0 */
-    private static final StateCondition COND_SPRINT = new StateCondition.All(List.of(
-            COND_JOG,
-            isTrue(TRY_SPRINT),
-            floatGt(ENERGY, 0f)
-    ));
-
-    /** sprint 退出条件：冲刺请求撤回 或 能量耗尽 */
-    private static final StateCondition COND_NOT_SPRINT = new StateCondition.Any(List.of(
-            isFalse(TRY_SPRINT),
-            floatLe(ENERGY, 0f)
-    ));
-
     // ═══════════════════════════════════════════════
     // 空常量复用
     // ═══════════════════════════════════════════════
 
-    private static final List<StateTransition> NO_TRANSITIONS = List.of();
     private static final List<StateAction> NO_ACTIONS = List.of();
     private static final Map<String, StateMachineGraph> NO_SUBGRAPHS = Map.of();
 
@@ -178,6 +175,8 @@ public final class GaitSubGraphs {
         var idleTransitions = new java.util.ArrayList<StateTransition>();
         idleTransitions.add(new StateTransition(null, Gait.CREEP.molangName(), COND_CREEP));
         idleTransitions.add(new StateTransition(null, Gait.JOG.molangName(), COND_JOG));
+        if (hasSprint)
+            idleTransitions.add(new StateTransition(null, Gait.SPRINT.molangName(), COND_SPRINT));
         // 无输入 + 有残余速度 → drift
         idleTransitions.add(new StateTransition(null, Gait.DRIFT.molangName(), COND_IDLE_TO_DRIFT));
         idleTransitions.add(new StateTransition("dodge", Gait.DODGE.molangName(),
@@ -197,6 +196,8 @@ public final class GaitSubGraphs {
         creepTransitions.add(new StateTransition(null, Gait.IDLE.molangName(), COND_STOPPED));
         creepTransitions.add(new StateTransition(null, Gait.DRIFT.molangName(), COND_COASTING));
         creepTransitions.add(new StateTransition(null, Gait.JOG.molangName(), COND_JOG));
+        if (hasSprint)
+            creepTransitions.add(new StateTransition(null, Gait.SPRINT.molangName(), COND_SPRINT));
         creepTransitions.add(new StateTransition("dodge", Gait.DODGE.molangName(),
                 StateCondition.True.INSTANCE));
         creepTransitions.add(new StateTransition("stun", Gait.STUN.molangName(),
@@ -227,7 +228,7 @@ public final class GaitSubGraphs {
             sprintTransitions.add(new StateTransition(null, Gait.IDLE.molangName(), COND_STOPPED));
             sprintTransitions.add(new StateTransition(null, Gait.DRIFT.molangName(), COND_COASTING));
             sprintTransitions.add(new StateTransition(null, Gait.CREEP.molangName(), COND_CREEP));
-            sprintTransitions.add(new StateTransition(null, Gait.JOG.molangName(), COND_NOT_SPRINT));
+            sprintTransitions.add(new StateTransition(null, Gait.JOG.molangName(), COND_JOG));
             sprintTransitions.add(new StateTransition("dodge", Gait.DODGE.molangName(),
                     StateCondition.True.INSTANCE));
             sprintTransitions.add(new StateTransition("stun", Gait.STUN.molangName(),
@@ -240,9 +241,11 @@ public final class GaitSubGraphs {
         var driftTransitions = new java.util.ArrayList<StateTransition>();
         // 速度归零 → idle
         driftTransitions.add(new StateTransition(null, Gait.IDLE.molangName(), COND_STOPPED));
-        // 恢复输入 → creep 或 jog
+        // 恢复输入时按当前可用档位起步。
         driftTransitions.add(new StateTransition(null, Gait.CREEP.molangName(), COND_CREEP));
         driftTransitions.add(new StateTransition(null, Gait.JOG.molangName(), COND_JOG));
+        if (hasSprint)
+            driftTransitions.add(new StateTransition(null, Gait.SPRINT.molangName(), COND_SPRINT));
         driftTransitions.add(new StateTransition("dodge", Gait.DODGE.molangName(),
                 StateCondition.True.INSTANCE));
         driftTransitions.add(new StateTransition("stun", Gait.STUN.molangName(),
@@ -253,8 +256,7 @@ public final class GaitSubGraphs {
 
         // ═══ dodge — 闪避/翻滚/推进器/空中 dash ═══
         // 驻留 DODGE_DURATION 后按输入/速度分支退出；可被 stun 中断。
-        var dodgeTransitions = new java.util.ArrayList<StateTransition>();
-        dodgeTransitions.addAll(timedExits(DODGE_DURATION));
+        var dodgeTransitions = timedExits(DODGE_DURATION, hasSprint);
         dodgeTransitions.add(new StateTransition("stun", Gait.STUN.molangName(),
                 StateCondition.True.INSTANCE));
 
@@ -263,15 +265,14 @@ public final class GaitSubGraphs {
 
         // ═══ stun — 硬直（禁止水平输入），驻留 STUN_DURATION 后自动解除 ═══
         StateNode stunNode = new StateNode(Gait.STUN.molangName(),
-                timedExits(STUN_DURATION),
+                timedExits(STUN_DURATION, hasSprint),
                 List.of(setStun, MechaStateActions.disableGaitInput()),
-                NO_ACTIONS, NO_SUBGRAPHS);
+                List.of(MechaStateActions.enableGaitInput()), NO_SUBGRAPHS);
 
         // ═══ hard_land — 重落地恢复（驻留 HARD_LAND_DURATION，可被 dodge 取消）════
         StateNode hardLandNode = null;
         if (hasHardLand) {
-            var hardLandTransitions = new java.util.ArrayList<StateTransition>();
-            hardLandTransitions.addAll(timedExits(HARD_LAND_DURATION));
+            var hardLandTransitions = timedExits(HARD_LAND_DURATION, hasSprint);
             hardLandTransitions.add(new StateTransition("dodge", Gait.DODGE.molangName(),
                     StateCondition.True.INSTANCE)); // dodge 提前取消
             hardLandTransitions.add(new StateTransition("stun", Gait.STUN.molangName(),
@@ -280,7 +281,7 @@ public final class GaitSubGraphs {
             hardLandNode = new StateNode(Gait.HARD_LAND.molangName(),
                     hardLandTransitions,
                     List.of(setHardLand, MechaStateActions.disableGaitInput()),
-                    NO_ACTIONS, NO_SUBGRAPHS);
+                    List.of(MechaStateActions.enableGaitInput()), NO_SUBGRAPHS);
         }
 
         // 组装非 idle 节点列表（剔除 null）

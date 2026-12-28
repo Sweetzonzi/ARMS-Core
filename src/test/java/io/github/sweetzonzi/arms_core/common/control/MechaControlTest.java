@@ -178,6 +178,88 @@ class MechaControlTest {
     }
 
     @Test
+    void walkAndDriveUseTheirOwnGearSetInThePublishedSwitchStep() {
+        available = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
+        var variables = control.getLogicStateMachine().getVariables();
+        variables.set(MechaStateVariableKeys.WALK_GEARS, Gait.CREEP.bit());
+        var forward = new WorldDirection(0, 1);
+        var move = MechaConditionSnapshot.builder().moveWorld(forward).facingWorld(forward).build();
+        control.applyConditionSnapshot(move);
+        control.frameLogic(DT);
+        assertEquals(Gait.CREEP, control.getCurrentGait());
+        control.applyConditionSnapshot(move.toBuilder().trySprint(true).build());
+        control.frameLogic(DT);
+        assertEquals(Gait.CREEP, control.getCurrentGait());
+        assertEquals(forward, kcc.getMoveIntent());
+
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        assertEquals(Gait.JOG, control.getCurrentGait());
+        control.frameLogic(DT);
+        var sprinting = control.snapshotLogicState();
+        assertEquals(Gait.SPRINT, sprinting.gait());
+
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.frameLogic(DT);
+        var walking = control.snapshotLogicStateIfChanged(sprinting);
+        assertEquals(LocomotionMode.WALK, walking.locomotionMode());
+        assertEquals(Gait.CREEP, walking.gait());
+        assertEquals("creep", control.snapshotMachineStates().get("logic.stand_gait"));
+        assertTrue(variables.get(MechaStateVariableKeys.IS_CREEPING));
+        assertFalse(variables.get(MechaStateVariableKeys.IS_SPRINTING_G));
+    }
+
+    @Test
+    void lateralInputSwitchesBetweenSteeringAndWalkingWithoutWaitingForAnotherInput() {
+        available = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
+        control.getLogicStateMachine().getVariables().set(MechaStateVariableKeys.WALK_GEARS, Gait.CREEP.bit());
+        applyInput(0, 1);
+        control.frameLogic(DT);
+        assertEquals(Gait.CREEP, control.getCurrentGait());
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.frameLogic(DT);
+        assertEquals(Gait.IDLE, control.getCurrentGait());
+        assertTrue(control.canMove());
+
+        available = LocomotionMode.WALK.bit();
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+        assertEquals(Gait.CREEP, control.getCurrentGait());
+        assertTrue(kcc.getMoveIntent().present());
+    }
+
+    @Test
+    void runningGearLossClearsItsWheelWeightAndDeniedSprintCutsThrottleEvenInBypass() {
+        available = LocomotionMode.DRIVE.bit();
+        var variables = control.getLogicStateMachine().getVariables();
+        var forward = new WorldDirection(0, 1);
+        var sprint = MechaConditionSnapshot.builder().moveWorld(forward).facingWorld(forward).trySprint(true).build();
+        control.applyConditionSnapshot(sprint);
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertTrue(kcc.wheelWeights[1] > 0 && kcc.wheelWeights[2] > 0);
+        variables.set(MechaStateVariableKeys.DRIVE_GEARS, Gait.CREEP.bit());
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertEquals(Gait.CREEP, control.getCurrentGait());
+        assertTrue(kcc.wheelWeights[0] > 0);
+        assertEquals(0, kcc.wheelWeights[1]);
+        assertEquals(0, kcc.wheelWeights[2]);
+
+        variables.set(MechaStateVariableKeys.DRIVE_GEARS, Gait.SPRINT.bit());
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertEquals(Gait.SPRINT, control.getCurrentGait());
+        assertEquals(1f, kcc.throttle);
+        variables.set(ENERGY, 0f);
+        control.setBypassObservation(true);
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertEquals(Gait.IDLE, control.getCurrentGait());
+        assertFalse(kcc.getMoveIntent().present());
+        assertEquals(0f, kcc.throttle);
+        assertTrue(control.canJump());
+    }
+
+    @Test
     void standingSlowWalkWorksAcrossGroundModesAndDodgeExitsToJog() {
         available = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
         var forward = new WorldDirection(0, 1);
@@ -749,6 +831,16 @@ class MechaControlTest {
      * （地面射线检测属 {@code MechaCharacter} 自身的测试范围）。
      */
     private static final class RecordingMechaCharacter extends MechaCharacter {
+
+        private double[] wheelWeights;
+        private float throttle;
+
+        @Override
+        void setWheelInput(LocomotionAssembly assembly, Vector3f forward, float throttle, boolean enabled, double[] weights) {
+            super.setWheelInput(assembly, forward, throttle, enabled, weights);
+            wheelWeights = weights.clone();
+            this.throttle = throttle;
+        }
 
         /** 最近一次 {@code setJumpInput} 收到的松开标记 */
         private boolean lastReleased;

@@ -49,6 +49,17 @@ class ForceSpeedCurveTest {
     }
 
     @Test
+    void missingGearsNeitherDriveNorDrag() {
+        var slow = new LegDriveAttr(600, 600, 4, 0, 0, 0, 600, 0, Gait.CREEP.bit());
+        assertThrows(IllegalArgumentException.class, () -> slow.noLoadSpeed(Gait.JOG));
+        assertThrows(IllegalArgumentException.class, () -> new LegDriveAttr(600, 600, 4, 0, 0, 0, 600, 0));
+        assertEquals(0, ForceSpeedCurve.signedForce(0, slow, Gait.JOG));
+        assertEquals(0, ForceSpeedCurve.signedForce(20, slow, Gait.SPRINT));
+        assertEquals(450, ForceSpeedCurve.signedForce(2, slow, Gait.CREEP));
+        assertEquals(450, ForceSpeedCurve.gearForce(List.of(slow, SIX), Gait.JOG, 3));
+    }
+
+    @Test
     void perSourceSumEqualsTheSumOfItsParts() {
         LegDriveAttr slow = new LegDriveAttr(600f, 600f, 6f, 6f, 6f, 0f, 600f, 0f);
         LegDriveAttr fast = new LegDriveAttr(300f, 300f, 12f, 12f, 12f, 0f, 300f, 0f);

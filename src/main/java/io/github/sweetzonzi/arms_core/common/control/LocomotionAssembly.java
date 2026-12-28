@@ -15,6 +15,7 @@ import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.SkimDriveAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
@@ -22,6 +23,7 @@ import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyTopology;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.JointGraph;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
+import io.github.sweetzonzi.machine_max.common.mech.part.interact.HitBox;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.JointDriverSubsystem;
 import jme3utilities.math.MyQuaternion;
 import org.jetbrains.annotations.Nullable;
@@ -113,8 +115,8 @@ public final class LocomotionAssembly {
             return pose.m31() + low - radius;
         }
 
-        /** 沿机体前后方向做足底覆盖采样时的单侧偏移（m），留出边缘缩进避免擦棱误判。 */
-        float footprintReach() {
+        /** 主动脚掌采到前后缘内侧。固定在小腿上的盒可能覆盖整段腿，采样半径限为 0.1 m。 */
+        float footprintReach(boolean fullBox) {
             if (radius > 0f) return 0.8f * radius;
             if (points.length <= 1) return 0f;
             float minZ = Float.POSITIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
@@ -122,11 +124,12 @@ public final class LocomotionAssembly {
                 minZ = Math.min(minZ, v.z);
                 maxZ = Math.max(maxZ, v.z);
             }
-            return Math.min(0.10f, 0.4f * (maxZ - minZ));
+            float reach = 0.4f * (maxZ - minZ);
+            return fullBox ? reach : Math.min(0.10f, reach);
         }
     }
 
-    private record Support(Node node, int modes, SupportShape shape, long hitBoxId) {}
+    private record Support(Node node, int modes, SupportShape shape, HitBox hitBox) {}
 
     /** 物理线程按需采集。基础、目标、解算和物理末端均为世界坐标，轮足使用轮心。 */
     public record FootSample(String name, float weight, float jointWeight,
@@ -140,11 +143,14 @@ public final class LocomotionAssembly {
         return feet.stream().map(foot -> foot.ik.sample()).toList();
     }
 
-    private record Foot(Node knee, Support support, boolean wheel, LegIk ik) {}
+    private record Foot(Support support, LegIk ik) {}
     private record FrameGaitData(Map<String, WalkCycle> cycles, WalkCycleLoader.IdleStand idleStand) {
         static final FrameGaitData EMPTY = new FrameGaitData(Map.of(), WalkCycleLoader.IdleStand.EMPTY);
     }
-    private final List<Foot> feet = new ArrayList<>();
+    // 以部件安装顺序分别绑定两种末端。只有 WALK 表参与轨道、网络相位和步态调度。
+    private final List<Foot> walkFeet = new ArrayList<>();
+    private final List<Foot> driveFeet = new ArrayList<>();
+    private List<Foot> feet = walkFeet;
     private final FootGaitCoordinator footGait = new FootGaitCoordinator();
 
     // 主线程每刻至多预约一次。只有物理线程访问协调器和地形探针，跨线程只传不可变快照。
@@ -208,26 +214,25 @@ public final class LocomotionAssembly {
     public List<String> walkHips() { return walkBinding.hips; }
 
     private WalkBinding bindWalkTracks(FrameGaitData data) {
-        if (root == null || feet.isEmpty()) return WalkBinding.EMPTY;
+        if (root == null || walkFeet.isEmpty()) return WalkBinding.EMPTY;
         var groups = new HashMap<UUID, Map<String, Integer>>();
         var parent = new HashMap<String, String>();
         var hips = new HashMap<Integer, String>();
         var model = root.subPart.part.modelController.getModel().getOrigin();
         for (var bone : model.getBones().values()) parent.put(bone.getName(), bone.getParentName());
-        for (int i = 0; i < feet.size(); i++) {
-            var foot = feet.get(i);
-            if (!LocomotionMode.WALK.availableIn(foot.support.modes)) continue;
+        for (int i = 0; i < walkFeet.size(); i++) {
+            var foot = walkFeet.get(i);
             var locator = model.getLocators().get(foot.ik.hipName());
             if (locator != null) hips.put(i, locator.getBone().getName());
-            // 受支持的腿部件只有一个独立末端。整件局部轨道（含附属装甲）跟随该腿。
-            var leg = foot.knee.subPart.part;
+            // 同一腿部件上的踝、收起的轮子和附属装甲都跟随这条腿的步行时钟。
+            var leg = foot.support.node.subPart.part;
             if (leg == root.subPart.part) continue;
             var indices = new HashMap<String, Integer>();
             for (var name : leg.getBones().keySet()) indices.put(name, i);
             groups.put(leg.uuid, Map.copyOf(indices));
         }
         groups.put(root.subPart.part.uuid, WalkCycleLoader.exclusiveBranches(parent, hips));
-        return new WalkBinding(data, Map.copyOf(groups), feet.stream().map(foot -> foot.ik.hipName()).toList());
+        return new WalkBinding(data, Map.copyOf(groups), walkFeet.stream().map(foot -> foot.ik.hipName()).toList());
     }
 
     /**
@@ -235,6 +240,7 @@ public final class LocomotionAssembly {
      * 比较积分后的实足与髋时，取下一物理步的髋，跳过传送和装配切换边界。
      */
     public void appendWalkForecast(StringBuilder out, List<FootSample> samples) {
+        if (feet != walkFeet) return;
         footGait.plan.appendForecast(out);
         var schedule = footGait.scheduler;
         if (schedule.enabled()) {
@@ -288,7 +294,7 @@ public final class LocomotionAssembly {
                     : FRAME_GAIT_DATA.computeIfAbsent(template, ignored -> buildGaitData());
             var binding = bindWalkTracks(data);
             clearGait();
-            for (var foot : feet) {
+            for (var foot : walkFeet) {
                 var rest = data.idleStand().restOffsets().get(foot.ik.hipName());
                 if (rest != null) foot.ik.setRestOffset(rest.x, rest.y);
                 else foot.ik.setRestOffset(Float.NaN, Float.NaN);
@@ -296,17 +302,16 @@ public final class LocomotionAssembly {
             walkBinding = binding;
         } catch (RuntimeException error) {
             clearGait();
-            for (var foot : feet) foot.ik.setRestOffset(Float.NaN, Float.NaN);
+            for (var foot : walkFeet) foot.ik.setRestOffset(Float.NaN, Float.NaN);
             walkBinding = WalkBinding.EMPTY;
             ARMS.LOGGER.warn("无法绑定步态分析所需的腿部关节", error);
         }
     }
 
     private FrameGaitData buildGaitData() {
-        if (root == null || feet.isEmpty()) return FrameGaitData.EMPTY;
+        if (root == null || walkFeet.isEmpty()) return FrameGaitData.EMPTY;
         var legs = new ArrayList<WalkCycleLoader.Leg>();
-        for (var foot : feet) {
-            if (!LocomotionMode.WALK.availableIn(foot.support.modes)) continue;
+        for (var foot : walkFeet) {
             var chain = foot.ik.bindChain(false);
             if (chain == null) continue;
             var shapes = new ArrayList<SupportShape>();
@@ -315,7 +320,7 @@ public final class LocomotionAssembly {
                     shapes.add(support.shape);
                 }
             }
-            legs.add(new WalkCycleLoader.Leg(foot.ik, chain, foot.knee.subPart, shapes));
+            legs.add(new WalkCycleLoader.Leg(foot.ik, chain, foot.support.node.subPart, shapes));
         }
         if (legs.isEmpty()) return FrameGaitData.EMPTY;
         return new FrameGaitData(
@@ -323,10 +328,19 @@ public final class LocomotionAssembly {
                 WalkCycleLoader.sampleIdleStand(root.subPart, legs));
     }
 
-    /** 按部件归组，多个支持轮分摊同一条腿的出力，力臂取有效轮心的平均值。 */
-    private record WheelLeg(Node root, LegDriveAttr attr, List<Support> wheels) {}
+    /** 一个部件在每个模式只提供一份动力。未指定支撑几何的部件只要求根有供能。 */
+    private record DriveLeg(Node root, LegDriveAttr attr, List<Support> supports) {
+        boolean powered() {
+            if (!root.powered) return false;
+            for (int i = 0; i < supports.size(); i++) {
+                if (supports.get(i).node.powered) return true;
+            }
+            return supports.isEmpty();
+        }
+    }
 
-    private final List<WheelLeg> wheelLegs = new ArrayList<>();
+    private final List<DriveLeg> walkLegs = new ArrayList<>();
+    private final List<DriveLeg> wheelLegs = new ArrayList<>();
     private final List<WheelDrive.Leg> poweredLegs = new ArrayList<>();
     private final Transform wheelPose = new Transform();
     private final Vector3f wheelCenter = new Vector3f();
@@ -341,6 +355,7 @@ public final class LocomotionAssembly {
     public record HoverPart(BodyPart part, HoverDriveAttr attr) {}
 
     private final List<LegDriveAttr> legs = new ArrayList<>();
+    private final List<LegDriveAttr> drives = new ArrayList<>();
     private final List<LegDriveAttr> view = Collections.unmodifiableList(legs);
     private final List<SkimPart> skimParts = new ArrayList<>();
     private final List<SkimPart> skimView = Collections.unmodifiableList(skimParts);
@@ -367,6 +382,8 @@ public final class LocomotionAssembly {
     private List<LegDriveAttr> fallback = List.of();
     final AssemblyMotion motion = new AssemblyMotion();
     private int modes;
+    private int walkGaits;
+    private int driveGaits;
 
     /** 宿主在成员和接线就绪后绑定。只展开参考根所在分量，保留运动能力声明以判断无腿状态。 */
     public void bind(SubPart reference, AssemblyTopology<?> topology, List<LegDriveAttr> legacyLegs) {
@@ -376,8 +393,11 @@ public final class LocomotionAssembly {
         members.clear();
         hasGravityDrivers = false;
         supports.clear();
+        walkLegs.clear();
         wheelLegs.clear();
-        feet.clear();
+        walkFeet.clear();
+        driveFeet.clear();
+        feet = walkFeet;
         clearGait();
         walkInputs.clear();
         walkBinding = WalkBinding.EMPTY;
@@ -395,30 +415,38 @@ public final class LocomotionAssembly {
         for (var part : topology.nodes()) {
             if (!(part instanceof BodyPart body)) continue;
             var attr = body.type.locomotion(body.variantName);
-            // 曾经声明过运动能力的控制器拆掉最后一块驱动件后也不能恢复兼容步行出力。
+            // 一旦装过驱动件，拆空时也不能恢复兼容步行出力。
             declared |= !attr.isEmpty();
+            var soles = new ArrayList<Support>();
             var wheels = new ArrayList<Support>();
-            int firstFoot = feet.size();
             attr.supports().forEach((name, support) -> {
                 int mask = 0;
                 if (attr.walk().isPresent() && attr.walk().get().supports().contains(name)) mask |= LocomotionMode.WALK.bit();
                 if (attr.drive().isPresent() && attr.drive().get().supports().contains(name)) mask |= LocomotionMode.DRIVE.bit();
                 if (attr.skim().isPresent() && attr.skim().get().supports().contains(name)) mask |= LocomotionMode.SKIM.bit();
-                if (mask != 0) bindSupport(body, support, mask, wheels);
+                if (mask != 0) bindSupport(body, support, mask, soles, wheels);
             });
-            // 同一部件声明多个独立落点时，没有足够信息挑选唯一的驱动目标。
-            if (feet.size() > firstFoot + 1) feet.subList(firstFoot, feet.size()).clear();
             var legRoot = members.get(body.rootSubPart);
-            if (!wheels.isEmpty() && legRoot != null) {
-                wheelLegs.add(new WheelLeg(legRoot, attr.drive().orElseThrow().leg(), wheels));
+            if (legRoot == null) continue;
+            var walk = attr.walk().orElse(null);
+            var drive = attr.drive().orElse(null);
+            if (walk != null && (walk.supports().isEmpty() || !soles.isEmpty())) {
+                walkLegs.add(new DriveLeg(legRoot, walk.leg(), soles));
             }
+            if (drive != null && (drive.supports().isEmpty() || !wheels.isEmpty())) {
+                wheelLegs.add(new DriveLeg(legRoot, drive.leg(), wheels));
+            }
+            var foot = bindFoot(tree, legRoot, soles);
+            var wheel = wheels.equals(soles) ? foot : bindFoot(tree, legRoot, wheels);
+            if (foot != null) walkFeet.add(foot);
+            if (wheel != null) driveFeet.add(wheel);
         }
-        for (var foot : feet) foot.support.node.foot = foot.ik;
         fallback = declared ? List.of() : List.copyOf(legacyLegs);
         if (!reference.part.getLevel().isClientSide()) refresh();
     }
 
-    private void bindSupport(BodyPart body, LocomotionAttr.Support support, int mask, List<Support> wheels) {
+    private void bindSupport(BodyPart body, LocomotionAttr.Support support, int mask,
+                             List<Support> soles, List<Support> wheels) {
         var part = body.subParts.get(support.subPart());
         usesFootShapes = true;
         var node = members.get(part);
@@ -432,32 +460,41 @@ public final class LocomotionAssembly {
             if (!name.equals(part.attr.getHitBoxName(id))) continue;
             if (wheel && !part.isWheelSurface(id)) continue;
             var geometry = SupportShape.from(child, wheel ? part.getWheelRadius(id) : 0f);
-            var bound = new Support(node, mask, geometry, id);
+            var bound = new Support(node, mask, geometry, part.getHitBox(id));
             supports.add(bound);
+            if (LocomotionMode.WALK.availableIn(mask)) soles.add(bound);
             if (wheel && LocomotionMode.DRIVE.availableIn(mask)) wheels.add(bound);
         }
         if (before == supports.size()) throw new IllegalArgumentException("找不到支撑形状 " + name);
-        var thigh = members.get(body.rootSubPart);
-        var knee = wheel ? node.parent : node;
-        if (cyclic || thigh == null || thigh.parent != root || knee == null || knee.parent != thigh
-                || thigh.incoming.drive() == null || knee.incoming.drive() == null) return;
-        // 一个命中箱可以含多个盒，取绑定姿态最低盒的底面中心。轮轴的目标固定在轮心。
+    }
+
+    /** 每个模式独立选择一个落点。同一命中箱的多个盒共用最低盒的底面中心，滚轮取轮心。 */
+    private @Nullable Foot bindFoot(JointGraph.Tree tree, Node legRoot, List<Support> contacts) {
+        if (contacts.isEmpty()) return null;
         initialPose.identity();
-        var lowest = supports.get(before);
-        for (int i = before + 1; i < supports.size(); i++) {
-            var other = supports.get(i);
+        var lowest = contacts.getFirst();
+        for (int i = 1; i < contacts.size(); i++) {
+            var other = contacts.get(i);
+            // 同一模式有多个独立落点时，保留支撑几何和驱动力，无法确定唯一 IK 目标。
+            if (other.hitBox != lowest.hitBox) return null;
             if (other.shape.lowestY(initialPose) < lowest.shape.lowestY(initialPose)) lowest = other;
+        }
+        // 由装配路径确定驱动髋。两端都可核实挂点方向，实际关节及驱动状态由服务端绑定 IK 时验证。
+        var end = lowest.node.subPart;
+        var path = tree.uniquePath(end);
+        if (path.isEmpty() || path.getFirst().part != legRoot.subPart) return null;
+        for (var link : path) {
+            if (!link.fromA() || link.incoming.drive() == null || link.part.part != end.part) return null;
         }
         var points = lowest.shape.points;
         var tip = new org.joml.Vector3f();
         for (var point : points) tip.add(point.x, point.y, point.z);
         tip.div(points.length);
         if (points.length > 1) tip.y = lowest.shape.lowestY(initialPose);
-        var ik = new LegIk(thigh.incoming.drive(), part, tip, lowest.shape);
-        feet.add(new Foot(knee, lowest, wheel, ik));
+        return new Foot(lowest, new LegIk(path.getFirst().incoming.drive(), end, tip, lowest.shape));
     }
 
-    boolean hasFeet() { return !feet.isEmpty(); }
+    boolean hasFeet() { return !walkFeet.isEmpty() || !driveFeet.isEmpty(); }
 
     WalkTrajectory walkTrajectory() { return footGait.plan.trajectory(); }
 
@@ -465,13 +502,22 @@ public final class LocomotionAssembly {
         stepFootprints = List.of();
         boolean stepping = enabled && frame.mode == LocomotionMode.WALK && (frame.plant || frame.walking);
         if (!stepping) clearGait();
+        var selected = frame.mode == LocomotionMode.DRIVE ? driveFeet : walkFeet;
+        if (feet != selected) {
+            // 同一髋下只能有一个任务。切换时释放上一末端的接触和历史，再请求本步姿态。
+            for (var foot : feet) {
+                foot.ik.requestPose(frame, false);
+                foot.support.node.foot = null;
+            }
+            feet = selected;
+        }
         for (int i = 0; i < feet.size(); i++) {
             var foot = feet.get(i);
             var support = foot.support;
+            support.node.foot = foot.ik;
             boolean available = enabled && frame.mode.availableIn(support.modes)
-                    && (frame.mode != LocomotionMode.DRIVE || foot.wheel)
-                    && support.node.powered && support.node.subPart.getHitBox(support.hitBoxId).isActive();
-            foot.ik.requestPose(frame, foot.knee.incoming.joint(), available);
+                    && support.node.powered && support.hitBox.isActive();
+            foot.ik.requestPose(frame, available);
         }
         if (!stepping) {
             if (frame.presenter != null) frame.presenter.releaseWalk();
@@ -536,7 +582,9 @@ public final class LocomotionAssembly {
     public int refresh() {
         motion.clear();
         modes = 0;
+        walkGaits = driveGaits = 0;
         legs.clear();
+        drives.clear();
         skimParts.clear();
         hoverParts.clear();
         skimAttrs.clear();
@@ -556,7 +604,6 @@ public final class LocomotionAssembly {
             if (child.part instanceof BodyPart body && child == body.rootSubPart) {
                 var attr = body.type.locomotion(body.variantName);
                 modes |= attr.mask();
-                if (attr.walk().isPresent()) legs.add(attr.walk().get().leg());
                 if (attr.skim().isPresent()) {
                     var skim = attr.skim().get().skim();
                     skimParts.add(new SkimPart(body, skim));
@@ -569,11 +616,39 @@ public final class LocomotionAssembly {
                 }
             }
         }
+        // 所有下游节点的供能状态就绪后再筛腿。接地、悬挂行程与收放动画都不改变可选档位。
+        for (var leg : walkLegs) if (leg.powered()) legs.add(leg.attr);
+        for (var leg : wheelLegs) if (leg.powered()) drives.add(leg.attr);
         if (!fallback.isEmpty()) {
             modes = LocomotionMode.WALK.bit();
             legs.addAll(fallback);
         }
+        walkGaits = commonGaits(legs);
+        driveGaits = commonGaits(drives);
+        if (walkGaits == 0) modes &= ~LocomotionMode.WALK.bit();
+        if (driveGaits == 0) modes &= ~LocomotionMode.DRIVE.bit();
         return modes;
+    }
+
+    /** 纯制动部件不参与选档。没有推进源或各推进源没有共同档位时禁止主动移动。 */
+    static int commonGaits(List<LegDriveAttr> sources) {
+        int common = Gait.ALL_GEARS;
+        boolean powered = false;
+        for (var source : sources) {
+            if (source.maxForce() == 0f) continue;
+            common &= source.gaitMask();
+            powered = true;
+        }
+        return powered ? common : 0;
+    }
+
+    /** 最近一次 {@link #refresh()} 得到的整机可用档位。悬浮模式拥有独立的三档水平驱动。 */
+    public int gaitMask(LocomotionMode mode) {
+        return switch (mode) {
+            case WALK -> walkGaits;
+            case DRIVE -> driveGaits;
+            case SKIM, HOVER -> Gait.ALL_GEARS;
+        };
     }
 
     /**
@@ -588,9 +663,9 @@ public final class LocomotionAssembly {
             if (!leg.root.powered || leg.root.subPart.isDestroyed()) continue;
             double arm = 0;
             int count = 0;
-            for (var wheel : leg.wheels) {
+            for (var wheel : leg.supports) {
                 var part = wheel.node.subPart;
-                if (!wheel.node.powered || part.isDestroyed() || !part.getHitBox(wheel.hitBoxId).isActive()) continue;
+                if (!wheel.node.powered || part.isDestroyed() || !wheel.hitBox.isActive()) continue;
                 part.body.getTransform(wheelPose);
                 MyQuaternion.rotate(wheelPose.getRotation(), wheel.shape.points[0], wheelCenter)
                         .addLocal(wheelPose.getTranslation());

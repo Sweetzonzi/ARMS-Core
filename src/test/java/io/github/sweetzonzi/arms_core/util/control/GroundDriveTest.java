@@ -205,6 +205,17 @@ class GroundDriveTest {
     }
 
     @Test
+    void brakeAssistUsesAvailableReferenceSpeedEvenForSprintOnly() {
+        var slow = new LegDriveAttr(700, 700, 2, 0, 8, 1, 700, 0, Gait.CREEP.bit() | Gait.SPRINT.bit());
+        var fast = new LegDriveAttr(700, 700, 0, 0, 8, 1, 700, 0, Gait.SPRINT.bit());
+        assertEquals(Math.exp(-1), GroundDrive.assistWeight(slow, 2), 1e-12);
+        assertEquals(Math.exp(-1), GroundDrive.assistWeight(fast, 8), 1e-12);
+        assertEquals(0, GroundDrive.evaluate(List.of(slow), JOG, true, 0,
+                DT, MASS, 1, LOAD, GRAVITY).forceAlong());
+        assertEquals(1, GroundDrive.assistWeight(fast, 0));
+    }
+
+    @Test
     void partsBlendAssistByMaximumForceAndTheirOwnJogSpeed() {
         LegDriveAttr slow = new LegDriveAttr(100f, 100f, 1f, 2f, 10f, 1f, 100f, 0f);
         LegDriveAttr fast = new LegDriveAttr(300f, 300f, 1f, 4f, 10f, 0.5f, 300f, 0f);

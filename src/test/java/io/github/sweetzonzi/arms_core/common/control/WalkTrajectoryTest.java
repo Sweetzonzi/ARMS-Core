@@ -2,7 +2,10 @@ package io.github.sweetzonzi.arms_core.common.control;
 
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis.Stance;
+import io.github.sweetzonzi.arms_core.util.control.GearResponse;
 import io.github.sweetzonzi.arms_core.util.control.GroundDrive;
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +39,30 @@ class WalkTrajectoryTest {
         path.sample(0.2f);
         assertEquals(position, path.offsetZ);
         assertArrayEquals(new double[]{0.1, 0, 0.3}, weights);
+    }
+
+    @Test
+    void slowOnlyWalkForecastMatchesDriveAfterDiscardingFasterGears() {
+        var legs = List.of(new LegDriveAttr(900, 900, 2, 0, 0, 1, 500, 0, Gait.CREEP.bit()));
+        double[] weights = {0.1, 0.2, 0.7};
+        GearResponse.retainGears(weights, Gait.CREEP.bit());
+        int target = GearResponse.GEARS.indexOf(Gait.CREEP);
+        path.drive(legs, weights, target, true, 0, 1, 1, 1, DT, 100, 1, 981, 9.81f, 0, 0, 0, 0);
+        path.start(0, 0, 0, 1, 1);
+
+        float speed = 0f;
+        var force = new Vector3f();
+        var simulated = weights.clone();
+        double alpha = GearResponse.alpha(DT, MechaWalkingAttr.RESPONSE_TAU);
+        for (int i = 1; i <= 60; i++) {
+            GroundDrive.driveForce(legs, simulated, true, 0, 1, 0, speed, 1, 1, DT, 100, 1, 981, 9.81f, force);
+            speed += force.z * DT / 100;
+            path.sample(i * DT);
+            assertEquals(speed, path.velocityZ, 1e-6);
+            GearResponse.stepInto(simulated, alpha, target, simulated);
+        }
+        assertTrue(speed > 1f && speed < 2f);
+        assertArrayEquals(new double[]{0.1, 0, 0}, weights);
     }
 
     @Test

@@ -3,7 +3,7 @@ package io.github.sweetzonzi.arms_core.common.control.state.domain;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * 逻辑步态，供表现层选片和地面驱动选档。各驱动部件独立定义三档零出力速度。
+ * 逻辑步态，供表现层选片和地面驱动选档。各驱动部件用零出力速度声明可用档位。
  *
  * @author Sweetzonzi
  */
@@ -13,13 +13,13 @@ public enum Gait {
     IDLE("idle"),
 
     /** 低速/精细移动 — 蹲走、匍匐、水中慢游、空中微调等 */
-    CREEP("creep"),
+    CREEP("creep", 1),
 
     /** 常速移动 — 慢跑、游泳、空中转向等 */
-    JOG("jog"),
+    JOG("jog", 2),
 
     /** 高速移动 — 冲刺、冲刺游泳，可消耗能量 */
-    SPRINT("sprint"),
+    SPRINT("sprint", 4),
 
     /** 惯性滑行 — 无输入但有残余水平速度（冰面、松键减速期） */
     DRIFT("drift"),
@@ -33,10 +33,28 @@ public enum Gait {
     /** 重落地恢复 — 高坠落着地后的恢复动画，期间禁止输入，可被 dodge 取消 */
     HARD_LAND("hard_land");
 
+    public static final int ALL_GEARS = CREEP.bit | JOG.bit | SPRINT.bit;
+
     private final String molangName;
+    private final int bit;
 
     Gait(String molangName) {
+        this(molangName, 0);
+    }
+
+    Gait(String molangName, int bit) {
         this.molangName = molangName;
+        this.bit = bit;
+    }
+
+    /** 自主移动档位占一位，待机、滑行与独立动作均为零。 */
+    public int bit() { return bit; }
+
+    /** 普通移动优先常速，其次慢走。冲刺需要独立请求和许可。 */
+    public static Gait defaultGear(int mask) {
+        if ((mask & JOG.bit) != 0) return JOG;
+        if ((mask & CREEP.bit) != 0) return CREEP;
+        return IDLE;
     }
 
     /** MoLang 表达式中使用的字符串值 */

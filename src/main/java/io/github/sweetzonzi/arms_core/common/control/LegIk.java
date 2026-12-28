@@ -2,12 +2,11 @@ package io.github.sweetzonzi.arms_core.common.control;
 
 import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
 import cn.solarmoon.spark_core.animation.skeleton.SkeletonPose;
+import cn.solarmoon.spark_core.animation.skeleton.ik.IKChain;
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKStatus;
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
 import cn.solarmoon.spark_core.util.SparkMathKt;
 import com.jme3.bullet.PhysicsSpace;
-import com.jme3.bullet.joints.New6Dof;
-import com.jme3.bullet.joints.motors.MotorParam;
 import com.jme3.math.Quaternion;
 import com.simsilica.mathd.Vec3d;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
@@ -103,7 +102,7 @@ final class LegIk {
     private final Vector3f tip;
     private final LocomotionAssembly.SupportShape shape;
     private final float radius;
-    private final float footprintReach;
+    private float footprintReach;
     private final LegHeight.Contact contact = new LegHeight.Contact();
     private final FootGaitCoordinator.LandingSampler landingSampler = this::samplePredictedWalkSurface;
     private final FootGaitCoordinator.SurfaceSampler surfaceSampler = this::sampleWalkSurface;
@@ -117,11 +116,13 @@ final class LegIk {
     private final Vector3f kneePoint = new Vector3f(), ray = new Vector3f(), bend = new Vector3f();
     private final Vector3f lower = new Vector3f(), axis = new Vector3f();
     private final Quaternionf basis = new Quaternionf(), orientation = new Quaternionf();
+    private final Quaternionf flatSole = new Quaternionf(), animatedSole = new Quaternionf();
     private final IKTarget walkTarget = new IKTarget(target, orientation, 1f, 1f);
     private final IKTarget standingTarget = new IKTarget(target, null, 1f, 0f, pole);
     private final IKTarget positionTarget = new IKTarget(target, null, 1f, 0f);
     private int kneeSlot;
-    private boolean fixedBend;
+    private boolean twoLink, fixedBend, articulatedSole;
+    private IKChain geometry;
     private AssemblyIK.Chain chain;
     private Frame frame;
     private LocomotionMode mode;
@@ -167,7 +168,7 @@ final class LegIk {
         this.tip = tip;
         this.shape = shape;
         this.radius = shape.radius();
-        this.footprintReach = shape.footprintReach();
+        this.footprintReach = shape.footprintReach(false);
     }
 
     String hipName() { return hip.attr.locatorName; }
@@ -178,7 +179,7 @@ final class LegIk {
         var bound = !live ? ik.bindAnimation(hip, end, tip)
                 : mode == LocomotionMode.WALK ? ik.bindPose(hip, end, tip, new Quaternionf())
                 : ik.bindPosition(hip, end, tip);
-        return bound != null && bound.driven(1) && !bound.driven(2) && bound.length() > 0f ? bound : null;
+        return bound != null && bound.length() > 0f ? bound : null;
     }
 
     void transformTip(Matrix4fc pose, Vector3f dest) {
@@ -227,7 +228,7 @@ final class LegIk {
         return Math.max(under, ahead);
     }
 
-    void requestPose(Frame frame, New6Dof knee, boolean enabled) {
+    void requestPose(Frame frame, boolean enabled) {
         // 上步被拒绝的链不能继承接触历史。
         if (result == null && weight > 0f) release();
         result = null;
@@ -237,28 +238,73 @@ final class LegIk {
         if (mode != frame.mode || (chain != null && !chain.isValid())) {
             release();
             chain = null;
+            geometry = null;
         }
         mode = frame.mode;
-        if (!enabled || knee == null) {
+        if (!enabled) {
             if (weight > 0f) release();
             return;
         }
         if (!frame.plant && !frame.walking && weight == 0f) return;
         if (chain == null) {
-            float lo = knee.get(MotorParam.LowerLimit, 3);
-            float hi = knee.get(MotorParam.UpperLimit, 3);
-            // 只有单向屈曲的膝关节能由限位确定弯曲平面。双向膝保留动画弯曲分支，优先追踪落点。
-            fixedBend = lo < hi && (lo >= -STRAIGHT_TOLERANCE || hi <= STRAIGHT_TOLERANCE);
             chain = bindChain(true);
             if (chain == null) return;
-            kneeSlot = chain.coordinateSlot(1, 3);
-            foldLimit = lo < hi ? (Math.abs(lo) > Math.abs(hi) ? lo : hi) : Float.NaN;
-            // 直腿沿自身方向缩短时，一阶导数为零。用膝盖弯曲侧引导双段解析初值。
-            pole.set(chain.origin()).add(0f, 0f, foldLimit > 0f ? -1f : 1f);
         }
         this.frame = frame;
         walkRequested = mode == LocomotionMode.WALK && (frame.plant || frame.walking);
         chain.requestPose();
+    }
+
+    /** 物理步按实际绑定识别自由度。被动轮轴和只播放动画的关节不限制整条链的 IK 权重。 */
+    private void readChain(SkeletonInstance rig, IKChain binding) {
+        var nodes = rig.getSkeleton().getNodes();
+        var weights = rig.getIkWeights();
+        int count = 0;
+        jointWeight = 1f;
+        for (int i = 0; i < binding.getSize(); i++) {
+            int index = binding.node(i);
+            if (!nodes.get(index).getJoint().getWritable()) continue;
+            jointWeight = Math.min(jointWeight, weights[index]);
+            count++;
+        }
+        if (count == 0) jointWeight = 0f;
+        if (geometry == binding) return;
+        geometry = binding;
+        twoLink = fixedBend = articulatedSole = false;
+        footprintReach = shape.footprintReach(false);
+        // 几何引导需要两段定长杆。带可写滑轨的链交给通用定位求解。
+        if (count == 2 && nodes.get(binding.node(0)).getJoint().getWritable()
+                && nodes.get(binding.node(1)).getJoint().getWritable()) {
+            for (int i = 0; i < 2; i++) {
+                for (var dof : nodes.get(binding.node(i)).getJoint().getAxes()) {
+                    if (dof.getWritable() && !dof.getRotation()) return;
+                }
+            }
+            var second = nodes.get(binding.node(1)).getJoint();
+            kneeSlot = chain.coordinateSlot(1, 3);
+            var knee = second.getAxes().get(kneeSlot);
+            if (knee.getWritable()) {
+                // 仅在双段旋转腿使用膝部几何引导，后续被动轮轴不增加主动段数。
+                twoLink = true;
+                float lo = knee.getLower(), hi = knee.getUpper();
+                fixedBend = lo >= -STRAIGHT_TOLERANCE || hi <= STRAIGHT_TOLERANCE;
+                foldLimit = Math.abs(lo) > Math.abs(hi) ? lo : hi;
+                pole.set(chain.origin()).add(0f, 0f, foldLimit > 0f ? -1f : 1f);
+            }
+        } else if (count >= 3 && shape.points().length == 8) {
+            var endJoint = nodes.get(binding.getEffector().getNode()).getJoint();
+            for (var dof : endJoint.getAxes()) {
+                if (dof.getWritable() && dof.getRotation()) articulatedSole = true;
+            }
+            if (articulatedSole) {
+                // 以装配中性位为足掌的安装朝向，保留末端刚体和根的坐标系差异。
+                endWorldRotation.identity();
+                chain.composeAnimation(endWorldRotation, (part, bone) -> null);
+                endWorldRotation.getUnnormalizedRotation(flatSole).normalize();
+                levelSole(flatSole, shape);
+            }
+        }
+        if (articulatedSole) footprintReach = shape.footprintReach(true);
     }
 
     /** 采集本条腿在 WALK 期间的几何与地面采样入口，供整机足端协调器统一决策。 */
@@ -280,14 +326,16 @@ final class LegIk {
         out.available = false;
         var binding = chain == null ? null : chain.binding();
         if (!walkRequested || binding == null || frame == null) return;
-        var weights = rig.getIkWeights();
-        jointWeight = Math.min(weights[binding.node(0)], weights[binding.node(1)]);
+        readChain(rig, binding);
         var baseEnd = rig.getBasePose().global(binding.getEffector().getNode());
         baseEnd.transformPosition(tip, animated);
         frame.rotation.transform(animated);
         frame.rotation.transform(chain.origin(), pivot);
         endWorldRotation.rotation(frame.rotation).mul(baseEnd);
-        float tipAboveSole = radius > 0f ? radius : Math.max(0f, animated.y - shape.lowestY(endWorldRotation));
+        float gap = radius > 0f ? radius : Math.max(0f, animated.y - shape.lowestY(endWorldRotation));
+        if (articulatedSole) endWorldRotation.getUnnormalizedRotation(animatedSole).normalize();
+        // 独立脚掌以平放时的支撑面规划。摆动中脚尖/后跟低于挂点的部分在确定朝向后补回。
+        float tipAboveSole = articulatedSole ? soleGap(flatSole) : gap;
         lastTipAboveSole = tipAboveSole;
 
         out.available = true;
@@ -297,7 +345,7 @@ final class LegIk {
         out.hipZ = frame.root.z + pivot.z;
         out.rootY = frame.root.y;
         out.animX = frame.root.x + animated.x;
-        out.animY = frame.root.y + animated.y;
+        out.animY = frame.root.y + animated.y + (tipAboveSole - gap);
         out.animZ = frame.root.z + animated.z;
         if (hasRestOffset) {
             float sin = (float) Math.sin(frame.rootYaw), cos = (float) Math.cos(frame.rootYaw);
@@ -323,6 +371,11 @@ final class LegIk {
         boolean planted = st.mode == FootGaitCoordinator.Mode.PLANTED;
         plantedContact = planted;
         targetY = (float) st.targetTipY;
+        if (articulatedSole) {
+            soleOrientation(orientation, flatSole, animatedSole, st.heading(), planted ? 0f : st.progress);
+            targetY += soleGap(orientation) - lastTipAboveSole;
+            frame.rotation.conjugate(basis).mul(orientation, orientation);
+        }
         evaluate = planted && !frame.travelling && frame.acceptHeight && jointWeight == 1f;
         weight = blend(weight, true, frame.dt, planted ? FADE : WalkSwingPlanner.FADE_IN);
         if (weight == 0f) {
@@ -334,6 +387,10 @@ final class LegIk {
         target.set(goalDx, (float) (targetY - frame.root.y), goalDz);
         if (weight < 1f || !evaluate) contact.clear();
         frame.rotation.transformInverse(target);
+        if (articulatedSole) {
+            rig.submit(binding, weight == 1f ? walkTarget : new IKTarget(target, orientation, weight, weight));
+            return;
+        }
         if (fixedBend) {
             // 单向铰链按落向转动弯曲平面，沿用限位给出的屈膝侧。
             float turn = FootGaitCoordinator.wrapAngle(frame.rootYaw - st.heading());
@@ -344,13 +401,41 @@ final class LegIk {
         // 原片抬起的是哪条腿不一定与本步的支撑脚一致。按踏面判断，不因原片脚高跨阈值
         // 就在一次支撑中途撤销朝向约束。
         boolean guide = Math.abs(supportY - frame.ground) <= WalkSwingPlanner.FLAT_THRESHOLD;
-        if (weight == 1f && guide && guideBend(rig.getBasePose(), binding.node(1), binding.getEffector().getNode())) {
+        if (twoLink && weight == 1f && guide && guideBend(rig.getBasePose(), binding.node(1), binding.getEffector().getNode())) {
             rig.submit(binding, walkTarget);
         } else if (!fixedBend) {
             rig.submit(binding, weight == 1f ? positionTarget : new IKTarget(target, null, weight, 0f));
         } else {
             rig.submit(binding, weight == 1f ? standingTarget : new IKTarget(target, null, weight, 0f, pole));
         }
+    }
+
+    /** 绑定时在盒的三个轴中找最接近竖直的面法线，消除安装倾角，保留脚掌朝向。 */
+    static void levelSole(Quaternionf rest, LocomotionAssembly.SupportShape shape) {
+        var points = shape.points();
+        var normal = new Vector3f();
+        var edge = new Vector3f();
+        for (int i = 1; i < points.length; i <<= 1) {
+            edge.set(points[i].x - points[0].x, points[i].y - points[0].y, points[i].z - points[0].z);
+            if (!(edge.lengthSquared() > 0f)) continue;
+            rest.transform(edge.normalize());
+            if (Math.abs(edge.y) > Math.abs(normal.y)) normal.set(edge);
+        }
+        if (normal.y < 0f) normal.negate();
+        if (normal.y > 0f && normal.x * normal.x + normal.z * normal.z > 1e-12f) {
+            rest.premul(new Quaternionf().rotationTo(normal.x, normal.y, normal.z, 0f, 1f, 0f)).normalize();
+        }
+    }
+
+    /** 支撑时锁定脚掌落地方向，摆动中段恢复原片的足尖和足跟姿态。 */
+    static void soleOrientation(Quaternionf dest, Quaternionf flat, Quaternionf animated, float heading, float progress) {
+        float swing = (float) Math.sin(Math.PI * progress);
+        dest.rotationY((float) Math.PI - heading).mul(flat).slerp(animated, swing * swing);
+    }
+
+    private float soleGap(Quaternionf rotation) {
+        endWorldRotation.rotation(rotation);
+        return rotation.transform(tip, lower).y - shape.lowestY(endWorldRotation);
     }
 
     /**
@@ -410,9 +495,7 @@ final class LegIk {
     void submitTarget(SkeletonInstance rig) {
         var binding = chain == null ? null : chain.binding();
         if (binding == null) return;
-        // 只检查髋和膝，末端自由轮轴不参与站高判定。
-        var weights = rig.getIkWeights();
-        jointWeight = Math.min(weights[binding.node(0)], weights[binding.node(1)]);
+        readChain(rig, binding);
         var baseEnd = rig.getBasePose().global(binding.getEffector().getNode());
         baseEnd.transformPosition(tip, animated);
         frame.rotation.transform(animated);
@@ -457,8 +540,9 @@ final class LegIk {
         goalDz = target.z;
         frame.rotation.transformInverse(target);
         // DRIVE 的屈膝动画提供了弯曲初值，允许求解器复用上一物理步的修正。
-        var goal = weight == 1f ? (rolling ? positionTarget : standingTarget)
-                : new IKTarget(target, null, weight, 0f, rolling ? null : pole);
+        boolean guide = !rolling && fixedBend;
+        var goal = weight == 1f ? (guide ? standingTarget : positionTarget)
+                : new IKTarget(target, null, weight, 0f, guide ? pole : null);
         rig.submit(binding, goal);
     }
 
@@ -484,11 +568,15 @@ final class LegIk {
             contact.clear();
             return;
         }
-        float knee = pose.coordinates(binding.node(1))[kneeSlot];
-        // 若目标本身已超出链长，姿态求解残差可能让实际膝角看起来仍未伸直。
-        boolean extended = solved.distance(pivot) >= 0.999f * length || Math.abs(knee) < STRAIGHT_TOLERANCE
-                || mode == LocomotionMode.WALK && target.distanceSquared(chain.origin()) >= length * length;
-        boolean folded = Math.abs(knee - foldLimit) < FOLDED_TOLERANCE;
+        // 多段链没有能单独代表整腿行程的膝角。横向已对准时，用连续两步未能消除的竖直差判断行程。
+        boolean extended = result != IKStatus.CONVERGED;
+        boolean folded = extended;
+        if (twoLink) {
+            float knee = pose.coordinates(binding.node(1))[kneeSlot];
+            extended = solved.distance(pivot) >= 0.999f * length || Math.abs(knee) < STRAIGHT_TOLERANCE
+                    || mode == LocomotionMode.WALK && target.distanceSquared(chain.origin()) >= length * length;
+            folded = Math.abs(knee - foldLimit) < FOLDED_TOLERANCE;
+        }
         float deltaY = (float) (targetY - frame.root.y - solved.y);
         contact.observe((float) frame.root.y, deltaY, extended, folded, length, targetY,
                 pivot.y, goalDx - pivot.x, goalDz - pivot.z);

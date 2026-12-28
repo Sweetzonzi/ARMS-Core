@@ -5,6 +5,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateGraphController;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.LocomotionLogicGraph;
 import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
@@ -92,7 +93,13 @@ public final class MechaLogicStateMachine {
      */
     public void progress(float dt) {
         postureGraph.progress(dt);
+        var previousMode = variables.get(LOCOMOTION_MODE);
         locomotion.progress(dt);
+        if (previousMode != variables.get(LOCOMOTION_MODE)) {
+            // 模式选择依赖本步姿态。切换后只重判活跃步态的自动边，不能再累计一次动作时长。
+            var gait = childMachines.get(variables.get(POSTURE).molangName() + "_gait");
+            if (gait != null && gait.isStarted()) gait.triggerEvent(null);
+        }
         // air_vert 可能刚在姿态转换时启动，本步就要选到驱动图对应的空中状态。
         if (variables.get(POSTURE) == Posture.AIR
                 && ((variables.get(LOCOMOTION_MODE) == LocomotionMode.HOVER) != variables.get(IS_HOVERING))) {
@@ -119,7 +126,8 @@ public final class MechaLogicStateMachine {
         LocomotionMode mode = variables.get(LOCOMOTION_MODE);
         boolean mobile = mode.availableIn(variables.get(LOCOMOTION_MODES));
         variables.set(CAN_MOVE,
-                mobile && postureAllowsMove && variables.get(GAIT_CAN_MOVE) && verticalAllowsMove);
+                postureAllowsMove && variables.get(GAIT_CAN_MOVE) && verticalAllowsMove
+                        && GaitSubGraphs.requestedGear(variables) != Gait.IDLE);
         variables.set(CAN_JUMP,
                 mobile && mode != LocomotionMode.HOVER && postureAllowsJump && variables.get(GAIT_CAN_JUMP) && verticalAllowsJump);
     }

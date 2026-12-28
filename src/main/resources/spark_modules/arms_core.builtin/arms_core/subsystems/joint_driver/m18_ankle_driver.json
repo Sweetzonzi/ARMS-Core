@@ -1,0 +1,23 @@
+{
+  "type": "machine_max:joint_driver",
+  "rotation_order": "XYZ",
+  "linear": {
+    "ik": false,
+    "max_force": 12000,
+    "max_speed": 4
+  },
+  "angular": {
+    "spring": true,
+    "max_feedforward": 100,
+    "max_force": 10000,
+    "max_speed": 900
+  },
+  "axes": {
+    "X": {},
+    "Y": {},
+    "Z": {},
+    "XR": {},
+    "YR": {},
+    "ZR": {}
+  }
+}

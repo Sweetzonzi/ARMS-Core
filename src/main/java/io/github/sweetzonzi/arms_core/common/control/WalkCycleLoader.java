@@ -40,10 +40,10 @@ final class WalkCycleLoader {
      *
      * @param ik 提供髋部挂点名及末端参考点
      * @param chain 从髋关节到末端刚体的正向运动学路径
-     * @param knee 膝关节下游的子零件，用来定位腿部动画集
+     * @param end 支撑形状所属的末端刚体，其部件提供整条腿的局部动画
      * @param shapes 该脚参与 WALK 的支撑形状，坐标相对末端刚体质心
      */
-    record Leg(LegIk ik, AssemblyIK.Chain chain, SubPart knee, List<LocomotionAssembly.SupportShape> shapes) {}
+    record Leg(LegIk ik, AssemblyIK.Chain chain, SubPart end, List<LocomotionAssembly.SupportShape> shapes) {}
 
     /**
      * 标出通往各髋的独占分支，再让同一分支的子树继承归属。共享祖先和分支外的骨骼不入表。
@@ -140,7 +140,7 @@ final class WalkCycleLoader {
     @Nullable
     private IdleStand sampleStaticPose(SubPart root, List<Leg> legs, String name) {
         if (!bind(root, name, 0f, false)) return null;
-        for (var leg : legs) if (!bind(leg.knee, name, 0f, false)) return null;
+        for (var leg : legs) if (!bind(leg.end, name, 0f, false)) return null;
         index = 0;
         var rootPose = new RootBonePose();
         var r = rootPose.sample(root, bone -> localAtZero(root, bone)).getRotation();
@@ -194,7 +194,7 @@ final class WalkCycleLoader {
                 vec(track.getAnimScaleAt(0f, instance)));
     }
 
-    /** 只展开根、髋、膝挂点用到的轨道。静态动画集可由不同部件共享。 */
+    /** 按需展开根和整条关节路径上的挂点轨道。静态动画集可由不同部件共享。 */
     @Nullable
     private KeyAnimData local(SubPart node, String bone) {
         var instance = clips.get(node.part);
@@ -258,7 +258,7 @@ final class WalkCycleLoader {
         if (!bind(root, name, 0f)) return null;
         float period = clips.get(root.part).getOrigin().getAnimationLength();
         boolean[] usable = new boolean[legs.size()];
-        for (int j = 0; j < legs.size(); j++) usable[j] = bind(legs.get(j).knee, name, period);
+        for (int j = 0; j < legs.size(); j++) usable[j] = bind(legs.get(j).end, name, period);
 
         var rootPose = new RootBonePose();
         var transform = new Matrix4f();

@@ -1,21 +1,140 @@
 package io.github.sweetzonzi.arms_core.common.control.state;
 
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.stream.Stream;
+
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.DRIVE_GEARS;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.ENERGY;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.GAIT;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.GAIT_CAN_JUMP;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.GAIT_CAN_MOVE;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODE;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODES;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.MOVE_SPEED_MODIFIER;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.WALK_GEARS;
+import static io.github.sweetzonzi.arms_core.common.control.state.domain.Gait.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GaitSubGraphsTest extends LogicStateMachineTestSupport {
+
+    static Stream<Arguments> groundGears() {
+        return Stream.of(LocomotionMode.WALK, LocomotionMode.DRIVE).flatMap(mode -> Stream.of(
+                Arguments.of(mode, 0, IDLE,  IDLE,  IDLE),
+                Arguments.of(mode, 1, CREEP, CREEP, CREEP),
+                Arguments.of(mode, 2, JOG,   JOG,   JOG),
+                Arguments.of(mode, 3, JOG,   CREEP, JOG),
+                Arguments.of(mode, 4, IDLE,  IDLE,  SPRINT),
+                Arguments.of(mode, 5, CREEP, CREEP, SPRINT),
+                Arguments.of(mode, 6, JOG,   JOG,   SPRINT),
+                Arguments.of(mode, 7, JOG,   CREEP, SPRINT)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("groundGears")
+    void everyCombinationSelectsOnlyAvailableGears(LocomotionMode mode, int mask, Gait normal, Gait slow, Gait fast) {
+        variables.set(LOCOMOTION_MODES, mode.bit());
+        variables.set(mode == LocomotionMode.WALK ? WALK_GEARS : DRIVE_GEARS, mask);
+        setMovement(true, false, false, 0f);
+        machine.progress(TEST_DT);
+        assertEquals(mode, variables.get(LOCOMOTION_MODE));
+        assertEquals(normal, variables.get(GAIT));
+        assertFinalPermissions(normal != Gait.IDLE, true);
+
+        setMovement(true, true, false, 0f);
+        machine.progress(TEST_DT);
+        assertEquals(slow, variables.get(GAIT));
+
+        setMovement(true, false, true, 0f);
+        machine.progress(TEST_DT);
+        boolean entersJog = fast == SPRINT && slow != JOG && (JOG.bit() & mask) != 0;
+        assertEquals(entersJog ? JOG : fast, variables.get(GAIT));
+        machine.progress(TEST_DT);
+        assertEquals(fast, variables.get(GAIT));
+        assertEquals(fast.molangName(), machine.snapshotStates().get("logic.stand_gait"));
+        assertOneHotConsistency();
+
+        variables.set(ENERGY, 0f);
+        machine.progress(TEST_DT);
+        assertEquals(normal, variables.get(GAIT));
+        assertFinalPermissions(normal != Gait.IDLE, true);
+    }
+
+    @Test
+    void sprintOnlyDriveNeedsPermissionAndCoastsOnRelease() {
+        variables.set(WALK_GEARS, Gait.SPRINT.bit());
+        setMovement(true, false, true, 0f);
+        machine.progress(TEST_DT);
+        assertEquals(Gait.SPRINT, variables.get(GAIT));
+        setMovement(true, false, false, 1f);
+        machine.progress(TEST_DT);
+        assertEquals(Gait.DRIFT, variables.get(GAIT));
+        assertEquals(0f, variables.get(MOVE_SPEED_MODIFIER));
+        assertFinalPermissions(false, true);
+        setMovement(true, false, true, 1f);
+        machine.progress(TEST_DT);
+        assertEquals(Gait.SPRINT, variables.get(GAIT));
+
+        enterPosture(Posture.PRONE);
+        progress(2);
+        assertEquals(Gait.DRIFT, variables.get(GAIT));
+        assertFinalPermissions(false, false);
+    }
+
+    @Test
+    void changingLegsRechecksGaitWithoutInterruptingTimedActions() {
+        enterSprint();
+        variables.set(WALK_GEARS, Gait.CREEP.bit());
+        machine.progress(TEST_DT);
+        assertEquals(Gait.CREEP, variables.get(GAIT));
+
+        machine.broadcastEvent("dodge");
+        variables.set(WALK_GEARS, Gait.SPRINT.bit());
+        progress(7);
+        assertEquals(Gait.DODGE, variables.get(GAIT));
+        machine.progress(TEST_DT);
+        assertEquals(Gait.SPRINT, variables.get(GAIT));
+
+        machine.broadcastEvent("stun");
+        variables.set(WALK_GEARS, Gait.CREEP.bit());
+        progress(15);
+        assertEquals(Gait.STUN, variables.get(GAIT));
+        machine.progress(TEST_DT);
+        assertEquals(Gait.CREEP, variables.get(GAIT));
+        assertFinalPermissions(true, true);
+        assertOneHotConsistency();
+    }
+
+    @Test
+    void airborneMoveWithoutJogUsesSlowGearEvenWhenSprintIsHeld() {
+        variables.set(WALK_GEARS, Gait.CREEP.bit());
+        enterPosture(Posture.AIR);
+        setMovement(true, false, true, 1f);
+        progress(2);
+        assertEquals(Gait.CREEP, variables.get(GAIT));
+        assertFinalPermissions(true, false);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Posture.class, names = {"RIDING", "RAGDOLL"})
+    void posturesWithoutAnActiveGaitEndSprint(Posture posture) {
+        enterSprint();
+        enterPosture(posture);
+        assertEquals(Gait.IDLE, variables.get(GAIT));
+        assertEquals(0f, variables.get(MOVE_SPEED_MODIFIER));
+        assertFinalPermissions(false, false);
+        assertOneHotConsistency();
+    }
 
     @Test
     void idleDoesNotOscillateAtRest() {

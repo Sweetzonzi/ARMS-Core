@@ -183,6 +183,108 @@ public final class LocomotionGameTest {
         helper.succeed();
     }
 
+    /** 同一髋下的步行脚掌和行驶轮子分别接管 IK，收放滑轨由原片驱动。 */
+    @GameTest(template = "empty_platform", batch = "armsWheel", timeoutTicks = 1000)
+    public static void m18SwitchesBetweenSolesAndWheels(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var core = ArmsCore.fromFrame(level, UUID.randomUUID(), ResourceLocation.parse("arms_core:m18_exosuit"),
+                new Transform());
+        var control = core.getMechaControl();
+        var tree = core.getTopology().joints().rootedAt(core.getRootSubPart());
+        var ankles = core.getTopology().nodes().stream().filter(part -> part.subParts.containsKey("foot"))
+                .map(part -> tree.uniquePath(part.subParts.get("foot")).getLast().incoming.drive()).toList();
+        var host = helper.makeMockPlayer(GameType.SURVIVAL);
+        var start = new BlockPos(89, 180, 73);
+        var floor = new HashMap<BlockPos, BlockState>();
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -2; z <= 6; z++) {
+                var pos = start.offset(x, -1, z);
+                floor.put(pos, level.getBlockState(pos));
+                level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+            }
+        }
+        var done = new CompletableFuture<Void>();
+        var idle = MechaConditionSnapshot.builder().build();
+        var forward = new WorldDirection(0, 1);
+        var walk = MechaConditionSnapshot.builder().moveWorld(forward).tryWalk(true).build();
+        var jog = MechaConditionSnapshot.builder().moveWorld(forward).build();
+        var sprint = MechaConditionSnapshot.builder().moveWorld(forward).trySprint(true).build();
+        class Trace {
+            void check(LocomotionMode mode, Gait gait) {
+                boolean drive = mode == LocomotionMode.DRIVE;
+                if (control.getCurrentLocomotionMode() != mode || control.getCurrentGait() != gait) {
+                    throw new AssertionError("预期 " + mode + "/" + gait + "，实际 " + control.snapshotLogicState());
+                }
+                var feet = control.getLocomotion().footSamples();
+                if (ankles.size() != 2 || feet.size() != 2 || feet.stream().anyMatch(foot ->
+                        (foot.radius() > 0f) != drive || foot.status() == null || foot.jointWeight() != 1f)) {
+                    throw new AssertionError("支撑末端未按模式绑定 " + feet);
+                }
+                // DRIVE 三个片段的收脚位移均为 [0, 9, -3]，模型比例 0.7，安装帧 Z 反向。
+                var expected = drive ? new Vector3f(0, 9, 3).multLocal(0.7f / 16f) : new Vector3f();
+                for (var ankle : ankles) {
+                    var target = new Vector3f(ankle.animationTarget(0), ankle.animationTarget(1), ankle.animationTarget(2));
+                    var actual = ankle.joint.getPivotOffset(null);
+                    if (!(target.distance(expected) < 1e-4f && actual.distance(expected) < 0.02f)) {
+                        throw new AssertionError(mode + " 收放滑轨应由动画驱动 " + target + " 实际 " + actual);
+                    }
+                }
+            }
+
+            void at(int step, Runnable action) {
+                physics.submitDelayedTask(PPhase.POST, step, () -> {
+                    try {
+                        if (!done.isDone()) action.run();
+                    } catch (RuntimeException | Error error) {
+                        done.completeExceptionally(error);
+                    }
+                    return null;
+                });
+            }
+        }
+        var trace = new Trace();
+        host.setPos(start.getX() + 0.5, start.getY(), start.getZ() + 0.5);
+        ArmsCore.bindHostOf(host, core);
+        MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
+        MechaCoreRegistry.enterPhysicsSpace(core, new Vector3f(start.getX() + 0.5f,
+                start.getY() + core.getControlAttr().height() / 2, start.getZ() + 0.5f));
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(core.isInLevel(), "等待 M18 入场"))
+                .thenExecute(() -> {
+                    trace.at(60, () -> core.writeConditionSnapshot(walk));
+                    trace.at(90, () -> {
+                        trace.check(LocomotionMode.WALK, Gait.CREEP);
+                        core.writeConditionSnapshot(jog);
+                    });
+                    trace.at(110, () -> {
+                        trace.check(LocomotionMode.WALK, Gait.JOG);
+                        core.writeConditionSnapshot(sprint);
+                    });
+                    trace.at(130, () -> {
+                        trace.check(LocomotionMode.WALK, Gait.JOG);
+                        core.writeConditionSnapshot(idle);
+                        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+                    });
+                    trace.at(230, () -> {
+                        trace.check(LocomotionMode.DRIVE, Gait.IDLE);
+                        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+                    });
+                    trace.at(330, () -> {
+                        trace.check(LocomotionMode.WALK, Gait.IDLE);
+                        done.complete(null);
+                    });
+                }).thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待 M18 切换支撑末端"))
+                .thenExecute(() -> {
+                    try {
+                        done.join();
+                    } finally {
+                        ArmsCore.bindHostOf(host, null);
+                        MechaCoreRegistry.removeServer(core);
+                        floor.forEach(level::setBlockAndUpdate);
+                    }
+                }).thenSucceed();
+    }
+
     /** 验证足底承重时的轮式牵引、转向、制动以及离地后的动力释放。 */
     @GameTest(template = "empty_platform", batch = "armsWheel", timeoutTicks = 18000)
     public static void wheelTractionReleaseBrakeAndPivot(GameTestHelper helper) {

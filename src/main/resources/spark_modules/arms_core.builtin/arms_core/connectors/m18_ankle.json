@@ -1,0 +1,39 @@
+{
+  "type": "advanced",
+  "direction": "yn",
+  "joint_attrs": {
+    "x": {
+      "lower_limit": -0.01,
+      "upper_limit": 0.01
+    },
+    "y": {
+      "lower_limit": -0.03,
+      "upper_limit": 0.40
+    },
+    "z": {
+      "lower_limit": -0.14,
+      "upper_limit": 0.02
+    },
+    "xr": {
+      "lower_limit": -90,
+      "upper_limit": 90,
+      "equilibrium": 0,
+      "stiffness": 1.0,
+      "damping": 0.25
+    },
+    "yr": {
+      "lower_limit": -30,
+      "upper_limit": 30,
+      "equilibrium": 0,
+      "stiffness": 0.4,
+      "damping": 0.08
+    },
+    "zr": {
+      "lower_limit": -30,
+      "upper_limit": 30,
+      "equilibrium": 0,
+      "stiffness": 0.6,
+      "damping": 0.15
+    }
+  }
+}

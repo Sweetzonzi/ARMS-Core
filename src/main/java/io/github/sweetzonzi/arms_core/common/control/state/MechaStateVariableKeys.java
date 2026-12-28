@@ -72,6 +72,11 @@ public final class MechaStateVariableKeys {
             key("arms_core:hover_landed", false);
     public static final StateVariableKey<Integer> LOCOMOTION_MODES =
             key("arms_core:locomotion_modes", LocomotionMode.WALK.bit());
+    /** 连通驱动腿各自支持的档位交集。独立控制器默认支持全部档位。 */
+    public static final StateVariableKey<Integer> WALK_GEARS =
+            key("arms_core:walk_gears", Gait.ALL_GEARS);
+    public static final StateVariableKey<Integer> DRIVE_GEARS =
+            key("arms_core:drive_gears", Gait.ALL_GEARS);
 
     /** 操作模式：一般 / 战斗。与运动状态正交，由逻辑层写入并随快照同步。 */
     public static final StateVariableKey<OperatorMode> OPERATOR_MODE =
@@ -233,6 +238,10 @@ public final class MechaStateVariableKeys {
     /** 是否有移动输入（前进/侧移任一非零） */
     public static final StateVariableKey<Boolean> HAS_INPUT =
             key("arms_core:has_input", false);
+
+    /** 同一份横向输入在手动行驶时只转向，在步行时可侧移。 */
+    public static final StateVariableKey<Boolean> DRIVE_STEERING_ONLY =
+            key("arms_core:drive_steering_only", false);
 
     /** 冲刺请求（连续量）：输入源想要冲刺；能否真的进入 sprint 由步态图判定 */
     public static final StateVariableKey<Boolean> TRY_SPRINT =

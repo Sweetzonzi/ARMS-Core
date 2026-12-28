@@ -327,11 +327,6 @@
 							"origin": [9, 4.3, -11.5],
 							"size": [8.5, 18.2, 20.5],
 							"uv": {}
-						},
-						{
-							"origin": [7, 0, -15],
-							"size": [12, 4.3, 24],
-							"uv": {}
 						}
 					]
 				},
@@ -461,6 +456,17 @@
 					"name": "LeftArmsFoot",
 					"parent": "ArmsLeftlowerleg1",
 					"pivot": [13.125, 5.613, -4.18701],
+					"locators": {
+						"left_ankle_socket": [13.125, 5.613, -4.18701]
+					}
+				},
+				{
+					"name": "ARMS_LeftFoot",
+					"parent": "LeftArmsFoot",
+					"pivot": [13.125, 5.613, -4.18701],
+					"locators": {
+						"left_ankle_plug": [13.125, 5.613, -4.18701]
+					},
 					"cubes": [
 						{"origin": [7.8575, -0.25, -15.5625], "size": [3, 1, 5.725], "uv": [189, 152]},
 						{"origin": [9.8575, 0.75, -13.0625], "size": [1, 1, 3.5], "uv": [212, 90]},
@@ -511,8 +517,20 @@
 					]
 				},
 				{
+					"name": "LeftFootHitBox",
+					"parent": "ARMS_LeftFoot",
+					"pivot": [13.125, 5.613, -4.18701],
+					"cubes": [
+						{
+							"origin": [7, 0, -15],
+							"size": [12, 4.3, 24],
+							"uv": {}
+						}
+					]
+				},
+				{
 					"name": "ysmGlow9",
-					"parent": "LeftArmsFoot",
+					"parent": "ARMS_LeftFoot",
 					"pivot": [8.8575, 2.37763, 7.38908],
 					"cubes": [
 						{"origin": [17.9425, 1.35263, 0.32658], "size": [1, 0.5, 6.125], "uv": [232.75, 83]},
@@ -1684,11 +1702,6 @@
 							"origin": [-17.5, 4.3, -11.5],
 							"size": [8.5, 18.2, 20.5],
 							"uv": {}
-						},
-						{
-							"origin": [-19, 0, -15],
-							"size": [12, 4.3, 24],
-							"uv": {}
 						}
 					]
 				},
@@ -1818,6 +1831,17 @@
 					"name": "RightArmsFoot",
 					"parent": "ArmsRightlowerleg1",
 					"pivot": [-13.125, 5.613, -4.18701],
+					"locators": {
+						"right_ankle_socket": [-13.125, 5.613, -4.18701]
+					}
+				},
+				{
+					"name": "ARMS_RightFoot",
+					"parent": "RightArmsFoot",
+					"pivot": [-13.125, 5.613, -4.18701],
+					"locators": {
+						"right_ankle_plug": [-13.125, 5.613, -4.18701]
+					},
 					"cubes": [
 						{"origin": [-10.8575, -0.25, -15.5625], "size": [3, 1, 5.725], "uv": [189, 152], "mirror": true},
 						{"origin": [-10.8575, 0.75, -13.0625], "size": [1, 1, 3.5], "uv": [212, 90], "mirror": true},
@@ -1868,8 +1892,20 @@
 					]
 				},
 				{
+					"name": "RightFootHitBox",
+					"parent": "ARMS_RightFoot",
+					"pivot": [-13.125, 5.613, -4.18701],
+					"cubes": [
+						{
+							"origin": [-19, 0, -15],
+							"size": [12, 4.3, 24],
+							"uv": {}
+						}
+					]
+				},
+				{
 					"name": "ysmGlow8",
-					"parent": "RightArmsFoot",
+					"parent": "ARMS_RightFoot",
 					"pivot": [-8.8575, 2.37763, 7.38908],
 					"cubes": [
 						{"origin": [-18.9425, 1.35263, 0.32658], "size": [1, 0.5, 6.125], "uv": [232.75, 83], "mirror": true},

@@ -14,6 +14,10 @@
       ],
       "locomotion": {
         "supports": {
+          "sole": {
+            "sub_part": "foot",
+            "hit_box": "LeftFootHitBox"
+          },
           "wheel": {
             "sub_part": "wheel",
             "hit_box": "LeftWheelHitBox"
@@ -21,14 +25,13 @@
         },
         "walk": {
           "supports": [
-            "wheel"
+            "sole"
           ],
           "max_force": 550,
           "lift_power": 450,
           "drag_limit": 550,
-          "walk_speed": 1.8,
-          "jog_speed": 4.5,
-          "sprint_speed": 6.2,
+          "walk_speed": 1.75,
+          "jog_speed": 2.5,
           "brake_assist": 1.0
         },
         "drive": {
@@ -85,7 +88,7 @@
           "block_collision": "false",
           "collision_height": 1.25,
           "climb_assist": false,
-          "mass": 7,
+          "mass": 5,
           "hit_boxes": {
             "LeftShinHitBox": {
               "type": "box"
@@ -104,6 +107,37 @@
               "overwrite": {
                 "direction": "xp"
               }
+            },
+            "left_ankle_socket": {
+              "locator": "left_ankle_socket",
+              "definition": "arms_core:m18_ankle",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.left_ankle_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:m18_ankle_driver",
+              "connector": "left_ankle_socket"
+            }
+          }
+        },
+        "foot": {
+          "start_bone": "ARMS_LeftFoot",
+          "block_collision": "false",
+          "collision_height": 1.25,
+          "climb_assist": false,
+          "mass": 2,
+          "hit_boxes": {
+            "LeftFootHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_ankle_plug": {
+              "locator": "left_ankle_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
             }
           }
         },
@@ -143,6 +177,10 @@
       ],
       "locomotion": {
         "supports": {
+          "sole": {
+            "sub_part": "foot",
+            "hit_box": "RightFootHitBox"
+          },
           "wheel": {
             "sub_part": "wheel",
             "hit_box": "RightWheelHitBox"
@@ -150,14 +188,13 @@
         },
         "walk": {
           "supports": [
-            "wheel"
+            "sole"
           ],
           "max_force": 550,
           "lift_power": 450,
           "drag_limit": 550,
-          "walk_speed": 1.8,
-          "jog_speed": 4.5,
-          "sprint_speed": 6.2,
+          "walk_speed": 1.75,
+          "jog_speed": 2.5,
           "brake_assist": 1.0
         },
         "drive": {
@@ -226,7 +263,7 @@
           "block_collision": "false",
           "collision_height": 1.25,
           "climb_assist": false,
-          "mass": 7,
+          "mass": 5,
           "hit_boxes": {
             "RightShinHitBox": {
               "type": "box"
@@ -245,6 +282,37 @@
               "overwrite": {
                 "direction": "xn"
               }
+            },
+            "right_ankle_socket": {
+              "locator": "right_ankle_socket",
+              "definition": "arms_core:m18_ankle",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.right_ankle_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:m18_ankle_driver",
+              "connector": "right_ankle_socket"
+            }
+          }
+        },
+        "foot": {
+          "start_bone": "ARMS_RightFoot",
+          "block_collision": "false",
+          "collision_height": 1.25,
+          "climb_assist": false,
+          "mass": 2,
+          "hit_boxes": {
+            "RightFootHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_ankle_plug": {
+              "locator": "right_ankle_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
             }
           }
         },

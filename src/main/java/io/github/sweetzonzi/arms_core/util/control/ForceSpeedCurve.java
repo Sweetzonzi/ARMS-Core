@@ -37,9 +37,10 @@ public final class ForceSpeedCurve {
      * @param alongSpeed 沿意图方向的带符号速度（m/s）
      * @param spec       该源的力速参数
      * @param gait       档位
-     * @return 出力（N），落于 {@code [−B, +F]}
+     * @return 出力（N），落于 {@code [−B, +F]}。本件未声明的档位不产生推力或反拖
      */
     public static double signedForce(double alongSpeed, LegDriveAttr spec, Gait gait) {
+        if ((spec.gaitMask() & gait.bit()) == 0) return 0.0;
         double effective = Math.max(alongSpeed, 0.0);
         double noLoad = spec.noLoadSpeed(gait);
         double ratio = effective / noLoad;

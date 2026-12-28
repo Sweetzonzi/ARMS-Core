@@ -140,9 +140,9 @@ public final class GroundDrive {
         return Math.min(weighted / capability, 1.0);
     }
 
-    /** 按部件常速档衰减辅助权重，轮履传入纵向速度，步行传入水平速率。 */
+    /** 按部件的制动参考速度衰减辅助权重，轮履传入纵向速度，步行传入水平速率。 */
     static double assistWeight(LegDriveAttr attr, double speed) {
-        double ratio = speed / attr.jogSpeed();
+        double ratio = speed / attr.brakeReferenceSpeed();
         double squared = ratio * ratio;
         return attr.brakeAssist() * Math.exp(-squared * squared);
     }

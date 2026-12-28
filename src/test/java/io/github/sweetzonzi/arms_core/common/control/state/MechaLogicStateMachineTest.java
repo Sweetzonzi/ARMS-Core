@@ -13,6 +13,38 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
 
     @Test
+    void airborneSwitchUsesOnlyTheTargetModeGearSetAndPreservesJumpState() {
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit()
+                | LocomotionMode.SKIM.bit() | LocomotionMode.HOVER.bit());
+        variables.set(WALK_GEARS, Gait.CREEP.bit());
+        variables.set(DRIVE_GEARS, Gait.JOG.bit());
+        enterPosture(Posture.AIR);
+        variables.set(KCC_JUMP_BOOSTING, true);
+        setMovement(true, false, true, 2f);
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.CREEP, Vertical.JUMP_BOOST);
+
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+        assertState(Posture.AIR, Gait.JOG, Vertical.JUMP_BOOST);
+        machine.progress(TEST_DT);
+        variables.set(EVENT_TOGGLE_DRIVE, false);
+        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        assertState(Posture.AIR, Gait.SPRINT, Vertical.JUMP_BOOST);
+
+        variables.set(EVENT_TOGGLE_FLY, true);
+        machine.progress(TEST_DT);
+        variables.set(EVENT_TOGGLE_FLY, false);
+        assertState(Posture.AIR, Gait.SPRINT, Vertical.HOVER);
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit());
+        variables.set(KCC_JUMP_BOOSTING, false);
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.CREEP, Vertical.FALL);
+        assertOneHotConsistency();
+    }
+
+    @Test
     void returningToStandConsumesOneToggleAfterPostureTransition() {
         variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit());
         enterPosture(Posture.CROUCH);

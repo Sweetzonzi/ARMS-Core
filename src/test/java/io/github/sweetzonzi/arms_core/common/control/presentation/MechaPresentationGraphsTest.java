@@ -153,6 +153,11 @@ class MechaPresentationGraphsTest {
         assertEquals("drive_coast", nodeOf(machine));
         assertEquals("drive_idle", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
         variables.set(LOCOMOTION_MODE, LocomotionMode.WALK);
+        machine.progress(DT);
+        assertEquals("idle", nodeOf(machine), "切回步行时，滑行不能保留轮履动画");
+        setGait(Gait.CREEP);
+        machine.progress(DT);
+        assertEquals("walk", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
         setGait(Gait.JOG);
         machine.progress(DT);
         assertEquals("move", nodeOf(machine));

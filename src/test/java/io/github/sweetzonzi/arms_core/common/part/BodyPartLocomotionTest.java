@@ -8,6 +8,8 @@ import cn.solarmoon.spark_core.animation.model.origin.OUVUnion;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
+import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
@@ -66,8 +68,9 @@ class BodyPartLocomotionTest {
         var encoded = BodyPartType.CODEC.encodeStart(JsonOps.INSTANCE, type).getOrThrow();
         var decoded = BodyPartType.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow();
         assertEquals(1, decoded.locomotionModes("ordinary"));
-        assertEquals(300f, decoded.locomotion("ordinary").walk().orElseThrow().leg().liftPower());
+        assertEquals(LocomotionAttr.DEFAULT_LEG, decoded.locomotion("ordinary").walk().orElseThrow().leg());
         assertEquals(3, decoded.locomotionModes("wheel"));
+        assertEquals(Gait.ALL_GEARS, decoded.locomotion("wheel").drive().orElseThrow().leg().gaitMask());
         assertEquals(2.5f, decoded.getGravityFactor());
         wheel.add("locomotion_modes", JsonParser.parseString("[\"drvie\"]"));
         assertTrue(BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).error().isPresent());
@@ -80,8 +83,8 @@ class BodyPartLocomotionTest {
         part.add("variants", leg);
         leg.add("locomotion", JsonParser.parseString("""
                 {"supports":{"foot":{"sub_part":"body","hit_box":"body"}},
-                 "walk":{"supports":["foot"],"max_force":215},
-                 "drive":{"supports":["foot"],"max_force":310,"brake_force":440}}
+                 "walk":{"supports":["foot"],"max_force":215,"walk_speed":2},
+                 "drive":{"supports":["foot"],"max_force":310,"brake_force":440,"jog_speed":8}}
                 """));
         var attr = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow().locomotion("default");
         assertEquals(3, attr.mask());
@@ -89,7 +92,7 @@ class BodyPartLocomotionTest {
         assertEquals(300f, attr.walk().orElseThrow().leg().liftPower(), "walk 缺省 lift_power 为 300");
         assertEquals(0f, attr.drive().orElseThrow().leg().liftPower(), "drive 缺省 lift_power 为 0");
 
-        leg.add("locomotion", JsonParser.parseString("{\"walk\":{\"lift_power\":0}}"));
+        leg.add("locomotion", JsonParser.parseString("{\"walk\":{\"jog_speed\":4,\"lift_power\":0}}"));
         assertEquals(0f, BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow()
                 .locomotion("default").walk().orElseThrow().leg().liftPower(), "显式 0 不被缺省覆盖");
 
@@ -98,12 +101,62 @@ class BodyPartLocomotionTest {
     }
 
     @Test
+    void groundModesKeepExactlyTheirDeclaredGearsEvenAtDefaultSpeeds() {
+        var codec = LocomotionAttr.FIELDS.codec();
+        for (int mask = 1; mask <= Gait.ALL_GEARS; mask++) {
+            var config = new JsonObject();
+            var modes = new JsonObject();
+            config.add("locomotion", modes);
+            int driveMask = Gait.ALL_GEARS + 1 - mask;
+            modes.add("walk", speeds(mask, 1.6f, 4.317f, 5.612f));
+            modes.add("drive", speeds(driveMask, 3f, 10f, 20f));
+            var attr = codec.parse(JsonOps.INSTANCE, config).getOrThrow();
+            assertEquals(mask, attr.walk().orElseThrow().leg().gaitMask());
+            assertEquals(driveMask, attr.drive().orElseThrow().leg().gaitMask());
+            var encoded = codec.encodeStart(JsonOps.INSTANCE, attr).getOrThrow();
+            assertEquals(config, encoded);
+            assertEquals(attr, codec.parse(JsonOps.INSTANCE, encoded).getOrThrow());
+        }
+    }
+
+    private static JsonObject speeds(int mask, float creep, float jog, float sprint) {
+        var fields = new JsonObject();
+        if ((mask & 1) != 0) fields.addProperty("walk_speed", creep);
+        if ((mask & 2) != 0) fields.addProperty("jog_speed", jog);
+        if ((mask & 4) != 0) fields.addProperty("sprint_speed", sprint);
+        return fields;
+    }
+
+    @Test
+    void groundModesRequireAtLeastOneGearAndFinitePositiveSpeeds() {
+        var codec = LocomotionAttr.FIELDS.codec();
+        for (var name : List.of("walk", "drive")) {
+            var config = new JsonObject();
+            var modes = new JsonObject();
+            config.add("locomotion", modes);
+            var fields = new JsonObject();
+            modes.add(name, fields);
+            assertTrue(codec.parse(JsonOps.INSTANCE, config).isError());
+            fields.addProperty("max_force", 350f);
+            assertTrue(codec.parse(JsonOps.INSTANCE, config).isError());
+            for (var field : List.of("walk_speed", "jog_speed", "sprint_speed")) {
+                fields.addProperty("jog_speed", 5f);
+                for (float value : new float[]{0f, -1f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
+                    fields.addProperty(field, value);
+                    assertTrue(codec.parse(JsonOps.INSTANCE, config).isError(), config::toString);
+                }
+                fields.remove(field);
+            }
+        }
+    }
+
+    @Test
     void rejectsDanglingOrAmbiguousSupportsAndUnknownModes() {
         var part = new JsonObject();
         var leg = variant();
         part.add("variants", leg);
         for (var invalid : List.of("""
-                {"drive":{"supports":["missing"]}}
+                {"drive":{"supports":["missing"],"jog_speed":10}}
                 """, """
                 {"skim":{"lift_force":800,"supports":["missing"]}}
                 """, """
@@ -117,11 +170,11 @@ class BodyPartLocomotionTest {
                 """, """
                 {"hover":{"lift_force":900,"ceiling":0,"ceiling_mode":"agl"}}
                 """, """
-                {"walk":{},"supports":{"bad":{"sub_part":"body","locator":"foot"}}}
+                {"walk":{"jog_speed":4},"supports":{"bad":{"sub_part":"body","locator":"foot"}}}
                 """, """
-                {"walk":{},"supports":{"bad":{"sub_part":"body","locator":"foot","hit_box":"body"}}}
+                {"walk":{"jog_speed":4},"supports":{"bad":{"sub_part":"body","locator":"foot","hit_box":"body"}}}
                 """, """
-                {"drive":{},"supports":{"bad":{"sub_part":"body"}}}
+                {"drive":{"jog_speed":10},"supports":{"bad":{"sub_part":"body"}}}
                 """, """
                 {"drvie":{}}
                 """)) {

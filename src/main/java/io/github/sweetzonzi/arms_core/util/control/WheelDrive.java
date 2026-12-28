@@ -97,6 +97,7 @@ public final class WheelDrive {
                 double along = (speed + rate * leg.arm()) * Math.signum(throttle);
                 double drive = 0;
                 for (int i = 0; i < GearResponse.GEARS.size(); i++) {
+                    if (weights[i] == 0.0) continue;
                     drive += weights[i] * ForceSpeedCurve.signedForce(along, attr, GearResponse.GEARS.get(i));
                 }
                 base = throttle * drive * scale;
