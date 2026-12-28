@@ -59,7 +59,7 @@
 - `common/control/presentation/MechaMotionInputs.java#updateServerInputs` 使用扣除支撑面速度后的水平速率，复用 0.05 s 的指数平滑。移动平台平移、楼梯竖直升降都不计入步频。
 - `common/control/WalkCycle.java#playbackRate` 给出基础倍率。主动输入时最低 0.35 倍，最高 2 倍。`common/control/WalkStepPlan.java#fitRate` 用上个物理步测出的支撑行程限制提高必要的步频。常跑和冲刺进入可腾空规划时用 `common/control/WalkCycle.java#flightRate`，以实际速度和自然速度之比的平方根分担倍率，步幅放大上限为 1.5 倍。
 - `common/control/WalkCycle.java#strideAtRate` 根据速度比和选定倍率求主动步幅缩放。松键时使用 `common/control/WalkCycle.java#strideScale` 的减速分支。速率与行程限制同时生效时，控制器位移优先。
-- `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 用调度器提交的展开相位驱动共享轨道，同周期的各腿独占轨道按腿取时。常驻层、观察、闪避和 DRIVE 各自独立计时。
+- `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 用 `common/control/WalkPoseClock.java#finish` 算出的展开相位驱动共享轨道，同周期的各腿独占轨道按腿取时。同步组等权，证据冲突时减小纠偏，躯干和附属件从同一时刻采样。常驻层、观察、闪避和 DRIVE 各自独立计时。
 - `common/ArmsCore.java#DATA_WALK_RATE` 是同步到客户端的浮点播放倍率。倍率随 `common/control/presentation/PoseMotionBuffer.java#advance` 的位姿样本交给客户端。客户端不重算步态。只同步倍率，不保证中途加入时两端步相完全对齐。
 
 **独立调速实验，未启用锁脚。** 按 §4 的 800 点参考支撑窗口复测，两个素体三档平地直行，各约 19 m，略过起步 1.2 s 后共得到 73 个完整窗口。对各侧先求均值，再对六组等权平均。首末前后位置差绝对值从原速的 11.34 cm 降到约 2.25 cm，窗口内前后活动范围从 21.65 cm 降到约 13.78 cm。§4 的 0.92 cm 来自按空载速度固定倍率的独立实验。实速调节会响应加减速，无法消除支撑段内非匀速回撤，锁脚处理见 §7。
@@ -78,7 +78,9 @@
 | `walk_forecast_100`、`walk_forecast_200`、`walk_forecast_400` | 对应毫秒后的单组预测位移 ΔX、ΔZ，单位 m |
 | `walk_pose_<髋挂点名>` | 积分前髋、IK 前、IK 后末端的三组世界 XYZ。未执行 IK 时末组三项可为 NaN |
 | `walk_event_<髋挂点名>` | 本腿的步序号、接触状态、触地窗号、裁决原因、原片采样相位、估计剩余支撑秒数。斜杠分隔，后两项无数据为 −1。PENDING 表示目标已到期且仍在等可达条件 |
-| `walk_rate` | WALK 片段本步的倍率，包括混入和提前交接 |
+| `walk_clock` | 当前片段的调度展开相位、共享展开相位、相位一致度、有效组数，斜杠分隔。前两项单位为周。起步和换片按新片段重新定位，一致度范围 [0, 1]，无有效组时为零 |
+| `walk_contact_<髋挂点名>` | 本物理步摆动确认触地的步序号。可与同一步开始的下一次摆动区分。分装配、调度生命周期、挂点和步序统计 |
+| `walk_rate` | WALK 共享轨道的播放倍率，包括混入、提前交接和相位纠偏 |
 | `walk_phase` | 该片段归一化步相，范围 [0, 1) |
 | `walk_mark_<序号>` | 按到达时间排列的类型、髋挂点名、剩余秒数、世界 X、Y、Z、偏航弧度，以斜杠分隔。`SUPPORT` 为支点，`ACTIVE` 为在途目标，`FORECAST` 为试算落点 |
 | `landing_<髋挂点名>` | 该脚首个非支撑标记的秒数、世界 X、世界 Z，以斜杠分隔 |

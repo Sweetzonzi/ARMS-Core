@@ -233,6 +233,11 @@ public final class LocomotionAssembly {
      */
     public void appendWalkForecast(StringBuilder out, List<FootSample> samples) {
         footGait.plan.appendForecast(out);
+        var schedule = footGait.scheduler;
+        if (schedule.enabled()) {
+            out.append("|walk_clock=").append(schedule.clock()).append('/').append(schedule.pose.phase())
+                    .append('/').append(schedule.pose.coherence()).append('/').append(schedule.pose.count());
+        }
         for (int i = 0; i < Math.min(samples.size(), walkInputs.size()); i++) {
             var in = walkInputs.get(i);
             if (!in.available || !feet.get(i).ik.isWalkRequested()) continue;
@@ -244,6 +249,7 @@ public final class LocomotionAssembly {
                             ? "PENDING" : st.mode.name()).append('/').append(st.window).append('/').append(slot.reason).append('/')
                     .append(slot.foot == null ? -1f : slot.sample).append('/')
                     .append(slot.foot == null || !Float.isFinite(slot.deadline) ? -1f : slot.deadline);
+            if (st.contact != 0) out.append("|walk_contact_").append(in.hip).append('=').append(st.contact);
             out.append("|walk_pose_").append(in.hip).append('=')
                     .append(in.hipX).append('/').append(in.hipY).append('/').append(in.hipZ).append('/')
                     .append(in.animX).append('/').append(in.animY).append('/').append(in.animZ).append('/')
@@ -443,9 +449,8 @@ public final class LocomotionAssembly {
 
     void prepareFeet(LegIk.Frame frame, boolean enabled) {
         stepFootprints = List.of();
-        if (!enabled || frame.mode != LocomotionMode.WALK || (!frame.plant && !frame.walking)) {
-            clearGait();
-        }
+        boolean stepping = enabled && frame.mode == LocomotionMode.WALK && (frame.plant || frame.walking);
+        if (!stepping) clearGait();
         for (int i = 0; i < feet.size(); i++) {
             var foot = feet.get(i);
             var support = foot.support;
@@ -454,7 +459,10 @@ public final class LocomotionAssembly {
                     && support.node.powered && support.node.subPart.getHitBox(support.hitBoxId).isActive();
             foot.ik.requestPose(frame, foot.knee.incoming.joint(), available);
         }
-        if (!enabled || frame.mode != LocomotionMode.WALK || (!frame.plant && !frame.walking)) return;
+        if (!stepping) {
+            if (frame.presenter != null) frame.presenter.releaseWalk();
+            return;
+        }
         while (walkInputs.size() < feet.size()) walkInputs.add(new FootGaitCoordinator.FootInput());
         if (walkInputs.size() > feet.size()) walkInputs.subList(feet.size(), walkInputs.size()).clear();
         boolean requested = false;
@@ -462,7 +470,10 @@ public final class LocomotionAssembly {
             feet.get(i).ik.prepareStepInput(walkInputs.get(i));
             requested |= walkInputs.get(i).available;
         }
-        if (!requested) return;
+        if (!requested) {
+            if (frame.presenter != null) frame.presenter.releaseWalk();
+            return;
+        }
         var plan = footGait.plan;
         plan.motion(frame.root.x, frame.root.z, frame.rootYaw, frame.walkVelocity.x,
                 frame.walkVelocity.z, frame.yawRate, frame.yaw, frame.steeringSpeed);
@@ -471,8 +482,8 @@ public final class LocomotionAssembly {
         footGait.prepare(walkInputs, frame.dt);
         var schedule = footGait.scheduler;
         if (frame.presenter != null && frame.walkCycle() != null && schedule.enabled()) {
-            frame.presenter.sampleWalk(schedule.clock(), schedule.samples(), plan.rate());
-        }
+            frame.presenter.sampleWalk(schedule.pose.phase(), schedule.samples(), schedule.pose.rate());
+        } else if (frame.presenter != null) frame.presenter.releaseWalk();
     }
 
     public void submitFootTargets(SkeletonInstance rig) {

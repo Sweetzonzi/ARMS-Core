@@ -254,4 +254,75 @@ class WalkSchedulerTest {
                     || gait.state(2).mode == Mode.PLANTED);
         }
     }
+
+    @Test
+    void transferMapsSameSwingToEachNewLandingWithoutTriggeringAnotherStep() {
+        var walk = clip(0.60f, 0f, 0.50f);
+        var run = clip(0.72f, 0.28f, 0.78f);
+        var sprint = clip(0.55f, 0.45f, 0.95f);
+        for (int i = 0; i <= 12; i++) move(walk, i * DT, 0);
+        int first = gait.state(0).mode == Mode.SWINGING ? 0 : 1;
+        var st = gait.state(first);
+        long sequence = st.sequence;
+        assertTrue(sequence > 0 && st.progress > 0f && st.progress < 1f);
+        for (int i = 13; i <= 14; i++) {
+            var target = i == 13 ? run : sprint;
+            var track = target.feet().get(first);
+            move(target, i * DT, 0);
+            assertEquals(Mode.SWINGING, st.mode);
+            assertEquals(sequence, st.sequence);
+            var in = legs.get(first);
+            float end = gait.plan.landingPhase(in, track, 0);
+            float span = gait.plan.swingSpan(in, track, 0);
+            assertEquals(WalkCycle.wrap(end - span * (1f - st.progress)), gait.scheduler.samples()[first], 1e-5);
+            assertEquals(1, gait.scheduler.pose.count());
+        }
+        int contacts = 0;
+        for (int i = 15; i < 75; i++) {
+            move(sprint, i * DT, 0);
+            if (st.contact == sequence) {
+                contacts++;
+                assertEquals(Mode.PLANTED, st.mode);
+                assertEquals(sprint.feet().get(first).stance().landingPhase(), gait.scheduler.samples()[first], 1e-5);
+            }
+        }
+        assertEquals(1, contacts);
+    }
+
+    @Test
+    void runPoseHandoffCarriesTheOriginalProgressThroughAnotherSwitch() {
+        var run = clip(0.60f, 0f, 0.5f);
+        var a = clip(0.65f, 0.28f, 0.78f);
+        var b = clip(0.72f, 0.76f, 0.26f);
+        for (int i = 0; i <= 14; i++) move(run, i * DT, 0);
+        int first = gait.state(0).mode == Mode.SWINGING ? 0 : 1;
+        var st = gait.state(first);
+        float fraction = 1f - st.progress;
+        assertTrue(fraction > 0f && fraction < 1f);
+        st.contactBlend = 0.25f;
+        for (int i = 15; i <= 16; i++) {
+            var target = i == 15 ? a : b;
+            move(target, i * DT, 0);
+            assertNull(st.track);
+            assertTrue(st.progress > 0f && st.progress < 0.1f);
+            var foot = target.feet().get(first);
+            float span = gait.plan.swingSpan(legs.get(first), foot, 0);
+            float end = gait.plan.landingPhase(legs.get(first), foot, 0);
+            assertEquals(WalkCycle.wrap(end - fraction * (1f - st.progress) * span),
+                    gait.scheduler.samples()[first], 1e-5);
+        }
+    }
+
+    @Test
+    void absentFootReleasesLocalTimeAndCannotVoteForTheBody() {
+        var walk = clip(0.6f, 0, 0.5f);
+        for (int i = 0; i < 5; i++) move(walk, i * DT, 0);
+        assertEquals(1, gait.scheduler.pose.count());
+        int first = gait.state(0).mode == Mode.SWINGING ? 0 : 1;
+        legs.get(first).available = false;
+        move(walk, 0.05f, 0);
+        assertEquals(0, gait.scheduler.pose.count());
+        assertTrue(Float.isNaN(gait.scheduler.samples()[first]));
+        assertEquals(0, gait.state(first).contact);
+    }
 }

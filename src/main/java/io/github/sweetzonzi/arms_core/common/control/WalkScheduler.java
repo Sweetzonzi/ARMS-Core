@@ -14,13 +14,35 @@ final class WalkScheduler {
 
     static final class Slot {
         WalkCycle.Foot foot;
-        WalkCycle.EventGroup group;
+        WalkCycle.EventGroup group, source;
+        long mappedSequence;
+        float mappedEnd, mappedSpan, mappedScale;
+        boolean sampling;
         int window;
         double landing, anchor = Double.NaN;
         float local;
         float gap, span, deadline, sample;
         boolean selected;
         Reason reason;
+
+        /** 以同一条腿的在途进度进入新片段，落地窗选择最接近已承诺触地时间的一个。 */
+        void mapSwing(WalkStepPlan plan, FootInput in, FootState st, double expected) {
+            int closest = 0;
+            double best = Double.POSITIVE_INFINITY;
+            for (int w = 0; w < foot.contacts().size(); w++) {
+                double distance = Math.abs(Math.IEEEremainder(plan.landingPhase(in, foot, w) - expected, 1));
+                if (distance < best) {
+                    best = distance;
+                    closest = w;
+                }
+            }
+            // 离开跑姿时轨迹从当前脚位重新计进度，保留这一刻的摆动剩余比例，连续换片只折算一次。
+            if (st.track != null) mappedScale = st.leavingPose(plan) ? 1f - st.progress : 1f;
+            mappedSequence = st.sequence;
+            mappedEnd = plan.landingPhase(in, foot, closest);
+            mappedSpan = plan.swingSpan(in, foot, closest) * mappedScale;
+            source = plan.cycle().liftGroup(foot, closest);
+        }
 
         void next() {
             landing += foot.interval(window);
@@ -54,6 +76,7 @@ final class WalkScheduler {
     }
 
     private final ArrayList<Slot> slots = new ArrayList<>();
+    final WalkPoseClock pose = new WalkPoseClock();
     private WalkCycle clip;
     private double clock;
     private long sequence;
@@ -75,8 +98,11 @@ final class WalkScheduler {
         for (int i = 0; i < slots.size(); i++) {
             var s = slots.get(i);
             s.foot = null;
-            s.group = null;
+            s.group = s.source = null;
+            s.mappedSequence = 0;
+            s.sampling = false;
         }
+        pose.begin(0, 0, true);
     }
 
     void begin(FootGaitCoordinator gait, List<FootInput> feet, float dt) {
@@ -93,6 +119,9 @@ final class WalkScheduler {
                 var s = slot(i);
                 s.selected = false;
                 s.foot = null;
+                s.source = null;
+                s.mappedSequence = 0;
+                s.sampling = false;
                 s.reason = Reason.WAIT;
             }
             return;
@@ -109,6 +138,7 @@ final class WalkScheduler {
             clock += plan.tickPhase(dt);
         }
         plan.phase(clock);
+        pose.begin(clock, n, changed);
 
         for (int i = 0; i < n; i++) {
             var in = feet.get(i);
@@ -117,20 +147,28 @@ final class WalkScheduler {
             s.selected = false;
             s.reason = Reason.WAIT;
             s.deadline = Float.POSITIVE_INFINITY;
+            float previous = s.sample;
             s.sample = plan.phase();
             var foot = in.available ? plan.track(in) : null;
             boolean bind = changed || foot != s.foot;
             s.foot = foot;
             if (foot == null) {
-                s.group = null;
+                s.group = s.source = null;
+                s.mappedSequence = 0;
+                s.sampling = false;
                 continue;
             }
             if (bind) {
+                boolean anchored = s.source != null;
+                s.source = null;
                 s.anchor = Double.NaN;
                 s.align(plan, in, clock);
                 // 换片不重新触发已有的摆动。同腿的接替窗由摆动剩余时长确定。
                 if (st.mode == Mode.SWINGING) {
                     double free = clock + plan.phaseAdvance(st.remaining());
+                    if (anchored && st.travel && st.clip != null && st.remaining() > 0f) {
+                        s.mapSwing(plan, in, st, free);
+                    }
                     double cutoff = free + plan.tickPhase(dt);
                     s.landing += Math.max(0, Math.floor(cutoff - s.landing));
                     for (int w = 0; w < foot.contacts().size()
@@ -138,11 +176,18 @@ final class WalkScheduler {
                 }
             }
             s.update(plan, in, clock);
-            if (st.mode == Mode.SWINGING && st.travel && st.clip == clip && st.track == foot) {
-                float progress = plan.progress(st, dt);
-                s.sample = WalkCycle.wrap(st.sampleEnd - (1f - progress) * st.sampleSpan);
-                s.anchor = clock;
-                s.local = s.sample;
+            float horizon = Float.NaN;
+            boolean swing = st.mode == Mode.SWINGING && st.travel;
+            if (swing && st.clip != null && s.mappedSequence == st.sequence && s.mappedSequence != 0) {
+                boolean detach = st.leavingPose(plan);
+                float duration = detach ? st.handoffDuration() : st.remaining();
+                float left = detach ? Math.max(0f, 1f - dt / duration) : 1f - plan.progress(st, dt);
+                s.sample = WalkCycle.wrap(s.mappedEnd - s.mappedSpan * left);
+                horizon = plan.phaseAdvance(Math.max(0f, duration - dt));
+            } else if (swing && st.clip == clip && st.track == foot) {
+                float left = 1f - plan.progress(st, dt);
+                s.sample = WalkCycle.wrap(st.sampleEnd - left * st.sampleSpan);
+                horizon = left * st.span;
             } else if (!bind && st.mode == Mode.PLANTED && Double.isFinite(s.anchor)) {
                 // 触地提前时在支撑段追平相位，避免接触后下一帧跳回整机时钟。
                 double lift = clock + s.gap - s.span;
@@ -150,11 +195,29 @@ final class WalkScheduler {
                 if (clock < lift && duration > 0) {
                     double offset = Math.IEEEremainder(s.local - s.anchor, 1.0);
                     s.sample = WalkCycle.wrap(clock + offset * (lift - clock) / duration);
+                    horizon = (float) (lift - clock);
                 } else s.anchor = Double.NaN;
             }
+            if (!bind && s.sampling) {
+                // 支撑余时短于领先量时等待整机追上，避免局部时间倒放。
+                double delta = Math.IEEEremainder(s.sample - previous, 1.0);
+                if (delta < 0 && plan.tickPhase(dt) < 0.5f) s.sample = previous;
+            }
+            s.sampling = true;
+            if (swing && Float.isFinite(horizon)) {
+                s.anchor = clock;
+                s.local = s.sample;
+            }
+            if (Float.isFinite(horizon) && (st.progress < 1f || st.mode == Mode.PLANTED)) {
+                pose.vote(s.source, s.sample, horizon);
+            }
         }
+        pose.finish(clock, clip.period(), dt, plan.rate());
         choose(gait, feet, dt);
-        for (int i = 0; i < n; i++) samples[i] = slot(i).sample * clip.period();
+        for (int i = 0; i < n; i++) {
+            var s = slot(i);
+            samples[i] = s.sampling ? s.sample * clip.period() : Float.NaN;
+        }
     }
 
     /**

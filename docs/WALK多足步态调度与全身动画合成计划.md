@@ -1,6 +1,6 @@
 # WALK 多足步态调度与全身动画合成计划
 
-> **状态**　设计与实施计划，2026-12-28。可运行的对照版本为 ARMS-Core `716bb96`。第 2 节描述该版本，第 3 至 10 节描述设计与验证计划。轨迹预测与服务端按腿事件调度已接入，第 9.1 节给出实施范围。
+> **状态**　设计与实施计划，2026-12-28。可运行的对照版本为 ARMS-Core `716bb96`。第 2 节描述该版本，第 3 至 10 节描述设计与验证计划。轨迹预测、服务端按腿事件调度与全身轨道合成已接入。第 9.1、9.2 节给出实施范围。
 >
 > **目标**　控制器给出身体怎样移动，调度器决定何时迈哪几条腿，原动画提供完整的运动特征。平地匀速、自然速度、相序与原片一致时，IK 前的整套局部姿态应能逐帧重现原片。发生转弯、加减速、越障时，只修正约束要求的部分。
 
@@ -261,10 +261,29 @@ P0–P2 的运行基线为 ARMS-Core `26923cf` 和 Spark-Core `c5efafac`。P3 �
 
 1. `common/control/LocomotionAssembly.java#prepareFeet` 在部件骨架求值前读取控制器运动、可用链和装配挂点。`common/control/WalkScheduler.java#openingPhase` 比较候选组留下的支撑余量、预测位移在站位上的投影、最近落脚和挂点名。没有可分析片段的腿按几何需求补步。
 2. 每条腿保存下一次触地的窗号和展开相位，支持一圈内多次接触。`common/control/WalkScheduler.java#choose` 在起摆或可达期限选择同组成员。跑姿解锁超限支点时，保留触地事件的展开相位，避免压缩异组落地间隔。`common/control/WalkScheduler.java#paceHandoff` 估算现有支点能否等到接替，必要时在原片允许的倍率内加快剩余相位。`common/control/WalkTrajectory.java#handoff` 同步修正预测相位，根位移、控制器意图和档位不受影响。
-3. `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 在播放实例上绑定独占分支的时间表，按已承诺的摆动进度采样。共享轨道沿展开时钟推进。支撑段按剩余时间消化局部相位差。换片时优先用最早接替腿的触地窗定位，退场片段的独占轨道沿用最后一次绑定的时间表。异长的部件回退片段取共享相位。
+3. `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 在播放实例上绑定独占分支的时间表，按已承诺的摆动进度采样。共享轨道沿展开时钟推进。支撑段按剩余时间消化局部相位差。换片时优先用最早接替腿的触地窗定位，退场片段按自身时间表延续局部运动。异长的部件回退片段取共享相位。
 4. `common/control/FootGaitCoordinator.java#commitGroup` 用本步骨架复核踏面和可达性。只让通过复核的成员消费事件，同步起摆共用步序号。缺腿或探地失败时可拆组。步行守住最后的可用支点，跑姿重叠检查原片的支撑空档和各脚最低点。单腿可用时允许自救。转身和收步按几何误差逐腿交接。
 
-调度检查当前支点到接替时刻的伸展与扭转余量。后续四组足印是调试预报，未对每个候选递归试算下一轮地形与接替。整机重心、接触斑凸包和腿间碰撞尚未纳入求解。第 7.2 节按组估计共享相位、退场片段的连续重映射与第 8.1 节独立事件网络同步留在 P4 和 P5。客户端只收现有位姿和倍率，尚无独立轨道的远端相位保证。第 10 节合成构型由 `common/control/WalkSchedulerTest.java#authoredGroupsLaunchTogetherAndRemainDistinctAcrossCycles` 等纯算法测试覆盖，实机录制见 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §6、§7。
+调度检查当前支点到接替时刻的伸展与扭转余量。后续四组足印是调试预报，未对每个候选递归试算下一轮地形与接替。整机重心、接触斑凸包和腿间碰撞尚未纳入求解。第 10 节合成构型由 `common/control/WalkSchedulerTest.java#authoredGroupsLaunchTogetherAndRemainDistinctAcrossCycles` 等纯算法测试覆盖，实机录制见 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §6、§7。
+
+### 9.2 服务端全身合成的实施范围
+
+P4 在 ARMS-Core `581b01e` 的调度器上分离步态排程与姿态采样。没有增加内容包字段。测量方法、冲突片段与结果见 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §8。
+
+1. **独占轨道。** `common/control/WalkScheduler.java#begin` 保留每条腿已起摆事件所属的组。支撑段向下一次起摆收敛，局部时钟领先过多时等待追平。换片时 `common/control/WalkScheduler.java#mapSwing` 在新片段中寻找同腿、最接近承诺落地时间的接触窗，按剩余摆动比例重新定位。脱离跑姿时物理轨迹从当前足位接续，原片时间保留脱离时的进度。缺腿或缺轨道时取共享相位。
+2. **共享轨道。** `common/control/WalkPoseClock.java#vote` 接收可靠摆动和有下一次起摆锚点的支撑段，排除缺失轨道、无事件的补步和待确认触地。每组在原片相位圆上先求向量均值，再对组等权求均值。距下一事件的相位余量也按同样的权重求均值 H。设调度本步前进 Δ 周，以共享时钟上一步的值加 Δ 为预测，圆周均值相对预测的最短有符号差为 e 周，一致度为 ρ。共享时钟前进 Δ + ρ e Δ / (H + Δ)，下限为零，上限取调度增量与原片倍率上限对应增量的较大值。无票或相抵时沿预测推进。该结果只供采样与表现同步，不能回写控制器速度、下一次选腿或落点预测的时间轴。
+3. **混合与事件。** `common/control/presentation/WalkPlayback.java#sample` 只管理移动层，稳定播放复用实例、时间表与速率数组。多个部件显式引用或借用同一根片段时，时间点事件只由根实例消费。部件独立来源的片段可派发本地事件。`common/control/presentation/WalkPlayback.java#fade` 在退场期间按最后有效的各轨道速度外推，静默移动通知游标。瞄准、武器、观察与其他层保留各自的时钟。没有为退场片段另做地形和步态求解。
+4. **确认边界。** `common/control/FootGaitCoordinator.java#advance` 仅在摆动实际转为支撑的物理步标记步序。挂点和步序在一次调度生命周期内标识一次触地。静立初始落脚、试算、待确认触地均不发该标记。当前用于物理录制，未接入足音或粒子。客户端接收同步位姿与倍率，第 8.1 节的独立相位、事件交付和远端重建属于 P5。
+
+### 9.3 呈现同步的边界核对
+
+`network/payload/ArmsAssemblySyncPayload.java#applyTo` 先接收整机和子件位姿，再以 `common/ArmsCore.java#receiveMotion` 将动作挂到同一个样本。客户端 `common/control/presentation/PoseMotionBuffer.java#advance` 按实际呈现位置取样。首次跟踪、传送和位姿重复帧必须在这一条路径上对齐。当前 `common/control/MotionChannel.java#drain` 会合并同档位中的倍率变化，事件和最新值的保留方式不同。
+
+`client/ArmsBodyRenderer.java#renderBodyParts` 先应用每个子件的插值世界矩阵，再绘制其模型子树。`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/part/SubPart.java#getRenderWorldPositionMatrix` 通过 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/part/attr/SubPartAttr.java#getRenderModelToBodyLocal` 抵消模型根到起始骨的动画链。跨刚体的动作已经体现在子件位姿中，起始骨以下、属于该子件的局部动画还要由客户端采样。
+
+以 `src/main/resources/spark_modules/arms_core.builtin/arms_core/` 为资源根，`parts/regular_leg.json` 和 `parts/regular_wheel_leg.json` 中的大腿、小腿、轮腿和轮子各有起始骨。`models/part/regular.json` 中普通腿的 LeftFoot 挂在 ARMS_LeftShin 下，自身没有独立刚体。附属装甲、足尖等局部动画应从装配实际的子树和片段轨道求交得到，不能把示例骨名当作协议。在普通腿上验证 P5 时需要同时检查已同步的小腿位姿和本地足骨相位。只比物理足位置会漏掉后者。
+
+`common/ArmsCore.java#prePhysicsTick` 只在权威侧调用步态预规划和 IK。客户端无需同步地形候选、控制器预测或整套骨架。第 8.1 节的时钟锚点应随位姿发布，覆盖内部骨骼、命名曲线与事件。
 
 ## 10. 验证协议
 
@@ -309,7 +328,7 @@ P0–P2 的运行基线为 ARMS-Core `26923cf` 和 Spark-Core `c5efafac`。P3 �
 
 ## 11. 参考与适用边界
 
-- Johansen，[Automated Semi-Procedural Animation for Character Locomotion](https://runevision.com/thesis/)（2009），§4.2、§7.3.3、§7.5.1，及 [LegAnimator.cs](https://github.com/runevision/LocomotionSystem/blob/a801436389a11f2514ae32930d4cb95b728dacaf/Assets/Locomotion%20System%20Files/Locomotion%20System/LegAnimator.cs#L779)。借鉴腿周期分析与原片摆动进度。源码以公共时间和支撑相位推各腿时间。第 7 节从已计划事件重建共享时间是本项目待验证的设计。
+- Johansen，[Automated Semi-Procedural Animation for Character Locomotion](https://runevision.com/thesis/)（2009），§4.2、§7.3.3、§7.5.1，及 [LegAnimator.cs](https://github.com/runevision/LocomotionSystem/blob/a801436389a11f2514ae32930d4cb95b728dacaf/Assets/Locomotion%20System%20Files/Locomotion%20System/LegAnimator.cs#L779)。借鉴腿周期分析与原片摆动进度。源码以公共时间和支撑相位推各腿时间。第 7 节从已计划事件重建共享时间的实现范围见第 9.2 节。
 - Schilling 等，[Walknet, a bio-inspired controller for hexapod walking](https://pmc.ncbi.nlm.nih.gov/articles/PMC3755227/)（2013），§3.2。借鉴腿间协调与支撑转摆动条件，未把六足规则直接套用到所有构型。
 - Wieber、Tedrake、Kuindersma，[Modeling and Control of Legged Robots](https://groups.csail.mit.edu/robotics-center/public_papers/Wieber15.pdf#page=13)，式 48.25 及第 20 页。区分平地静态平衡条件与动态支撑。
 - Hase 与 Stein，[Turning strategies during human walking](https://pubmed.ncbi.nlm.nih.gov/10368408/)（1999）。行进中转向受当时支撑状态影响。静止斜起同侧优先属于本项目可测试的方向偏好。

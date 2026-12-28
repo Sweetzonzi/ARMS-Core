@@ -89,8 +89,9 @@ public final class MechaAnimPresenter {
     private @Nullable WalkCycle sampledCycle;
     private @Nullable AnimInstance activeWalk;
     private List<AnimInstance> walkInstances = List.of();
-    private AnimInstance[] boundWalk = new AnimInstance[0];
-    private float[] boundSamples;
+    private @Nullable WalkPlayback playback;
+    private final List<WalkPlayback> fadingWalks = new ArrayList<>();
+    private float walkDt;
     private boolean turningInPlace;
 
     /** 物理线程在部件采样前预检本步是否可能进入稳定 WALK 片段。 */
@@ -237,7 +238,8 @@ public final class MechaAnimPresenter {
     }
 
     public void progress(float dt, List<MotionEvent> events, boolean reset) {
-        releaseWalk();
+        walkDt = dt > 0f && Float.isFinite(dt) ? dt : 0f;
+        if (reset) clearWalk();
         activeWalk = null;
         turningInPlace = false;
         if (locomotion != null) walkRate = 1f;
@@ -290,6 +292,10 @@ public final class MechaAnimPresenter {
                 weapons.advance(machine, events, entering || reset);
             }
         }
+        for (int i = fadingWalks.size() - 1; i >= 0; i--) {
+            if (!fadingWalks.get(i).fade(walkDt)) fadingWalks.remove(i);
+        }
+        if (activeWalk == null) releaseWalk();
         previousMode = mode;
         advanceRecovery(recovering, dt);
         for (IAnimatable<?> target : current) {
@@ -346,36 +352,38 @@ public final class MechaAnimPresenter {
 
     /**
      * 在部件物理采样前写入本步时钟。组映射只在换片或装配重建时绑定。
-     * 混合权重由 Spark 推进，离场片段保留最后一次取时，独立动作层不参与。
+     * 混合权重由 Spark 推进，独立动作层不参与。
      */
     public void sampleWalk(double clock, float[] seconds, float rate) {
         if (locomotion == null || activeWalk == null || sampledCycle == null) return;
         walkRate = rate;
-        if (boundWalk.length != walkInstances.size()) boundWalk = new AnimInstance[walkInstances.size()];
-        for (int i = 0; i < walkInstances.size(); i++) {
-            var anim = walkInstances.get(i);
-            if (!(anim.getHolder() instanceof AbstractPart<?> part)) continue;
-            float length = anim.getOrigin().getAnimationLength();
-            if (!(length > 0f)) continue;
-            float time = (float) (clock * length);
-            if (boundWalk[i] != anim || boundSamples != seconds) {
-                // 异长缺片回退只按共享相位取时，避免将另一片段的秒数传给局部轨道。
-                var groups = length == sampledCycle.period() ? locomotion.walkTrackGroups(part.uuid)
-                        : Map.<String, Integer>of();
-                bindWalk(anim, groups, seconds, time);
-                boundWalk[i] = anim;
-            } else {
-                anim.setSelfDriving(true);
-                anim.setTime(time);
-            }
+        if (playback != null && playback.matches(walkInstances, seconds)) {
+            playback.sample(clock, rate, walkDt);
+            return;
         }
-        boundSamples = seconds;
+        releaseWalk();
+        playback = new WalkPlayback(walkInstances, activeWalk, sampledCycle.period(), seconds, clock, rate,
+                anim -> anim.getHolder() instanceof AbstractPart<?> part ? locomotion.walkTrackGroups(part.uuid) : Map.of(),
+                anim -> {
+                    if (!(anim.getHolder() instanceof AbstractPart<?>)) return false;
+                    for (var clip : anim.getHolder().getAnimController().getOriginAnimations().getAnimations().values()) {
+                        if (clip == anim.getOrigin()) return true;
+                    }
+                    return false;
+                });
     }
 
-    private void releaseWalk() {
-        for (int i = 0; i < boundWalk.length; i++) {
-            if (boundWalk[i] != null) boundWalk[i].setSelfDriving(false);
-        }
+    /** 无有效步态映射时交还实例；淡出中的片段独立推进且静默。 */
+    public void releaseWalk() {
+        if (playback != null && playback.fade(walkDt)) fadingWalks.add(playback);
+        playback = null;
+    }
+
+    private void clearWalk() {
+        if (playback != null) playback.release(false);
+        playback = null;
+        for (var fade : fadingWalks) fade.release(false);
+        fadingWalks.clear();
     }
 
     static void bindWalk(AnimInstance anim, Map<String, Integer> groups, float[] seconds, float time) {
@@ -630,11 +638,9 @@ public final class MechaAnimPresenter {
     /** 物理线程撤销整机持有的实例，保留部件本地控制器。 */
     private void stopLayers() {
         weapons.clear();
-        releaseWalk();
+        clearWalk();
         activeWalk = null;
         turningInPlace = false;
-        boundWalk = new AnimInstance[0];
-        boundSamples = null;
         walkInstances = List.of();
         walkStrideScale = 1f;
         strideInitialized = false;

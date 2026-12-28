@@ -3,6 +3,7 @@ package io.github.sweetzonzi.arms_core.common.control.presentation;
 import cn.solarmoon.spark_core.animation.IAnimatable;
 import cn.solarmoon.spark_core.animation.anim.AnimController;
 import cn.solarmoon.spark_core.animation.anim.AnimInstance;
+import cn.solarmoon.spark_core.animation.anim.AnimNotify;
 import cn.solarmoon.spark_core.animation.anim.AnimState;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimation;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
@@ -684,5 +685,129 @@ class DirectionalWalkTest {
         assertEquals(0.19f, walk.trackTime("hip") / length, 1e-4f);
         assertEquals(0.54f, walk.trackTime("root") / length, 1e-4f);
         assertEquals(0.54f, walk.getTypedTime() / walk.getOrigin().getAnimationLength(), 1e-4f);
+    }
+
+    @Test
+    void oneOwnerPerBroadcastAndLocalEventsUseUnwrappedIntervals() throws IOException {
+        var clip = clips.get("walk");
+        float length = clip.getAnimationLength();
+        var root = new AnimInstance(regular, clip);
+        var borrowed = new AnimInstance(forwardOnly, clip);
+        var shared = new AnimInstance(new Target(), clip);
+        var local = new AnimInstance(new Target(), readClips("regular", "walk").get("walk"));
+        assertNotSame(root.getOrigin(), local.getOrigin());
+        var instances = List.of(borrowed, local, root, shared);
+        int[] zero = new int[4], mid = new int[4];
+        for (int i = 0; i < instances.size(); i++) {
+            int index = i;
+            var anim = instances.get(i);
+            anim.registerNotify(new AnimNotify.Point("start", 0f)).onEnter((event, owner) -> {
+                zero[index]++;
+                return kotlin.Unit.INSTANCE;
+            });
+            anim.registerNotify(new AnimNotify.Point("middle", 0.5f * length)).onEnter((event, owner) -> {
+                mid[index]++;
+                return kotlin.Unit.INSTANCE;
+            });
+        }
+        float[] seconds = {0.9f * length};
+        var playback = new WalkPlayback(instances, root, length, seconds, 0, 1,
+                anim -> Map.of("LeftLeg", 0), anim -> anim == local || anim == shared);
+        instances.forEach(AnimInstance::tick);
+        instances.forEach(AnimInstance::tick);
+        assertArrayEquals(new int[]{0, 1, 1, 0}, zero);
+        assertArrayEquals(new int[4], mid);
+        seconds[0] = 0.1f * length;
+        playback.sample(2.55, 1, 0.01f);
+        instances.forEach(AnimInstance::tick);
+        instances.forEach(AnimInstance::tick);
+        assertArrayEquals(new int[]{0, 3, 3, 0}, zero);
+        assertArrayEquals(new int[]{0, 3, 3, 0}, mid);
+        playback.release(false);
+        assertEquals(root.getTypedTime(), root.trackTime("LeftLeg"));
+    }
+
+    @Test
+    void exitingInstanceKeepsItsOwnMotionAcrossZeroAndCannotReplayNotifications() {
+        start(Gait.CREEP);
+        for (int i = 0; i < 16; i++) step(0, 1f);
+        var walk = active("walk");
+        float length = walk.getOrigin().getAnimationLength();
+        float[] seconds = {0.99f * length};
+        int[] events = {0};
+        walk.registerNotify(new AnimNotify.Point("exit", 0.55f * length)).onEnter((event, owner) -> {
+            events[0]++;
+            return kotlin.Unit.INSTANCE;
+        });
+        var playback = new WalkPlayback(List.of(walk), walk, length, seconds, 0.48, 1,
+                anim -> Map.of("LeftLeg", 0), anim -> false);
+        seconds[0] = 0.01f * length;
+        playback.sample(0.49, 1, 0.01f * length);
+        walk.tick();
+        walk.exit();
+        seconds[0] = 0.6f * length;
+        assertTrue(playback.fade(0.07f * length));
+        walk.physTick(1f);
+        walk.tick();
+        assertEquals(0.15f * length, walk.trackTime("LeftLeg"), 1e-5);
+        assertEquals(0.56f * length, walk.trackTime("Root"), 1e-5);
+        assertEquals(0, events[0]);
+        for (int i = 0; i < 30; i++) walk.physTick(1f);
+        assertFalse(playback.fade(0.01f));
+    }
+
+    @Test
+    void missingFootAndDifferentLengthUseSharedPhaseWithoutLeakingIntoOtherLayers() {
+        var root = new AnimInstance(regular, clips.get("walk"));
+        var fallback = new AnimInstance(forwardOnly, clips.get("run"));
+        var weapon = new AnimInstance(regular, clips.get("combat_ready"));
+        weapon.setTime(0.13f);
+        float[] seconds = {Float.NaN};
+        var playback = new WalkPlayback(List.of(root, fallback), root, root.getOrigin().getAnimationLength(),
+                seconds, 0.2, 1, anim -> Map.of("LeftLeg", 0), anim -> false);
+        assertEquals(root.getTypedTime(), root.trackTime("LeftLeg"));
+        seconds[0] = 0.45f;
+        playback.sample(0.25, 1, 0.01f);
+        assertEquals(0.45f, root.trackTime("LeftLeg"));
+        assertEquals(0.25f * fallback.getOrigin().getAnimationLength(), fallback.trackTime("LeftLeg"), 1e-5);
+        assertEquals(0.13f, weapon.getTime());
+        assertFalse(weapon.getSelfDriving());
+        assertFalse(playback.fade(0.01f));
+        assertFalse(root.getSelfDriving());
+        assertEquals(root.getTypedTime(), root.trackTime("LeftLeg"));
+    }
+
+    @Test
+    void naturalTimingReproducesEveryAuthoredTransformOnTheSparkLayer() {
+        for (var name : List.of("walk", "run", "sprint")) {
+            var clip = clips.get(name);
+            var a = new Target();
+            var b = new Target();
+            var pure = new AnimInstance(a, clip);
+            var sampled = new AnimInstance(b, clip);
+            pure.enter();
+            sampled.enter();
+            float length = clip.getAnimationLength();
+            float[] seconds = {0, 0};
+            var groups = Map.of("LeftLeg", 0, "LeftFoot", 0, "RightLeg", 1, "RightFoot", 1);
+            var playback = new WalkPlayback(List.of(sampled), sampled, length, seconds, 0, 1,
+                    anim -> groups, anim -> false);
+            var original = a.controller.getLayers().get(pure.getGroup());
+            var mapped = b.controller.getLayers().get(sampled.getGroup());
+            for (int i = 0; i < 18; i++) {
+                original.physicsTick(1f);
+                mapped.physicsTick(1f);
+            }
+            assertTrue(pure.getCurrentWeight() > 0f && sampled.getCurrentWeight() > 0f);
+            for (int i = 0; i < 64; i++) {
+                double phase = i / 64.0;
+                seconds[0] = seconds[1] = (float) (phase * length);
+                pure.setTime(seconds[0]);
+                playback.sample(phase, 1, length / 64);
+                for (String bone : clip.getBones().keySet()) {
+                    assertEquals(original.blendBone(bone), mapped.blendBone(bone), name + "/" + bone + "/" + i);
+                }
+            }
+        }
     }
 }

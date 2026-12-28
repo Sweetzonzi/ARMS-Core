@@ -89,6 +89,8 @@ final class FootGaitCoordinator {
         int window;
         float sampleEnd, sampleSpan;
         long sequence;
+        /** 当前物理步从摆动转入有效支撑的步序号，同步腿组以腿标识区分。 */
+        long contact;
         boolean travel, keepSide;
         // 支撑约束在离地和触地两端的作用范围，按实际支撑半窗占本次摆动的比例计。
         float contactBlend, releaseBlend, strideScale, initialLift;
@@ -98,6 +100,14 @@ final class FootGaitCoordinator {
 
         float remaining() {
             return (1f - progress) * duration;
+        }
+
+        boolean leavingPose(WalkStepPlan plan) {
+            return contactBlend > 0f && !plan.follows(clip);
+        }
+
+        float handoffDuration() {
+            return Math.max(0.08f, remaining());
         }
 
         float heading() {
@@ -116,7 +126,7 @@ final class FootGaitCoordinator {
             progress = 0f;
             duration = 0f;
             window = 0;
-            sequence = 0;
+            sequence = contact = 0;
             travel = keepSide = false;
             clip = null;
             track = null;
@@ -217,6 +227,7 @@ final class FootGaitCoordinator {
                 st.reset();
                 continue;
             }
+            st.contact = 0;
             if (!initialized) plantAtRestOrAnim(in, st, plan.yaw);
             if (st.mode == Mode.PLANTED) {
                 float surf = in.surfaceSampler.sample(st.targetX, st.targetZ);
@@ -229,7 +240,10 @@ final class FootGaitCoordinator {
                 }
             } else if (st.mode == Mode.SWINGING) {
                 advanceSwing(in, st, dt);
-                if (st.mode == Mode.PLANTED) lastSwungIndex = i;
+                if (st.mode == Mode.PLANTED) {
+                    lastSwungIndex = i;
+                    st.contact = st.sequence;
+                }
             }
             if (st.mode == Mode.PLANTED) planted++;
             if (st.mode == Mode.SWINGING) swinging++;
@@ -314,6 +328,8 @@ final class FootGaitCoordinator {
             if (!s.selected || !inputs.get(i).available || st.mode == Mode.SWINGING) continue;
             if (sequence == 0) sequence = scheduler.nextSequence();
             startStepSwing(inputs.get(i), st, sequence);
+            s.source = s.reason == WalkScheduler.Reason.RECOVER ? null : s.group;
+            s.mappedSequence = 0;
             s.next();
         }
         if (sequence == 0) return false;
@@ -556,14 +572,14 @@ final class FootGaitCoordinator {
         st.startGroundY += st.progress * (st.endGroundY - st.startGroundY);
         st.initialLift = (float) Math.max(0.0, st.targetTipY - in.tipAboveSole - st.startGroundY);
         st.plantedYaw = st.heading();
-        st.duration = Math.max(0.08f, st.remaining());
+        st.duration = st.handoffDuration();
         st.progress = st.contactBlend = st.redirectProgress = 0f;
         st.track = null;
         st.terrain.onStance(st.clip, (float) st.startGroundY);
     }
 
     private void advanceSwing(FootInput in, FootState st, float dt) {
-        if (st.contactBlend > 0f && !plan.follows(st.clip)) leavePose(in, st);
+        if (st.leavingPose(plan)) leavePose(in, st);
         // 急拐制动时外推速度可能暂时失效。已经离地的腿仍须留在原侧，直到本次落脚完成。
         st.keepSide |= st.travel || plan.travelling();
         if (st.travel && !plan.travelling()) {
