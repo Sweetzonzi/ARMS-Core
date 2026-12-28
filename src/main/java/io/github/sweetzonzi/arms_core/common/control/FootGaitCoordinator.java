@@ -62,7 +62,7 @@ final class FootGaitCoordinator {
         boolean available;
         float chainLength;
         float tipAboveSole;
-        double hipX, hipY, hipZ;
+        double hipX, hipY, hipZ, rootY = Double.NaN;
         double animX, animY, animZ;
         double restX, restZ;
         boolean hasRestOffset;
@@ -88,6 +88,8 @@ final class FootGaitCoordinator {
         float progress;
         float duration, span, redirectProgress;
         int window;
+        // 本次目标支撑窗在装配根坐标系的中点。取时重定向只改变行程，不缩放站位。
+        float centerX, centerZ, landingY;
         float sampleEnd, sampleSpan;
         long sequence;
         /** 当前物理步从摆动转入有效支撑的步序号，同步腿组以腿标识区分。 */
@@ -98,6 +100,11 @@ final class FootGaitCoordinator {
         @Nullable WalkCycle clip;
         @Nullable WalkCycle.Foot track;
         final WalkSwingPlanner terrain = new WalkSwingPlanner();
+
+        float stanceWidth(FootInput in) {
+            float idle = Math.abs(in.restOffsetX);
+            return travel && track != null ? Math.min(idle, Math.abs(centerX)) : idle;
+        }
 
         float remaining() {
             return (1f - progress) * duration;
@@ -473,6 +480,24 @@ final class FootGaitCoordinator {
         st.clip = plan.cycle();
         st.window = window;
         st.travel = plan.travelling();
+        st.centerX = in.restOffsetX;
+        st.centerZ = in.restOffsetZ;
+        st.landingY = Float.NaN;
+        if (st.travel && st.track != null) {
+            var contact = st.track.contacts().get(window);
+            var samples = st.track.samples();
+            int n = samples.size();
+            // 与 GaitAnalysis 的低位回撤拟合共用首末样本，跨零窗也直接按事件端点取值。
+            int first = (int) Math.ceil(contact.landingPhase() * n);
+            int last = (int) Math.floor((contact.landingPhase() + contact.fraction()) * n);
+            if (last > first) {
+                var start = samples.get(first % n);
+                var end = samples.get(last % n);
+                st.landingY = start.y();
+                st.centerX = 0.5f * (start.x() + end.x());
+                st.centerZ = 0.5f * (start.z() + end.z());
+            }
+        }
         st.keepSide = st.travel;
         st.contactBlend = st.initialLift = st.redirectProgress = 0f;
         double distance = horizontalError(st.startX, st.startZ, in.restX, in.restZ);
@@ -495,7 +520,7 @@ final class FootGaitCoordinator {
                 float after = plan.support(in, st.track, window);
                 st.contactBlend = Math.min(0.5f, 0.5f * after / st.span);
                 st.releaseBlend = Math.min(0.5f, (0.5f * before + Math.max(0f, span - st.span)) / st.span);
-                st.strideScale = plan.strideScale(st.span, st.duration);
+                st.strideScale = Math.min(st.track.maxStrideScale(), plan.strideScale(st.span, st.duration));
             }
         } else if (angular > 0.35f && st.track != null) {
             // 大步转身的节奏由原片落地间隔限制，短小修正沿用按腿长缩放的时长。
@@ -596,6 +621,17 @@ final class FootGaitCoordinator {
                 st.needsSettle = true;
                 return;
             }
+            double scale = horizontalScale(in, st, st.endX, surface + in.tipAboveSole, st.endZ);
+            if (scale < 1.0) {
+                double x = in.hipX + scale * (st.endX - in.hipX);
+                double z = in.hipZ + scale * (st.endZ - in.hipZ);
+                float corrected = in.surfaceSampler.sample(x, z);
+                if (Math.abs(corrected - surface) <= WalkSwingPlanner.FLAT_THRESHOLD) {
+                    st.endX = x;
+                    st.endZ = z;
+                    surface = corrected;
+                }
+            }
             if (st.travel && !reachable(in, st.endX, surface + in.tipAboveSole, st.endZ)) {
                 // 前方的踏面可以等髋部靠近。已经被越过的落点必须从当前在途脚位重新规划，
                 // 不能把进度留在 1 并瞬移到髋下，再把追赶目标的物理脚错误地记为支撑。
@@ -645,6 +681,17 @@ final class FootGaitCoordinator {
         evaluateSwing(in, st, st.progress, dt);
     }
 
+    /** 按本步预计的足高复核伸展，避免靠压直膝盖或额外抬脚来够平地上的远点。 */
+    private static double horizontalScale(FootInput in, FootState st, double x, double y, double z) {
+        if (!st.travel || st.track == null || Math.abs(st.endGroundY - st.startGroundY) > WalkSwingPlanner.FLAT_THRESHOLD) return 1;
+        double reach = st.track.poseReach();
+        double height = in.hipY - y;
+        double budget = reach * reach - height * height;
+        double dx = x - in.hipX, dz = z - in.hipZ;
+        double radius2 = dx * dx + dz * dz;
+        return budget > 0 && radius2 > budget ? Math.sqrt(budget / radius2) : 1;
+    }
+
     private void evaluateSwing(FootInput in, FootState st, float u, float dt) {
         float h = smoothstep(u);
         float alongPath = st.redirectProgress > 0f
@@ -680,8 +727,11 @@ final class FootGaitCoordinator {
                 ? smoothstep(Math.min(u / st.releaseBlend, (1f - u) / st.contactBlend)) : 0f;
         if (pose > 0f) {
             double speed2 = plan.vx * plan.vx + plan.vz * plan.vz;
-            double along = speed2 > 0.0 ? ((in.animX - in.hipX) * plan.vx
-                    + (in.animZ - in.hipZ) * plan.vz) / speed2 : 0.0;
+            double sin = Math.sin(plan.yaw), cos = Math.cos(plan.yaw);
+            double centerX = plan.rootX - cos * st.centerX + sin * st.centerZ;
+            double centerZ = plan.rootZ - sin * st.centerX - cos * st.centerZ;
+            double along = speed2 > 0.0 ? ((in.animX - centerX) * plan.vx
+                    + (in.animZ - centerZ) * plan.vz) / speed2 : 0.0;
             double adjust = along * (st.strideScale - 1f);
             x += pose * (in.animX + adjust * plan.vx - x);
             z += pose * (in.animZ + adjust * plan.vz - z);
@@ -691,12 +741,11 @@ final class FootGaitCoordinator {
             double sin = Math.sin(plan.yaw), cos = Math.cos(plan.yaw);
             double side = Math.signum(in.restOffsetX);
             double lateral = -side * (cos * (x - plan.rootX) + sin * (z - plan.rootZ));
-            double guard = Math.max(0, Math.abs(in.restOffsetX) - lateral);
+            double guard = Math.max(0, st.stanceWidth(in) - lateral);
             double correction = side * guard;
             x -= cos * correction;
             z -= sin * correction;
         }
-        float currentFloor = in.floorSampler != null ? in.floorSampler.sample(x, z) : Float.NaN;
         float legScale = WalkSwingPlanner.scaleForLeg(in.chainLength);
         double stepDist = horizontalError(st.startX, st.startZ, st.endX, st.endZ);
         float peakLift = Math.clamp(
@@ -714,6 +763,10 @@ final class FootGaitCoordinator {
             float amplitude = Math.clamp((float) (stepDist / st.clip.stride()), 0f, 1f);
             lift = Math.max(lift, st.track.lift(st.window, u) * amplitude);
         }
+        double scale = horizontalScale(in, st, x, st.startGroundY + lift + in.tipAboveSole, z);
+        x = in.hipX + scale * (x - in.hipX);
+        z = in.hipZ + scale * (z - in.hipZ);
+        float currentFloor = in.floorSampler != null ? in.floorSampler.sample(x, z) : Float.NaN;
         float mid = in.surfaceSampler.sample((st.startX + st.endX) * 0.5, (st.startZ + st.endZ) * 0.5);
         if (Float.isFinite(mid)) st.obstacleGroundY = Math.max(mid, st.obstacleGroundY);
         float start = (float) st.startGroundY, end = (float) st.endGroundY;

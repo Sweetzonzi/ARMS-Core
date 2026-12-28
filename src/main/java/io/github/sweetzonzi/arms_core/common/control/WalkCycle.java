@@ -258,9 +258,16 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<
      * @param hip 连接该腿的髋部挂点名，用于匹配装配中的腿
      * @param stance 低位回撤段，提供候选落地、离地相位和这只脚的自然速度
      * @param contacts 按触地相位排序的全部支撑窗，stance 是自然速度估计用的主窗口
+     * @param poseReach 本腿原片中髋到末端的最大距离（m）
+     * @param maxStrideScale 由该腿原片触地与离地几何允许的步幅放大上限
      * @param samples 按时间排列的足端样本，第 i 点相位为 {@code i / samples.size()}，不重复末帧
      */
-    public record Foot(String hip, Stance stance, List<Sample> samples, List<Stance> contacts) {
+    public record Foot(String hip, Stance stance, List<Sample> samples, List<Stance> contacts,
+                       float maxStrideScale, float poseReach) {
+        public Foot(String hip, Stance stance, List<Sample> samples, List<Stance> contacts) {
+            this(hip, stance, samples, contacts, MAX_STRIDE_SCALE, Float.POSITIVE_INFINITY);
+        }
+
         public Foot {
             samples = List.copyOf(samples);
             contacts = List.copyOf(contacts);

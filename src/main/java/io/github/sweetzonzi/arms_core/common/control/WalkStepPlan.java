@@ -107,12 +107,14 @@ final class WalkStepPlan {
      */
     void measureStride(java.util.List<FootInput> inputs) {
         strideLimit = Float.POSITIVE_INFINITY;
-        if (!moving || running || cycle == null) return;
+        if (!moving || cycle == null) return;
         for (int i = 0; i < inputs.size(); i++) {
             var in = inputs.get(i);
             if (!in.available || !(in.chainLength > 0f)) continue;
             var foot = track(in);
             if (foot == null) continue;
+            strideLimit = Math.min(strideLimit, cycle.stride() * foot.maxStrideScale());
+            if (running) continue;
             float travel = SUPPORT_TRAVEL * in.chainLength;
             for (int w = 0; w < foot.contacts().size(); w++) {
                 float support = foot.interval(w) - swingSpan(in, foot, foot.next(w));
@@ -123,7 +125,7 @@ final class WalkStepPlan {
 
     float fitRate(WalkCycle clip, double speed, float base) {
         if (clip != cycle || !moving || !(speed > 0.0)) return base;
-        if (running) return clip.flightRate(speed);
+        if (running) base = clip.flightRate(speed);
         float minimum = (float) (speed * clip.period() / strideLimit);
         return Math.max(base, Math.min(minimum, WalkCycle.MAX_RATE));
     }
@@ -380,7 +382,9 @@ final class WalkStepPlan {
         // 站位前伸受腿长限制，只截取支撑的后续行程，不截短控制器到触地时的位移。
         float speed = (float) Math.hypot(landingVx, landingVz);
         if (travel && speed > 1e-4f) lead = Math.min(lead, remaining + 0.36f * in.chainLength / speed);
-        float x = in.restOffsetX, z = in.restOffsetZ;
+        boolean authored = travel && st.track != null && st.clip == cycle;
+        float x = authored ? st.centerX : in.restOffsetX;
+        float z = authored ? st.centerZ : in.restOffsetZ;
         // 质心离两足很远时，同样的转角会产生更大的扫掠。限制落地后的预转行程，
         // 避免用窄站姿的提前量把宽站姿的脚甩到支撑域之外。
         float targetTurn = travel ? turnAhead(lead) : turnAhead(remaining + st.duration);
@@ -388,16 +392,6 @@ final class WalkStepPlan {
         float arcLimit = 0.25f * in.chainLength / Math.max(radius, 1e-4f);
         float turn = arrival + Math.clamp(targetTurn - arrival, -arcLimit, arcLimit);
         goalYaw = wrapAngle(yaw + turn);
-        if (travel && speed > 1e-4f && st.track != null && st.clip == cycle) {
-            // 沿实际行进方向，前伸从髋下算起，避免叠加静立时的脚尖偏移。
-            float sin = (float) Math.sin(yaw), cos = (float) Math.cos(yaw);
-            float hipX = (float) hx, hipZ = (float) hz;
-            float dx = (-cos * landingVx - sin * landingVz) / speed;
-            float dz = (sin * landingVx - cos * landingVz) / speed;
-            float bias = (x + cos * hipX + sin * hipZ) * dx + (z - sin * hipX + cos * hipZ) * dz;
-            x -= dx * bias;
-            z -= dz * bias;
-        }
         path.sample(originTime + lead);
         float sine = (float) Math.sin(goalYaw), cosine = (float) Math.cos(goalYaw);
         float offsetX = path.offsetX - originX - cosine * x + sine * z;
@@ -408,11 +402,31 @@ final class WalkStepPlan {
             float sin = (float) Math.sin(landingYaw), cos = (float) Math.cos(landingYaw);
             float lateral = -cos * (offsetX - rootDx) - sin * (offsetZ - rootDz);
             float side = Math.signum(in.restOffsetX);
-            float correction = side * Math.max(0f, Math.abs(in.restOffsetX) - side * lateral);
+            float correction = side * Math.max(0f, st.stanceWidth(in) - side * lateral);
             offsetX -= cos * correction;
             offsetZ -= sin * correction;
         }
         goalX = rootX + offsetX;
         goalZ = rootZ + offsetZ;
+        if (authored && speed > 1e-4f) {
+            // 在预计触地髋位的可达球内，为支撑高度和横向站距留出行程。
+            // 只缩短纵向前伸，保留触地前整个根位移，踏面由协调器随后复核。
+            double ux = landingVx / speed, uz = landingVz / speed;
+            double dx = goalX - landingHipX, dz = goalZ - landingHipZ;
+            double lateral = dx * uz - dz * ux;
+            // 预测期间以原片接触时的相对高度计算，不把当前抬升的根高度一直外推到落地。
+            double tipY = Float.isFinite(st.landingY) && Double.isFinite(in.rootY)
+                    ? in.rootY + st.landingY : st.startGroundY + in.tipAboveSole;
+            double height = Math.max(0, in.hipY - tipY);
+            double reach = Math.min(st.track.poseReach(), in.chainLength * WalkSwingPlanner.MAX_REACH_RATIO);
+            double budget = reach * reach - height * height - lateral * lateral;
+            if (budget > 0) {
+                double margin = Math.sqrt(budget);
+                double along = dx * ux + dz * uz;
+                double excess = along - Math.clamp(along, -margin, margin);
+                goalX -= ux * excess;
+                goalZ -= uz * excess;
+            }
+        }
     }
 }

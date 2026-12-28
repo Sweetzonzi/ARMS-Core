@@ -158,6 +158,7 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
         in.hipX = at.rootX + cos * x - sin * z;
         in.hipZ = at.rootZ + sin * x + cos * z;
         in.hipY = source.hipY;
+        in.rootY = source.rootY;
         in.restX = at.rootX - Math.cos(at.yaw) * in.restOffsetX + Math.sin(at.yaw) * in.restOffsetZ;
         in.restZ = at.rootZ - Math.sin(at.yaw) * in.restOffsetX - Math.cos(at.yaw) * in.restOffsetZ;
         if (source.landingSampler != null) {

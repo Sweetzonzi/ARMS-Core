@@ -7,12 +7,12 @@
   "locomotion": {
     "walk": {
       "steering_torque": 700.0,
-      "steering_speed": 140.0,
+      "steering_speed": 60.0,
       "step_height": 0.7
     },
     "drive": {
       "steering_torque": 180.0,
-      "steering_speed": 240.0,
+      "steering_speed": 120.0,
       "max_lateral_g": 2.0,
       "lateral_assist": 0.5,
       "step_height": 1.2

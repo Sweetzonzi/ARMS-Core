@@ -137,8 +137,8 @@ final class WalkTrajectory {
 
     private void advancePhase(int i) {
         double speed = Math.hypot(vx[i], vz[i]) * slope;
-        float rate = running ? cycle.flightRate(speed)
-                : Math.max(cycle.playbackRate(speed), Math.min(WalkCycle.MAX_RATE, (float) speed * cycle.period() / strideLimit));
+        float rate = running ? cycle.flightRate(speed) : cycle.playbackRate(speed);
+        rate = Math.max(rate, Math.min(WalkCycle.MAX_RATE, (float) speed * cycle.period() / strideLimit));
         if (phase[i - 1] < handoffPhase) rate = Math.max(rate, handoffRate);
         phase[i] = phase[i - 1] + dt * rate / cycle.period();
     }

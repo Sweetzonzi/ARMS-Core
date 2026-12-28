@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -236,6 +237,21 @@ class DirectionalWalkTest {
         step(1, 0);
         assertEquals("inactive", stand.getCurrentNode().getName());
         assertTrue(stand.getActiveAnimInstances().isEmpty());
+    }
+
+    @Test
+    void eachSkeletonExhaustsItsOwnGaitsBeforeBorrowingAnotherSet() {
+        var local = new OAnimationSet(new LinkedHashMap<>(Map.of("walk", clips.get("walk"))));
+        var central = new OAnimationSet(new LinkedHashMap<>(Map.of("walk", clips.get("walk_left"),
+                "run", clips.get("run"))));
+        var builtin = new OAnimationSet(new LinkedHashMap<>(Map.of("sprint", clips.get("sprint"))));
+        for (boolean top : List.of(false, true)) {
+            assertSame(clips.get("walk"), MechaPlayAnimAction.walkGait(local, central, builtin, top));
+        }
+        assertSame(clips.get("walk_left"), MechaPlayAnimAction.walkGait(null, central, builtin, false));
+        assertSame(clips.get("run"), MechaPlayAnimAction.walkGait(null, central, builtin, true));
+        assertSame(clips.get("sprint"), MechaPlayAnimAction.walkGait(null, null, builtin, true));
+        assertNull(MechaPlayAnimAction.walkGait(null, null, null, false));
     }
 
     @Test

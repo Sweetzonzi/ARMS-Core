@@ -239,6 +239,20 @@ final class WalkCycleLoader {
         return new Vec3(value.x, value.y, value.z);
     }
 
+    private static float extension(float reach2, float distance2, float axial) {
+        return (float) Math.sqrt(reach2 - distance2 + axial * axial) - axial;
+    }
+
+    /** 无偏航的装配质心系里，前进沿 -Z，左移沿 -X。 */
+    private static float along(String name, float x, float z) {
+        return switch (name) {
+            case WALK_BACK, "combat_walk_back" -> z;
+            case WALK_LEFT, "combat_walk_left" -> -x;
+            case WALK_RIGHT, "combat_walk_right" -> x;
+            default -> -z;
+        };
+    }
+
     @Nullable
     private WalkCycle sample(SubPart root, List<Leg> legs, String name) {
         if (!bind(root, name, 0f)) return null;
@@ -253,6 +267,8 @@ final class WalkCycleLoader {
         BiFunction<SubPart, String, KeyAnimData> pose = this::local;
         var samples = new WalkCycle.Sample[legs.size()][COUNT];
         float[][] soleClearance = new float[legs.size()][COUNT];
+        var hip = new Vector3f();
+        float[][] axial = new float[legs.size()][COUNT], length2 = new float[legs.size()][COUNT];
         for (index = 0; index < COUNT; index++) {
             var r = rootPose.sample(root, bone -> local(root, bone)).getRotation();
             if (dynamic) return null; // 所有腿都需要共享根的姿态。
@@ -274,6 +290,9 @@ final class WalkCycleLoader {
                     continue;
                 }
                 samples[j][index] = new WalkCycle.Sample(tip.x, tip.y, tip.z, 0f, soleY);
+                rotation.transform(leg.chain.origin(), hip);
+                axial[j][index] = along(name, tip.x - hip.x, tip.z - hip.z);
+                length2[j][index] = tip.distanceSquared(hip);
             }
         }
         // 整条腿采完才知道它是否可靠。不要让中途失效的腿影响前半段的参考平面。
@@ -289,21 +308,27 @@ final class WalkCycleLoader {
         float[] along = new float[COUNT];
         for (int j = 0; j < legs.size(); j++) {
             if (!usable[j]) continue;
+            float maxLength2 = 0f;
             for (int i = 0; i < COUNT; i++) {
+                maxLength2 = Math.max(maxLength2, length2[j][i]);
                 var p = samples[j][i];
                 samples[j][i] = new WalkCycle.Sample(p.x(), p.y(), p.z(), soleClearance[j][i], p.soleY());
-                // 无偏航的装配质心系里，前进沿 -Z，左移沿 -X。
-                along[i] = switch (name) {
-                    case WALK_BACK, "combat_walk_back" -> p.z();
-                    case WALK_LEFT, "combat_walk_left" -> -p.x();
-                    case WALK_RIGHT, "combat_walk_right" -> p.x();
-                    default -> -p.z();
-                };
+                along[i] = along(name, p.x(), p.z());
             }
             var contacts = GaitAnalysis.findStances(along, soleClearance[j], period);
             var stance = GaitAnalysis.longest(contacts);
             if (stance == null) continue;
-            feet.add(new WalkCycle.Foot(legs.get(j).ik.hipName(), stance, List.of(samples[j]), contacts));
+            // 步幅绕支撑中心等量扩展，前后两端必须同时可达。原片本身始终能按原比例播放。
+            float scale = WalkCycle.MAX_STRIDE_SCALE;
+            for (var contact : contacts) {
+                int start = Math.round(contact.landingPhase() * COUNT) % COUNT;
+                int end = Math.round(contact.liftOffPhase() * COUNT) % COUNT;
+                float extra = Math.min(extension(maxLength2, length2[j][start], axial[j][start]),
+                        extension(maxLength2, length2[j][end], -axial[j][end]));
+                scale = Math.min(scale, 1f + 2f * extra / (along[start] - along[end]));
+            }
+            feet.add(new WalkCycle.Foot(legs.get(j).ik.hipName(), stance, List.of(samples[j]), contacts,
+                    scale, (float) Math.sqrt(maxLength2)));
             speed += stance.naturalSpeed();
         }
         return feet.isEmpty() ? null : new WalkCycle(period, speed / feet.size(), feet);

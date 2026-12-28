@@ -47,6 +47,24 @@ class WalkFlightTest {
     }
 
     @Test
+    void limitedContactReachRaisesCadenceWithoutAcceleratingTheController() {
+        var limited = new WalkCycle.Foot(track.hip(), track.stance(), track.samples(), track.contacts(), 1.05f, 1f);
+        var clip = new WalkCycle(1f, 3f, List.of(limited));
+        frame(0);
+        var p = gait.plan;
+        p.motion(0, 0, 0, 0, 4.5f, 0, 0, 0);
+        p.rhythm(clip, null, 0, 1, 1, true, true, 0.01f);
+        p.measureStride(List.of(in));
+        float rate = p.fitRate(clip, 4.5, 1);
+        assertEquals(1.5f / 1.05f, rate, 1e-5);
+        assertEquals(1.05f, clip.strideAtRate(4.5, rate), 1e-5);
+        assertEquals(4.5f, p.vz);
+        in.available = false;
+        p.measureStride(List.of(in));
+        assertEquals(Math.sqrt(1.5), p.fitRate(clip, 4.5, 1), 1e-5);
+    }
+
+    @Test
     void boundsStanceAroundItsOriginalCenterAndKeepsTheSwingInPoseSpace() {
         frame(0);
         assertEquals(0.8, gait.plan.swingSpan(in, track), 1e-5);

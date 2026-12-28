@@ -60,6 +60,91 @@ class WalkPredictionTest {
     }
 
     @Test
+    void landingUsesTheAuthoredCenterOfEachContactWindowIncludingWrap() {
+        var leg = feet.getFirst();
+        leg.restOffsetZ = 0.35f;
+        leg.restZ = -0.35;
+        var samples = new java.util.ArrayList<WalkCycle.Sample>();
+        for (float z : new float[] {-1f, -0.875f, 0f, 0.375f, 0.5f, 0.625f, 0f, -1.125f}) {
+            samples.add(new WalkCycle.Sample(-0.2f, -1.4f, z));
+        }
+        var windows = List.of(new Stance(0.375f, 0.625f, 1f), new Stance(0.875f, 0.125f, 1f));
+        var track = new WalkCycle.Foot(leg.hip, windows.getFirst(), samples, windows);
+        var cycle = new WalkCycle(1, 1, List.of(track));
+        var p = gait.plan;
+        p.motion(0, 0, 0, 0, 1, 0, 0, 0);
+        p.rhythm(cycle, null, 0, 1, 1, true, true, DT);
+        for (int window = 0; window < 2; window++) {
+            var st = new FootState();
+            plantAt(st, leg.restX, 0, leg.restZ, 0, 0);
+            assertTrue(gait.prepareStep(leg, st, 0, window, 0.25f));
+            double center = window == 0 ? -0.5 : 1.0;
+            assertEquals(center + 0.25 + 0.125, st.endZ, 1e-5);
+            assertEquals(leg.restX, st.endX, 1e-5);
+        }
+        assertEquals(-0.35, leg.restZ);
+        assertEquals(1, p.vz);
+    }
+
+    @Test
+    void reachBudgetKeepsTheArrivalDisplacementAndTheLateralStance() {
+        var leg = feet.getFirst();
+        leg.chainLength = 2;
+        leg.hipX = 0;
+        leg.hipY = 1.5;
+        leg.tipAboveSole = 0.1f;
+        var stance = new Stance(0f, 0.5f, 2);
+        var samples = List.of(new WalkCycle.Sample(-0.2f, -1.4f, -1.3f),
+                new WalkCycle.Sample(-0.2f, -1.4f, -0.8f), new WalkCycle.Sample(-0.2f, -1.4f, -0.3f),
+                new WalkCycle.Sample(-0.2f, -1, -0.5f));
+        var track = new WalkCycle.Foot(leg.hip, stance, samples, List.of(stance), 1, 1.7f);
+        var p = gait.plan;
+        p.motion(0, 0, 0, 0, 2, 0, 0, 0);
+        p.rhythm(new WalkCycle(1, 2, List.of(track)), null, 0, 1, 1, true, true, DT);
+        var st = new FootState();
+        plantAt(st, 0.2, 0, 0, leg.tipAboveSole, 0);
+        assertTrue(gait.prepareStep(leg, st, 0, 0, 0.5f));
+        assertEquals(1.0, p.landingHipZ, 1e-5);
+        assertEquals(0.2, st.endX, 1e-5);
+        double z = 1 + Math.sqrt(1.7 * 1.7 - 1.4 * 1.4 - 0.2 * 0.2);
+        assertEquals(z, st.endZ, 1e-5);
+        // 摆动中段髋和根一起上升。触地高度仍取原片触地样本相对根的位移。
+        leg.hipY += 0.2;
+        leg.rootY = leg.hipY;
+        p.predict(leg, st, 0.5f);
+        assertEquals(z, p.goalZ, 1e-5);
+    }
+
+    @Test
+    void changingStrideOnlyScalesExcursionFromSupportCenter() {
+        var leg = feet.getFirst();
+        leg.chainLength = 3;
+        leg.hipY = 1;
+        leg.restOffsetZ = -0.25f;
+        var stance = new Stance(0.75f, 0.25f, 1);
+        var samples = List.of(new WalkCycle.Sample(-0.2f, -1f, -1f),
+                new WalkCycle.Sample(-0.2f, -1f, -0.75f), new WalkCycle.Sample(-0.2f, -0.7f, -1.2f),
+                new WalkCycle.Sample(-0.2f, -1f, -1.25f));
+        var cycle = new WalkCycle(1, 1, List.of(new WalkCycle.Foot(leg.hip, stance, samples)));
+        var p = gait.plan;
+        for (int i = 0; i <= 25; i++) {
+            float t = i * DT;
+            leg.hipZ = 1.5 * t;
+            leg.restZ = leg.hipZ + 0.25;
+            leg.animZ = leg.hipZ + 1.2;
+            leg.animY = 0.3;
+            p.motion(0, leg.hipZ, 0, 0, 1.5f, 0, 0, 0);
+            p.rhythm(cycle, null, 0.25f + t, 1, 1, true, true, DT);
+            gait.advance(List.of(leg), DT, 0);
+        }
+        var st = gait.state(0);
+        assertEquals(0.5, st.progress, 1e-5);
+        assertEquals(1, -st.centerZ, 1e-5);
+        assertEquals(1.5, st.strideScale, 1e-5);
+        assertEquals(1 + 0.2 * st.strideScale, st.targetZ - leg.hipZ, 1e-5);
+    }
+
+    @Test
     void turningBodyDoesNotRotateVelocityAgainAndHipRotatesAboutArrivingRoot() {
         var p = gait.plan;
         p.motion(0, 0, 0, -2, 0, 2, HALF_PI, 2);

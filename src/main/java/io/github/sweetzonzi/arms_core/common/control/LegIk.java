@@ -176,7 +176,7 @@ final class LegIk {
     AssemblyIK.Chain bindChain(boolean live) {
         var ik = end.part.assembly.getSubsystemController().ik();
         var bound = !live ? ik.bindAnimation(hip, end, tip)
-                : mode == LocomotionMode.WALK && fixedBend ? ik.bindPose(hip, end, tip, new Quaternionf())
+                : mode == LocomotionMode.WALK ? ik.bindPose(hip, end, tip, new Quaternionf())
                 : ik.bindPosition(hip, end, tip);
         return bound != null && bound.driven(1) && !bound.driven(2) && bound.length() > 0f ? bound : null;
     }
@@ -295,6 +295,7 @@ final class LegIk {
         out.hipX = frame.root.x + pivot.x;
         out.hipY = frame.root.y + pivot.y;
         out.hipZ = frame.root.z + pivot.z;
+        out.rootY = frame.root.y;
         out.animX = frame.root.x + animated.x;
         out.animY = frame.root.y + animated.y;
         out.animZ = frame.root.z + animated.z;
@@ -333,19 +334,20 @@ final class LegIk {
         target.set(goalDx, (float) (targetY - frame.root.y), goalDz);
         if (weight < 1f || !evaluate) contact.clear();
         frame.rotation.transformInverse(target);
-        // 绕根局部 Y 转动膝盖的弯曲平面。支撑时跟随落向，摆动时连续转到下一落向。
-        // 对没有独立踝关节的两段链，保留末端位置的求解自由度；轮心仍可绕轮轴自转。
-        float turn = FootGaitCoordinator.wrapAngle(frame.rootYaw - st.heading());
-        pole.set(0f, 0f, foldLimit > 0f ? -1f : 1f);
-        if (fixedBend) pole.rotateY(turn);
-        pole.add(chain.origin());
+        if (fixedBend) {
+            // 单向铰链按落向转动弯曲平面，沿用限位给出的屈膝侧。
+            float turn = FootGaitCoordinator.wrapAngle(frame.rootYaw - st.heading());
+            pole.set(0f, 0f, foldLimit > 0f ? -1f : 1f).rotateY(turn).add(chain.origin());
+        }
         // 跨阶时两脚可能相差一个踏面，腿已接近伸展或折叠极限，优先满足端点和站高约束。
         double supportY = planted ? st.targetGroundY : st.endGroundY;
         // 原片抬起的是哪条腿不一定与本步的支撑脚一致。按踏面判断，不因原片脚高跨阈值
         // 就在一次支撑中途撤销朝向约束。
-        boolean guide = fixedBend && Math.abs(supportY - frame.ground) <= WalkSwingPlanner.FLAT_THRESHOLD;
+        boolean guide = Math.abs(supportY - frame.ground) <= WalkSwingPlanner.FLAT_THRESHOLD;
         if (weight == 1f && guide && guideBend(rig.getBasePose(), binding.node(1), binding.getEffector().getNode())) {
             rig.submit(binding, walkTarget);
+        } else if (!fixedBend) {
+            rig.submit(binding, weight == 1f ? positionTarget : new IKTarget(target, null, weight, 0f));
         } else {
             rig.submit(binding, weight == 1f ? standingTarget : new IKTarget(target, null, weight, 0f, pole));
         }
@@ -360,24 +362,38 @@ final class LegIk {
         var hipPoint = chain.origin();
         base.mount(knee).transformPosition(base.position(knee), kneePoint);
         base.global(effector).transformPosition(tip, lower).sub(kneePoint);
-        base.mount(knee).transformDirection(axis.set(1f, 0f, 0f));
         float a = kneePoint.distance(hipPoint), b = lower.length();
         float distance = ray.set(target).sub(hipPoint).length();
         if (!(distance > 1e-5f && a > 1e-5f && b > 1e-5f)) return false;
         ray.div(distance);
-        // Bullet 膝关节限位描述下段的折转，膝点向相反一侧凸出。
-        bend.set(hipPoint).sub(pole);
-        bend.fma(-bend.dot(ray), ray);
-        if (bend.lengthSquared() < 1e-6f) return false;
-        bend.normalize();
-        basis.identity().lookAlong(lower, axis);
-        ray.cross(bend, kneePoint);
-        if (kneePoint.dot(axis) < 0f) kneePoint.negate();
         float d = Math.clamp(distance, Math.max(1e-5f, Math.abs(a - b)), a + b);
         float along = (a * a - b * b + d * d) / (2f * d);
         float height = (float) Math.sqrt(Math.max(0f, a * a - along * along));
-        lower.set(ray).mul(d - along).fma(-height, bend);
-        orientation.identity().lookAlong(lower, kneePoint).conjugate().mul(basis);
+        if (fixedBend) {
+            // Bullet 膝关节限位描述下段的折转，膝点向相反一侧凸出。
+            bend.set(hipPoint).sub(pole);
+            bend.fma(-bend.dot(ray), ray);
+            if (bend.lengthSquared() < 1e-6f) return false;
+            bend.normalize();
+            base.mount(knee).transformDirection(axis.set(1f, 0f, 0f));
+            basis.identity().lookAlong(lower, axis);
+            ray.cross(bend, kneePoint);
+            if (kneePoint.dot(axis) < 0f) kneePoint.negate();
+            lower.set(ray).mul(d - along).fma(-height, bend);
+            orientation.identity().lookAlong(lower, kneePoint).conjugate().mul(basis);
+        } else {
+            // 双向膝的弯曲侧由基础姿态决定。将原片髋脚方向最短旋到目标，
+            // 携带其弯曲平面，再用新腿长重建下段方向。原片已满足目标时旋转修正为单位阵。
+            bend.set(kneePoint).sub(hipPoint);
+            axis.set(bend).add(lower);
+            if (axis.lengthSquared() < 1e-10f) return false;
+            axis.normalize();
+            bend.fma(-bend.dot(axis), axis);
+            if (bend.lengthSquared() < 1e-6f * a * a) return false;
+            basis.rotationTo(axis, ray).transform(bend.normalize());
+            kneePoint.set(ray).mul(d - along).fma(-height, bend);
+            orientation.rotationTo(lower, kneePoint);
+        }
         orientation.mul(base.global(effector).getUnnormalizedRotation(basis)).normalize();
         return orientation.isFinite();
     }

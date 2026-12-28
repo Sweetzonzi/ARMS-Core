@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.animation.IAnimatable;
 import cn.solarmoon.spark_core.animation.anim.AnimEvent;
 import cn.solarmoon.spark_core.animation.anim.AnimInstance;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimation;
+import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
 import cn.solarmoon.spark_core.animation.state.MultiAnimStateMachine;
 import cn.solarmoon.spark_core.state_machine.graph.StateAction;
 import cn.solarmoon.spark_core.state_machine.graph.StateGraphController;
@@ -115,15 +116,32 @@ public final class MechaPlayAnimAction implements StateAction {
 
     private static OAnimation resolveGait(MultiAnimStateMachine machine, IAnimatable<?> target,
                                           String name, String prefix) {
-        var sprint = machine.findAnimation(target, prefix + MechaAnimPreset.SPRINT);
         boolean topGear = name.equals(prefix + MechaAnimPreset.SPRINT);
-        if (topGear && sprint != null) return sprint;
-        if (topGear || sprint != null) {
-            var run = machine.findAnimation(target, prefix + MechaAnimPreset.RUN);
-            if (run != null) return run;
+        // WALK 的三个档位共用一套骨架。先在部件、素体各自的片段内降档，再借用内置动画。
+        if (prefix.isEmpty() && (machine.getFallbackAnimations() != null || machine.getBuiltinAnimations() != null)) {
+            return walkGait(target.getAnimController().getOriginAnimations(), machine.getFallbackAnimations(),
+                    machine.getBuiltinAnimations(), topGear);
         }
-        var walk = machine.findAnimation(target, prefix + MechaAnimPreset.WALK);
-        return walk != null ? walk : machine.findAnimation(target, prefix + MechaAnimPreset.RUN);
+        return gait(machine.findAnimation(target, prefix + MechaAnimPreset.WALK),
+                machine.findAnimation(target, prefix + MechaAnimPreset.RUN),
+                machine.findAnimation(target, prefix + MechaAnimPreset.SPRINT), topGear);
+    }
+
+    static OAnimation walkGait(OAnimationSet part, OAnimationSet frame, OAnimationSet builtin, boolean topGear) {
+        var clip = gaitIn(part, topGear);
+        if (clip == null) clip = gaitIn(frame, topGear);
+        return clip != null ? clip : gaitIn(builtin, topGear);
+    }
+
+    private static OAnimation gaitIn(OAnimationSet set, boolean topGear) {
+        return set == null ? null : gait(set.getAnimation(MechaAnimPreset.WALK), set.getAnimation(MechaAnimPreset.RUN),
+                set.getAnimation(MechaAnimPreset.SPRINT), topGear);
+    }
+
+    private static OAnimation gait(OAnimation walk, OAnimation run, OAnimation sprint, boolean topGear) {
+        if (topGear && sprint != null) return sprint;
+        if ((topGear || sprint != null) && run != null) return run;
+        return walk != null ? walk : run;
     }
 
     private static AnimInstance play(MultiAnimStateMachine machine, IAnimatable<?> target,
