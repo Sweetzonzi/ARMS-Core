@@ -21,7 +21,7 @@ public final class PoseMotionBuffer {
         if (frame.reset() || index <= 0) {
             samples.clear();
             presentedMotion = motion;
-            control.presentLogicState(frame.state(), frame.events(), true, frame.walkRate());
+            control.presentLogicState(frame.state(), frame.events(), true, frame.walkRate(), frame.phases(), motion);
             return;
         }
         samples.addLast(new Sample(index, frame, motion));
@@ -36,7 +36,7 @@ public final class PoseMotionBuffer {
             if (sample.index() == right) {
                 presentedMotion = sample.motion();
                 Frame frame = sample.frame();
-                control.presentLogicState(frame.state(), frame.events(), false, frame.walkRate());
+                control.presentLogicState(frame.state(), frame.events(), false, frame.walkRate(), frame.phases(), sample.motion());
             }
         }
     }

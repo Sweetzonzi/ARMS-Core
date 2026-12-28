@@ -109,12 +109,14 @@ class PoseMotionBufferTest {
         }
         assertSame(left, motion.presentedMotion());
         tick(walk);
+        assertSame(right, control.presentedMotion());
         assertEquals(-1, motion.presentedMotion().moveIntent().x());
         assertEquals(3, motion.presentedMotion().x());
         tick(walk);
         assertSame(WorldDirection.NONE, motion.presentedMotion().moveIntent());
         tick(walk);
         assertSame(REST, motion.presentedMotion());
+        assertSame(REST, control.presentedMotion());
         motion.push(pose, new Frame(walk, List.of(), true), control, right);
         tick(walk);
         assertSame(right, motion.presentedMotion());

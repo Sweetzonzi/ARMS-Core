@@ -20,6 +20,7 @@ final class WalkPlayback {
     private final float period;
     private final float[] source, seconds, velocity;
     private float rate;
+    private double shared;
 
     WalkPlayback(List<AnimInstance> active, AnimInstance root, float period, float[] source,
                  double clock, float rate, Function<AnimInstance, Map<String, Integer>> groups,
@@ -28,6 +29,7 @@ final class WalkPlayback {
         this.period = period;
         this.source = source;
         this.rate = rate;
+        this.shared = clock;
         seconds = source.clone();
         velocity = new float[source.length];
         java.util.Arrays.fill(velocity, rate);
@@ -55,6 +57,15 @@ final class WalkPlayback {
         }
     }
 
+    /** 发布本步实际取样的值。调用方持有缓冲，跨线程交付时再冻结。 */
+    byte[] pack(byte[] reuse) {
+        return WalkPhases.pack(reuse, shared, seconds, period);
+    }
+
+    float legPhase(int leg) {
+        return Float.isFinite(seconds[leg]) ? seconds[leg] / period : (float) (shared - Math.floor(shared));
+    }
+
     boolean matches(List<AnimInstance> active, float[] samples) {
         if (source != samples || instances.length != active.size()) return false;
         for (int i = 0; i < instances.length; i++) if (instances[i] != active.get(i)) return false;
@@ -63,6 +74,7 @@ final class WalkPlayback {
 
     void sample(double clock, float rate, float dt) {
         this.rate = rate;
+        this.shared = clock;
         for (int i = 0; i < seconds.length; i++) {
             if (dt > 0f) {
                 float delta = (float) Math.IEEEremainder(source[i] - seconds[i], period);

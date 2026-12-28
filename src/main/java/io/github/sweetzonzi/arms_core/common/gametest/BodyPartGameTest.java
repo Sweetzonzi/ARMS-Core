@@ -159,6 +159,10 @@ public final class BodyPartGameTest {
             var tag = source.saveBodyTag();
             var saved = ArmsBodyData.codec(false).parse(NbtOps.INSTANCE, tag).getOrThrow();
             restored = new ArmsCore(level, saved);
+            var installed = source.getTopology().nodes().stream().map(part -> part.uuid.toString()).toList();
+            helper.assertTrue(installed.equals(saved.parts().stream().map(part -> part.uuid).toList())
+                            && installed.equals(restored.getTopology().nodes().stream().map(part -> part.uuid.toString()).toList()),
+                    "组成快照及恢复后的安装序应与源装配一致");
             helper.assertTrue(restored.saveBody().frameId().orElseThrow().equals(id)
                             && tag.getString("arms_frame").equals(id.toString()) && !tag.contains("core_height_offset"),
                     "存档应保留素体 ID，站高由装配与姿态推导而不写入存档");

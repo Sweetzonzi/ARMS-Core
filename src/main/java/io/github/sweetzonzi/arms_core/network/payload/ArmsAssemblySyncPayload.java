@@ -13,6 +13,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.network.syncher.SynchedEntityData.DataValue;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
+import it.unimi.dsi.fastutil.bytes.ByteImmutableList;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -24,10 +25,16 @@ import java.util.TreeMap;
 
 /** 主线程同轮发布核心、动作与所有身体子件。只有实体拥有的机体携带壳 ID。 */
 public record ArmsAssemblySyncPayload(
-        int entityId, AssemblySync common, List<DataValue<?>> dirty, List<MotionEvent> events, boolean reset
+        int entityId, AssemblySync common, List<DataValue<?>> dirty, List<MotionEvent> events, boolean reset,
+        ByteImmutableList phases
 ) implements CustomPacketPayload {
     public static final Type<ArmsAssemblySyncPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "arms_assembly_sync"));
+
+    public ArmsAssemblySyncPayload(int entityId, AssemblySync common, List<DataValue<?>> dirty,
+                                   List<MotionEvent> events, boolean reset) {
+        this(entityId, common, dirty, events, reset, ByteImmutableList.of());
+    }
 
     public ArmsAssemblySyncPayload {
         dirty = List.copyOf(dirty);
@@ -36,11 +43,16 @@ public record ArmsAssemblySyncPayload(
 
     public static ArmsAssemblySyncPayload collectChanges(ArmsCore core, int entityId,
                                                          List<MotionEvent> events, boolean reset) {
+        return collectChanges(core, entityId, events, reset, ByteImmutableList.of());
+    }
+
+    public static ArmsAssemblySyncPayload collectChanges(ArmsCore core, int entityId,
+                                                         List<MotionEvent> events, boolean reset, ByteImmutableList phases) {
         var dirty = core.getSyncedData().packDirty();
         if (dirty == null) dirty = List.of();
         var common = AssemblySync.collectChanges(core, reset || ArmsCore.containsPose(dirty));
         return new ArmsAssemblySyncPayload(entityId, common,
-                common.repeatPose() ? dirty : core.withPoseHeartbeat(dirty), events, reset);
+                common.repeatPose() ? dirty : core.withPoseHeartbeat(dirty), events, reset, phases);
     }
 
     public static final StreamCodec<RegistryFriendlyByteBuf, ArmsAssemblySyncPayload> STREAM_CODEC = new StreamCodec<>() {
@@ -50,7 +62,7 @@ public record ArmsAssemblySyncPayload(
             var sync = AssemblySync.STREAM_CODEC.decode(buffer);
             var values = AssemblySync.readValues(buffer);
             var motion = SyncedDataCodec.readMotionBatch(buffer);
-            return new ArmsAssemblySyncPayload(entityId, sync, values, motion.events(), motion.reset());
+            return new ArmsAssemblySyncPayload(entityId, sync, values, motion.events(), motion.reset(), motion.phases());
         }
 
         @Override
@@ -58,7 +70,7 @@ public record ArmsAssemblySyncPayload(
             buffer.writeVarInt(payload.entityId + 1);
             AssemblySync.STREAM_CODEC.encode(buffer, payload.common);
             AssemblySync.writeValues(buffer, payload.dirty);
-            SyncedDataCodec.writeMotionBatch(buffer, payload.events, payload.reset);
+            SyncedDataCodec.writeMotionBatch(buffer, payload.events, payload.reset, payload.phases);
         }
     };
 
@@ -93,12 +105,13 @@ public record ArmsAssemblySyncPayload(
         if (common.repeatPose() && (reset || ArmsCore.containsPose(dirty))) return false;
         if (!common.applyTo(core, core.getSyncedData(), dirty)) return false;
         if (common.repeatPose()) core.repeatPresentationPose();
-        core.receiveMotion(events, reset);
+        core.receiveMotion(events, reset, phases);
         return true;
     }
 
     /** 客户端定义就绪前按字段保存末值，建成时一次应用。首次呈现只恢复持续动作。 */
     public static final class Pending {
+        private ByteImmutableList phases = ByteImmutableList.of();
         private final Map<Integer, DataValue<?>> host = new LinkedHashMap<>();
         private final Map<Integer, PendingMember> members = new LinkedHashMap<>();
 
@@ -127,6 +140,7 @@ public record ArmsAssemblySyncPayload(
         }
 
         public void merge(ArmsAssemblySyncPayload payload) {
+            phases = payload.phases;
             for (var value : payload.dirty) host.put(value.id(), value);
             for (var entry : payload.common.entries()) {
                 members.computeIfAbsent(entry.id(), ignored -> new PendingMember()).merge(entry);
@@ -143,7 +157,7 @@ public record ArmsAssemblySyncPayload(
             if (!sync.applyTo(core, core.getSyncedData(), List.copyOf(host.values()))) {
                 throw new IllegalArgumentException("机体初值与当前组成不匹配");
             }
-            core.receiveMotion(List.of(), true);
+            core.receiveMotion(List.of(), true, phases);
         }
     }
 }

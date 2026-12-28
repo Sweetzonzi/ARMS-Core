@@ -25,6 +25,7 @@ import net.neoforged.neoforge.network.connection.ConnectionType;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 
+import it.unimi.dsi.fastutil.bytes.ByteImmutableList;
 import java.util.List;
 import java.util.UUID;
 
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * 四个载荷的编解码往返测试。
@@ -155,6 +157,35 @@ class ARMSNetworkCodecTest {
         ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, original);
         assertEquals(1 + 16 + 1 + 1 + 1, buffer.readableBytes(), "壳地址、UUID、成员数、字段终结符和空事件头");
         assertEquals(original, ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer));
+    }
+
+    @Test
+    void phaseBytesShareTheMotionHeaderAndAreSelfContained() {
+        var buffer = newBuffer();
+        try {
+            var common = new AssemblySync(UUID.randomUUID(), true, List.of());
+            for (int legs : new int[]{2, 3, 4, 6, 8, 32}) {
+                byte[] data = new byte[legs + 1];
+                for (int i = 0; i < data.length; i++) data[i] = (byte) (255 - i * 63);
+                var phases = ByteImmutableList.of(data);
+                var packet = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY,
+                        common, List.of(), List.of(), false, phases);
+                ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, packet);
+                if (legs < 31) assertEquals(20 + 1 + legs, buffer.readableBytes());
+                assertEquals(packet, ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer));
+                assertFalse(buffer.isReadable());
+                var events = List.of(MotionEvent.JUMP, MotionEvent.LAND);
+                SyncedDataCodec.writeMotionBatch(buffer, events, true, phases);
+                assertEquals(new SyncedDataCodec.MotionBatch(events, true, phases),
+                        SyncedDataCodec.readMotionBatch(buffer));
+                assertFalse(buffer.isReadable());
+            }
+            buffer.writeVarInt(3 << 2);
+            buffer.writeShort(0);
+            assertThrows(IllegalArgumentException.class, () -> SyncedDataCodec.readMotionBatch(buffer));
+        } finally {
+            buffer.release();
+        }
     }
 
     @Test

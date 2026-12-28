@@ -114,6 +114,13 @@ public final class MechaCoreRegistry {
         return level.isClientSide() ? CLIENT_CORES.values() : List.of();
     }
 
+    /** 客户端物理线程仅推进当前世界的实体镜像，玩家核心走宿主登记表。 */
+    static void advanceEntityMirrors(Level level, float dt) {
+        for (var core : CLIENT_ENTITY_MIRRORS.values()) {
+            if (core.getLevel() == level) core.prePhysicsTick(dt);
+        }
+    }
+
     /** 某维度当前的实例个数。 */
     public static int size(Level level) {
         if (level instanceof ServerLevel serverLevel) {

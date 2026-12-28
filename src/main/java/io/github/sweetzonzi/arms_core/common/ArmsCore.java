@@ -87,6 +87,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.server.level.ServerLevel;
+import it.unimi.dsi.fastutil.bytes.ByteImmutableList;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -515,14 +516,12 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     }
 
     private void refreshBodyBindings() {
-        if (authoritative) {
-            mechaControl.getLocomotion().bind(getRootSubPart(), topology,
-                    List.of(LocomotionAttr.DEFAULT_LEG, LocomotionAttr.DEFAULT_LEG));
-        }
+        mechaControl.getLocomotion().bind(getRootSubPart(), topology,
+                List.of(LocomotionAttr.DEFAULT_LEG, LocomotionAttr.DEFAULT_LEG));
         List<IAnimatable<?>> targets = new ArrayList<>();
         if (bodyAnimation != null) targets.add(bodyAnimation);
         targets.add(corePart);
-        for (var part : partMap.values()) if (part != corePart) targets.add(part);
+        for (var part : topology.nodes()) if (part != corePart) targets.add(part);
         mechaControl.getPresentation().attach(targets);
     }
 
@@ -531,7 +530,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         SignalTopology.clearSignalStorage(partMap.values(), subsystemController);
         SignalTopology.rebuildSignalTargets(partMap.values());
         subsystemController.onVehicleStructureChanged();
-        if (authoritative) mechaControl.getLocomotion().loadWalkCycles(template);
+        mechaControl.getLocomotion().loadWalkCycles(template);
     }
 
     /**
@@ -694,13 +693,13 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     }
 
     /** 在整批增量（含位姿）写入后关联事件。首次跟踪仅恢复当前状态。 */
-    public void receiveMotion(List<MotionEvent> events, boolean reset) {
+    public void receiveMotion(List<MotionEvent> events, boolean reset, ByteImmutableList phases) {
         if (presentationMotion == null) return;
         if (reset) animationMotion.resetMotionFilters();
         var state = ArmsCoreServerEvents.readLogicState(syncedData);
         if (state != null) presentationMotion.push(presentationPose,
-                new MotionChannel.Frame(state, events, reset, syncedData.get(DATA_WALK_RATE)),
-                mechaControl, MechaMotionInputs.Sample.read(this));
+                new MotionChannel.Frame(state, events, reset, syncedData.get(DATA_WALK_RATE), phases, null),
+                mechaControl, MechaMotionInputs.Sample.read(this, presentationPose.newestIndex()));
     }
 
     /**
@@ -928,7 +927,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             // 主线程每 tick 才取一次读，多数子步的各项与上一步相同。
             var previous = getLogicState();
             var state = previous == null ? control.snapshotLogicState() : control.snapshotLogicStateIfChanged(previous);
-            outgoing.publish(state, control.motionEvents(), warped, control.getPresentation().getWalkRate());
+            outgoing.publishPhysics(state, control.motionEvents(), warped, control.getPresentation());
         } finally {
             if (ik != null) ik.finish();
             MechaStateTrace.endPhysicsStep();
@@ -1519,7 +1518,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public ArmsBodyData saveBody() {
         if (isRemoved) throw new IllegalStateException("已释放的装配体不能保存");
         return new ArmsBodyData(assemblyId, assemblyName, corePart.uuid,
-                partMap.values().stream().map(AbstractPart::save).toList(),
+                topology.nodes().stream().map(AbstractPart::save).toList(),
                 bodyLinks.stream().map(ArmsBodyAssembly.Link::save).toList(), frameId);
     }
 

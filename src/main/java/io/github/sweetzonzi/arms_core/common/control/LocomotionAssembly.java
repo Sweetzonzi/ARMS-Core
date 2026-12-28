@@ -189,8 +189,8 @@ public final class LocomotionAssembly {
     private static final Map<ArmsFrame, FrameGaitData> FRAME_GAIT_DATA =
             Collections.synchronizedMap(new IdentityHashMap<>());
     // 同一素体共享曲线和接触事件，成员 UUID 与轨道归属只在本装配有效。
-    private record WalkBinding(FrameGaitData gait, Map<UUID, Map<String, Integer>> groups) {
-        static final WalkBinding EMPTY = new WalkBinding(FrameGaitData.EMPTY, Map.of());
+    private record WalkBinding(FrameGaitData gait, Map<UUID, Map<String, Integer>> groups, List<String> hips) {
+        static final WalkBinding EMPTY = new WalkBinding(FrameGaitData.EMPTY, Map.of(), List.of());
     }
     private volatile WalkBinding walkBinding = WalkBinding.EMPTY;
 
@@ -204,8 +204,11 @@ public final class LocomotionAssembly {
         return walkBinding.groups.getOrDefault(part, Map.of());
     }
 
-    private Map<UUID, Map<String, Integer>> bindWalkTracks() {
-        if (root == null || feet.isEmpty()) return Map.of();
+    /** 同一份装配快照中的腿部挂点，顺序与网络字节、轨道表一致。 */
+    public List<String> walkHips() { return walkBinding.hips; }
+
+    private WalkBinding bindWalkTracks(FrameGaitData data) {
+        if (root == null || feet.isEmpty()) return WalkBinding.EMPTY;
         var groups = new HashMap<UUID, Map<String, Integer>>();
         var parent = new HashMap<String, String>();
         var hips = new HashMap<Integer, String>();
@@ -224,7 +227,7 @@ public final class LocomotionAssembly {
             groups.put(leg.uuid, Map.copyOf(indices));
         }
         groups.put(root.subPart.part.uuid, WalkCycleLoader.exclusiveBranches(parent, hips));
-        return Map.copyOf(groups);
+        return new WalkBinding(data, Map.copyOf(groups), feet.stream().map(foot -> foot.ik.hipName()).toList());
     }
 
     /**
@@ -249,6 +252,11 @@ public final class LocomotionAssembly {
                             ? "PENDING" : st.mode.name()).append('/').append(st.window).append('/').append(slot.reason).append('/')
                     .append(slot.foot == null ? -1f : slot.sample).append('/')
                     .append(slot.foot == null || !Float.isFinite(slot.deadline) ? -1f : slot.deadline);
+            if (schedule.opening() && slot.foot != null && slot.openingMinimum > 0f) {
+                out.append("|walk_open_").append(in.hip).append('=')
+                        .append(Float.isFinite(slot.openingHold) ? slot.openingHold : -1f).append('/')
+                        .append(slot.openingTime).append('/').append(slot.openingMinimum).append('/').append(slot.openingSide);
+            }
             if (st.contact != 0) out.append("|walk_contact_").append(in.hip).append('=').append(st.contact);
             out.append("|walk_pose_").append(in.hip).append('=')
                     .append(in.hipX).append('/').append(in.hipY).append('/').append(in.hipZ).append('/')
@@ -271,9 +279,14 @@ public final class LocomotionAssembly {
     /** 装配加载完成时调用，已入场的身体仅在物理线程重载。一次发布整份结果。 */
     public void loadWalkCycles(@Nullable ArmsFrame template) {
         try {
+            // 客户端只需要骨骼归属。结构边已有两端挂点，无需物理关节或原片步态分析。
+            if (root != null && root.subPart.part.getLevel().isClientSide()) {
+                walkBinding = bindWalkTracks(FrameGaitData.EMPTY);
+                return;
+            }
             var data = template == null ? buildGaitData()
                     : FRAME_GAIT_DATA.computeIfAbsent(template, ignored -> buildGaitData());
-            var binding = new WalkBinding(data, bindWalkTracks());
+            var binding = bindWalkTracks(data);
             clearGait();
             for (var foot : feet) {
                 var rest = data.idleStand().restOffsets().get(foot.ik.hipName());
@@ -378,6 +391,7 @@ public final class LocomotionAssembly {
             hasGravityDrivers |= node.gravityDriver != null;
         }
         root = order[0];
+        // 身体快照保留安装序。独占轨道和相位数组都按此顺序排列。
         for (var part : topology.nodes()) {
             if (!(part instanceof BodyPart body)) continue;
             var attr = body.type.locomotion(body.variantName);
@@ -401,7 +415,7 @@ public final class LocomotionAssembly {
         }
         for (var foot : feet) foot.support.node.foot = foot.ik;
         fallback = declared ? List.of() : List.copyOf(legacyLegs);
-        refresh();
+        if (!reference.part.getLevel().isClientSide()) refresh();
     }
 
     private void bindSupport(BodyPart body, LocomotionAttr.Support support, int mask, List<Support> wheels) {

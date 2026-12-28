@@ -7,6 +7,7 @@ import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
@@ -51,9 +52,9 @@ public class MechaMolangContext extends MechMolangContext {
     /** 垂直速度 (m/s，正为上升) */
     private volatile float verticalSpeed;
 
-    /** 同一速度样本的三个分量一起发布，供物理线程求方向及复制到各部件。 */
-    record LocalVelocity(float x, float y, float z) {}
-    private volatile LocalVelocity localVelocity = new LocalVelocity(0, 0, 0);
+    /** 实速与移动意图使用同一次根朝向投影。MoLang 的速度查询只读前三个分量。 */
+    record LocalVelocity(float x, float y, float z, float intentLeft, float intentForward) {}
+    private volatile LocalVelocity localVelocity = new LocalVelocity(0, 0, 0, 0, 0);
     LocalVelocity localVelocity() { return localVelocity; }
 
     /** 身体偏航角（度，KCC 绝对朝向） */
@@ -163,9 +164,14 @@ public class MechaMolangContext extends MechMolangContext {
      * 只用采样时的偏航角（度），头部观察、坡度和动画侧倾都不参与投影。
      */
     public void setWorldVelocity(float vx, float vy, float vz, float yawDegrees) {
+        setWorldVelocity(vx, vy, vz, yawDegrees, WorldDirection.NONE);
+    }
+
+    void setWorldVelocity(float vx, float vy, float vz, float yawDegrees, WorldDirection intent) {
         double yaw = Math.toRadians(yawDegrees);
         double sin = Math.sin(yaw), cos = Math.cos(yaw);
-        localVelocity = new LocalVelocity((float) (vx * cos + vz * sin), vy, (float) (vz * cos - vx * sin));
+        localVelocity = new LocalVelocity((float) (vx * cos + vz * sin), vy, (float) (vz * cos - vx * sin),
+                (float) (intent.x() * cos + intent.z() * sin), (float) (intent.z() * cos - intent.x() * sin));
     }
 
     /**

@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -63,7 +64,7 @@ public record ArmsBodyAssembly(BodyPart core, List<AbstractPart<?>> parts, List<
     public static ArmsBodyAssembly create(Level level, ArmsFrame frame, Transform rootPose) {
         var definitions = PartDefinitions.all(level.isClientSide());
         frame.validateDefinitions(definitions);
-        Map<String, AbstractPart<?>> members = new HashMap<>();
+        Map<String, AbstractPart<?>> members = new LinkedHashMap<>();
         try {
             for (var entry : frame.parts().entrySet()) {
                 var member = entry.getValue();
@@ -102,7 +103,7 @@ public record ArmsBodyAssembly(BodyPart core, List<AbstractPart<?>> parts, List<
                 throw new IllegalArgumentException("身体定义无效或保存结构不完整：" + saved.registryKey);
             }
         }
-        Map<UUID, AbstractPart<?>> members = new HashMap<>();
+        Map<UUID, AbstractPart<?>> members = new LinkedHashMap<>();
         try {
             for (var saved : data.parts()) {
                 var part = PartFactory.restore(saved, level, PartRestoreMode.FULL_STATE, BodyPart.CONTEXT);

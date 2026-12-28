@@ -14,6 +14,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
@@ -163,6 +164,30 @@ class DirectionalWalkTest {
         var instance = stand.getActiveAnimInstances().getFirst();
         assertSame(clips.get(name), instance.getOrigin());
         return instance;
+    }
+
+    @Test
+    void stationaryStartUsesAcceptedDirectionWithoutWritingVelocity() {
+        start(Gait.JOG);
+        context.setWorldVelocity(0, 0, 0, 90, new WorldDirection(0, 1));
+        WalkDirection.advance(stand, context, false);
+        stand.progress(.01f);
+        var first = active("walk_left");
+        assertEquals(0, context.localVelocity().x());
+        assertEquals(0, context.localVelocity().z());
+        step(.01f, 0);
+        assertSame(first, active("walk_left"));
+        step(1, 0);
+        assertSame(first, active("walk_left"));
+    }
+
+    @Test
+    void measurableSpeedDeterminesDirectionWhenIntentOpposesMotion() {
+        start(Gait.CREEP);
+        context.setWorldVelocity(-1, 0, 0, 0, new WorldDirection(1, 0));
+        WalkDirection.advance(stand, context, false);
+        stand.progress(.01f);
+        active("walk_right");
     }
 
     @Test

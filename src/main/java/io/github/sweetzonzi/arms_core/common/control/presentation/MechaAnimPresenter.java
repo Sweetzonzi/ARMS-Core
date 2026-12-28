@@ -27,6 +27,8 @@ import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
 import lombok.Getter;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
+import it.unimi.dsi.fastutil.bytes.ByteArrays;
+import it.unimi.dsi.fastutil.bytes.ByteImmutableList;
 import org.jetbrains.annotations.Nullable;
 
 import io.github.sweetzonzi.arms_core.common.control.LocomotionAssembly;
@@ -77,6 +79,10 @@ public final class MechaAnimPresenter {
 
     /** 服务端按实际播放的运动参考根片段取步态，客户端使用随呈现位姿到达的倍率。 */
     private final @Nullable LocomotionAssembly locomotion;
+    private final boolean syncedRate;
+    private final @Nullable WalkPhases presented;
+    private ByteImmutableList phases = ByteImmutableList.of();
+    private long poseIndex;
     @Getter
     private float walkRate = 1f;
     /** 服务端当前 WALK 摆动步幅缩放系数，与 {@link #walkRate} 协同平滑推进。 */
@@ -120,13 +126,42 @@ public final class MechaAnimPresenter {
         return activeWalk != null ? sampledCycle : null;
     }
 
-    /** 当前原片步相。无可分析的 WALK 片段时返回 NaN。 */
-    public float walkPhase() {
-        return activeWalk == null ? Float.NaN : activeWalk.getTypedTime() / sampledCycle.period();
+    /** 调试录制按活动实例查询原片。 */
+    public String walkClip() {
+        if (activeWalk != null) {
+            var animations = activeWalk.getHolder().getAnimController().getOriginAnimations().getAnimations();
+            for (var entry : animations.entrySet()) if (entry.getValue() == activeWalk.getOrigin()) return entry.getKey();
+        }
+        return "";
     }
 
-    public void setSyncedWalkRate(float rate) {
-        if (locomotion == null) walkRate = rate;
+    /** 录制实际播放的共享相位。 */
+    public float walkPhase() {
+        return activeWalk == null ? Float.NaN : activeWalk.getTypedTime() / activeWalk.getOrigin().getAnimationLength();
+    }
+
+    /** 发布本物理步最终绑定的共享轨道与腿部局部取时。 */
+    public byte[] packWalkPhases(byte[] reuse) {
+        return playback == null || activeWalk == null ? ByteArrays.EMPTY_ARRAY : playback.pack(reuse);
+    }
+
+    /** 在调试录制中区分实际采样和收到的右端样本。 */
+    public void appendWalkSamples(StringBuilder out) {
+        if (!syncedRate || locomotion == null || playback == null) return;
+        var hips = locomotion.walkHips();
+        if (phases.size() != hips.size() + 1) return;
+        out.append("|walk_target=").append(Byte.toUnsignedInt(phases.getByte(0)));
+        for (int i = 0; i < hips.size(); i++) {
+            out.append("|walk_sample_").append(hips.get(i)).append('=')
+                    .append(playback.legPhase(i)).append('/').append(Byte.toUnsignedInt(phases.getByte(i + 1)));
+        }
+    }
+
+    public void setSyncedWalk(float rate, ByteImmutableList phases, long index) {
+        if (!syncedRate) return;
+        walkRate = rate;
+        this.phases = phases;
+        poseIndex = index;
     }
 
     /** 服务端物理线程写入当前步行沿坡 3D 弧长倍率，使上/下阶步频与实际 3D 步幅一致。 */
@@ -181,10 +216,17 @@ public final class MechaAnimPresenter {
      * @param variables 逻辑层与表现层共用的变量容器；必须与逻辑状态机是同一个实例，
      *                  否则姿态机的条件读不到逻辑层的产出
      * @param tags 共用标签容器
-     * @param locomotion 服务端装配的步态数据源，客户端传 {@code null}
+     * @param locomotion 装配的步态数据源，无装配时传 {@code null}
      */
     public MechaAnimPresenter(StateVariableContainer variables, GameplayTagContainer tags,
                               @Nullable LocomotionAssembly locomotion) {
+        this(variables, tags, locomotion, locomotion == null);
+    }
+
+    public MechaAnimPresenter(StateVariableContainer variables, GameplayTagContainer tags,
+                              @Nullable LocomotionAssembly locomotion, boolean syncedRate) {
+        this.syncedRate = syncedRate;
+        this.presented = syncedRate ? new WalkPhases() : null;
         this.locomotion = locomotion;
         this.variables = variables;
         this.tags = tags;
@@ -242,7 +284,7 @@ public final class MechaAnimPresenter {
         if (reset) clearWalk();
         activeWalk = null;
         turningInPlace = false;
-        if (locomotion != null) walkRate = 1f;
+        if (!syncedRate) walkRate = 1f;
         List<IAnimatable<?>> current = targets;
         if (current.isEmpty()) return;
 
@@ -296,6 +338,7 @@ public final class MechaAnimPresenter {
             if (!fadingWalks.get(i).fade(walkDt)) fadingWalks.remove(i);
         }
         if (activeWalk == null) releaseWalk();
+        else if (syncedRate) samplePresentedWalk(reset || entering);
         previousMode = mode;
         advanceRecovery(recovering, dt);
         for (IAnimatable<?> target : current) {
@@ -315,10 +358,17 @@ public final class MechaAnimPresenter {
         if (locomotion != null && molangContext instanceof MechaMolangContext context) {
             var root = locomotion.reference();
             var cycles = locomotion.walkCycles();
-            if (root != null && !cycles.isEmpty()) {
+            if (root != null && (syncedRate || !cycles.isEmpty())) {
                 for (int i = 0; i < active.size(); i++) {
                     var anim = active.get(i);
                     if (anim.getHolder() != root.part) continue;
+                    if (syncedRate) {
+                        if (anim.getOrigin().getAnimationLength() > 0f) {
+                            activeWalk = anim;
+                            walkInstances = active;
+                        }
+                        break;
+                    }
                     var cycle = resolveCycle(anim, cycles);
                     if (cycle != null) {
                         activeWalk = anim;
@@ -355,14 +405,29 @@ public final class MechaAnimPresenter {
      * 混合权重由 Spark 推进，独立动作层不参与。
      */
     public void sampleWalk(double clock, float[] seconds, float rate) {
-        if (locomotion == null || activeWalk == null || sampledCycle == null) return;
+        if (sampledCycle != null) sampleWalk(clock, seconds, rate, sampledCycle.period());
+    }
+
+    private void samplePresentedWalk(boolean reset) {
+        if (presented == null || locomotion == null || phases.isEmpty() || phases.size() != locomotion.walkHips().size() + 1) {
+            releaseWalk();
+            return;
+        }
+        float period = activeWalk.getOrigin().getAnimationLength();
+        boolean rebind = reset || playback == null || !playback.matches(walkInstances, presented.seconds);
+        if (presented.sample(phases, poseIndex, period, walkDt, rebind)) releaseWalk();
+        sampleWalk(presented.shared, presented.seconds, walkRate, period);
+    }
+
+    private void sampleWalk(double clock, float[] seconds, float rate, float period) {
+        if (locomotion == null || activeWalk == null) return;
         walkRate = rate;
         if (playback != null && playback.matches(walkInstances, seconds)) {
             playback.sample(clock, rate, walkDt);
             return;
         }
         releaseWalk();
-        playback = new WalkPlayback(walkInstances, activeWalk, sampledCycle.period(), seconds, clock, rate,
+        playback = new WalkPlayback(walkInstances, activeWalk, period, seconds, clock, rate,
                 anim -> anim.getHolder() instanceof AbstractPart<?> part ? locomotion.walkTrackGroups(part.uuid) : Map.of(),
                 anim -> {
                     if (!(anim.getHolder() instanceof AbstractPart<?>)) return false;

@@ -16,8 +16,10 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,7 +48,7 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
     ).apply(instance, ArmsFrame::new)).validate(ArmsFrame::validateTopology);
 
     public ArmsFrame {
-        parts = Map.copyOf(parts);
+        parts = Collections.unmodifiableMap(new LinkedHashMap<>(parts));
         connections = List.copyOf(connections);
         java.util.Objects.requireNonNull(locomotion, "locomotion");
         java.util.Objects.requireNonNull(camera, "camera");

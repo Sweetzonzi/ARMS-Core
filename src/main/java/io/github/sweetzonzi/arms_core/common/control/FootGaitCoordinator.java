@@ -6,7 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 服务端物理线程上的 WALK 接触状态。一次装配只维护一份支撑锚点和在途摆动，
+ * 装配物理线程上的 WALK 接触状态。一次装配只维护一份支撑锚点和在途摆动，
  * 片段、速度、运动方向发生变化时均从上一物理步的脚位继续。
  */
 final class FootGaitCoordinator {
@@ -29,6 +29,7 @@ final class FootGaitCoordinator {
     /** 支撑点地面发生突变时的失效容差（m）。 */
     static final float MAX_SURFACE_JUMP = 0.06f;
     static final float MIN_SWING_FRACTION = 0.18f;
+    static final float MIN_SWING_SECONDS = 0.08f;
     static final float TURNING_RATE = 0.10f;
     /** 寻找可用落脚面时的回退插值比例，避免理想站位落悬崖时悬空。 */
     private static final float[] FALLBACK_FRACTIONS = {1.0f, 0.7f, 0.4f, 0.0f};
@@ -107,7 +108,7 @@ final class FootGaitCoordinator {
         }
 
         float handoffDuration() {
-            return Math.max(0.08f, remaining());
+            return Math.max(MIN_SWING_SECONDS, remaining());
         }
 
         float heading() {
@@ -487,7 +488,7 @@ final class FootGaitCoordinator {
             else st.span = reschedule ? span : Math.min(span, gap);
             st.sampleEnd = plan.landingPhase(in, st.track, window);
             st.sampleSpan = st.span;
-            st.duration = Math.max(0.08f, plan.seconds(st.span));
+            st.duration = Math.max(MIN_SWING_SECONDS, plan.seconds(st.span));
             if (!reschedule && plan.follows(st.clip) && !st.track.samples().isEmpty()) {
                 // 只在相邻的实际支撑半窗内接管姿态。多次落地时前后两段支撑时长可以不同。
                 float before = plan.support(in, st.track, st.track.previous(window));

@@ -212,12 +212,12 @@ Z = Σ wᵢ exp(2πj φᵢ) / Σ wᵢ
 
 `common/control/MotionChannel.java#Frame` 是物理线程与主线程的桥。服务端由 `common/ArmsCoreServerEvents.java#syncToClients` 将倍率写入 `common/ArmsCore.java#DATA_WALK_RATE`，客户端由 `common/control/presentation/PoseMotionBuffer.java#advance` 随位姿消费。倍率无法唯一还原起始相位、提前换脚或独立补步。
 
-P5 优先验证客户端能否只靠已有位姿流驱动可见的局部轨道。服务端独占控制器、实际支撑、落点与物理 IK。客户端直接显示已同步的子件，只对其内部骨骼和本地曲线求值。客户端的表现不回写刚体、控制器速度或游戏事件。基线调查见第 9.4 节，整机移动意图的交付与验证见第 9.5 节。
+P5 通过整机位姿包交付局部轨道的相位，编码和取样见第 9.6 节。服务端独占控制器、实际支撑、落点与物理 IK。客户端直接显示已同步的子件，只对其内部骨骼和本地曲线求值。客户端的表现不回写刚体、控制器速度或游戏事件。基线调查见第 9.4 节，整机移动意图的交付与验证见第 9.5 节。
 
 - 在位姿缓冲的呈现时刻读取同一份运动和逻辑状态。重复位姿时保持，追帧时按经过的样本时间推进，跨零使用展开相位。不要把本机当前按键叠到已延迟的身体上。
 - 首次跟踪、传送、换装或资源重载时清空失效历史。起跳、乘坐、失能和切换运动模式时释放不适用的支点。松键、普通换片和行进转向保留在途连续性。
 - 分开验证视觉连续性、步序一致性和权威事件。预测步不能触发权威落脚。中途加入与跳帧不得重播历史通知。
-- 常规路径不按腿发送落点、足印或 IK 结果。先测局部轨道的误差与 CPU 成本，只有确认缺少哪项信息后才评估整机字段和增量带宽。
+- 常规路径不按腿发送落点、足印或 IK 结果。常规相位样本与调试足印分开传输。
 
 ### 8.2 可观测性
 
@@ -259,7 +259,7 @@ P5 优先验证客户端能否只靠已有位姿流驱动可见的局部轨道�
 
 P0–P2 的运行基线为 ARMS-Core `26923cf` 和 Spark-Core `c5efafac`。P3 使用以下同一条运行路径。
 
-1. `common/control/LocomotionAssembly.java#prepareFeet` 在部件骨架求值前读取控制器运动、可用链和装配挂点。`common/control/WalkScheduler.java#openingPhase` 比较候选组留下的支撑余量、预测位移在站位上的投影、最近落脚和挂点名。没有可分析片段的腿按几何需求补步。
+1. `common/control/LocomotionAssembly.java#prepareFeet` 在部件骨架求值前读取控制器运动、可用链和装配挂点。`common/control/WalkScheduler.java#openingPhase` 先比较首摆压缩至最短时的支撑缺口，再按预测位移在站位上的投影选腿。方向相同时比较完整交接缺口、最近落脚和挂点名。没有可分析片段的腿按几何需求补步。
 2. 每条腿保存下一次触地的窗号和展开相位，支持一圈内多次接触。`common/control/WalkScheduler.java#choose` 在起摆或可达期限选择同组成员。跑姿解锁超限支点时，保留触地事件的展开相位，避免压缩异组落地间隔。`common/control/WalkScheduler.java#paceHandoff` 估算现有支点能否等到接替，必要时在原片允许的倍率内加快剩余相位。`common/control/WalkTrajectory.java#handoff` 同步修正预测相位，根位移、控制器意图和档位不受影响。
 3. `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 在播放实例上绑定独占分支的时间表，按已承诺的摆动进度采样。共享轨道沿展开时钟推进。支撑段按剩余时间消化局部相位差。换片时优先用最早接替腿的触地窗定位，退场片段按自身时间表延续局部运动。异长的部件回退片段取共享相位。
 4. `common/control/FootGaitCoordinator.java#commitGroup` 用本步骨架复核踏面和可达性。只让通过复核的成员消费事件，同步起摆共用步序号。缺腿或探地失败时可拆组。步行守住最后的可用支点，跑姿重叠检查原片的支撑空档和各脚最低点。单腿可用时允许自救。转身和收步按几何误差逐腿交接。
@@ -325,11 +325,23 @@ P4 在 ARMS-Core `581b01e` 的调度器上分离步态排程与姿态采样。�
 
 **双端复核。** 2026-12-28 在独立单人存档、协议 `arms_core:22` 下，用普通腿与轮足各跑一轮驾驶和一轮旁观。驾驶按第 9.4 节横移路线。旁观时本地玩家不控制机体，用服务端 `/arms move` 让无人实体依次左移、右移、松键、沿 28° 前进和松键。两种构型在驾驶与旁观中均于横向速度变号前收到反向意图，普通腿提前 7 个客户端游戏刻，轮足提前 8 个。四次共 755 行 `pres_ctrl`，按同一机体的位置和旋转查找服务端 `sync_ctrl`，均有方向相符的记录。其间 20 次最新收包方向与呈现方向不同。该检查覆盖本地集成服务器和实体镜像，未模拟公网延迟或第二名真人驾驶者。
 
-**局部动画待验。**
+### 9.6 随位姿交付步态相位
 
-1. **先验证现有位姿流。** 从装配、支撑几何和原片提取只读模板，两端共用接触窗与轨道归属。按呈现样本推进同一套时间计算，使用已同步的倍率一次，避免二次调速。客户端仅对需要局部动画的轨道取样，按需要查地形。可用缓冲中已知的下一份位姿约束短时轨迹，缺帧时不假定存在未来样本。
-2. **分辨误差来源。** 在相同呈现序号下核对服务端、客户端的片段、首个起摆组、局部相位、足尖相对小腿的姿态和共享轨道。优先覆盖固定朝向换向、半砖棱边、晚加入、停帧和重置。单独复测持续输入下过零时的时钟连续性，区分服务端自身重启与双端差异。逐腿调度还依赖 `common/control/WalkScheduler.java#openingPhase` 的支撑余量与历史，不要求客户端重建整段物理过程。
-3. **验证意图的作用。** 在同一段录制中分别用实速，以及实速加已同步的移动意图做离线对照。方向只参与预测和选腿，控制器实速决定身体运动。若晚加入的误差来自时钟起点，单独评估整机相位校准的收益与增量字节。
+服务端独立选腿并完成 IK。实速尚不足以选片时，`common/control/presentation/WalkDirection.java#advance` 用获准的移动意图决定起步方向。动画速度查询只取实速。客户端按表现图选片，逐帧读取最终采样值，不预测支点或重算 IK。
+
+**成员顺序。** `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/assembly/AssemblyTopology.java#nodes` 给出安装序，`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/assembly/AssemblyTopology.java#parts` 是并发 UUID 索引。MM 在 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/VehicleCore.java#getPartData` 按安装序保存，`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/data/VehicleData.java#indexParts` 按收到的列表建立有序索引。
+
+ARMS 的 `common/part/ArmsFrame.java#parts` 和 `common/part/ArmsBodyAssembly.java#create` 保留定义的成员顺序。`common/ArmsCore.java#saveBody` 遍历安装序，`common/part/ArmsBodyAssembly.java#restore` 保留快照列表顺序。`common/control/LocomotionAssembly.java#bind` 依此枚举各独立末端，`common/control/LocomotionAssembly.java#bindWalkTracks` 将成员局部轨道和根骨架独占分支映射到腿下标。客户端仅按结构边识别挂点，跨部件连接无需创建物理关节。混装存档的安装序往返由 `common/gametest/BodyPartGameTest.java#allBodyFrameConstructsAndRestoresJoints` 验证。
+
+**协议与开销。** `network/ARMSNetwork.java#PROTOCOL_VERSION` 取 `arms_core:23`。服务端在 `common/control/MotionChannel.java#publishPhysics` 复用字节数组，主线程取走时复制为不可变表。首字节是共享轨道，随后每条腿一个字节。相位取归一化周期小数部分乘 256 后就近取整并按 256 取模，环距误差至多 1/512 周。无独占取样值的腿填共享相位。无活动取时表时发空表。
+
+`network/SyncedDataCodec.java#writeMotionBatch` 的变长整数头由低到高依次存重置位、事件存在位和相位表长度。随后依次写相位表、可选的事件数量和事件序列。普通双足无事件时每个活动样本增加 3 字节，20 Hz 每个接收端每台机体约 60 B/s，空闲心跳大小不变。重复刚体位姿也携带本刻的相位表。等待组成加载时由 `network/payload/ArmsAssemblySyncPayload.java#merge` 保留最新一表，含空表。
+
+**呈现。** `common/control/presentation/PoseMotionBuffer.java#advance` 按呈现样本交付。`common/control/presentation/WalkPhases.java#sample` 在相邻样本间沿短弧插值，到右端即保持。首次跟踪、跳帧、重置、换片及共享时间发生回退时直接定位。`common/control/presentation/MechaAnimPresenter.java#samplePresentedWalk` 用本地片段长度换算秒数。腿数不匹配或空表时交回常规播放。每份表独立有效，换片先后不同仍可能使两端短暂采样不同的原片。协议不传片段名、落点、接触历史或 IK 目标。
+
+**录制复核。** 在第 10 节双端录制中，按装配 UUID、控制器三维位置和速度匹配服务端主线程 `sync_ctrl` 与客户端物理线程 `walk_sample`。只取唯一匹配和每个呈现序号 `extra2` 的最后一步。对照 `common/debug/MechaTelemetry.java#appendSyncedController` 的 `walk_wire`、`common/control/presentation/MechaAnimPresenter.java#appendWalkSamples` 的接收值及实际取时。共享相位见 `walk_phase`，逐腿 `walk_sample_<挂点>` 用斜线分隔实际归一化取时与收到的无符号字节。
+
+2026-12-28 在独立存档使用集成服务器，普通腿和轮足各跑三条路线，包含第 9.5 节旁观、固定朝向横移换向和半砖转弯接冲刺。两种构型的 5 个成员 UUID 和髋挂点逐项同序。按上述方法，旁观分别取得 92、90 份活动样本，驾驶横移各 131 份，半砖路线分别为 131、126 份。共 701 份均能唯一配对，2,103 个相位字节与接收值逐项一致。每段末步播放器的归一化取时与字节解码值最大环距小于 0.000001 周。该读数只核对量化后的交付和取时，不含字节量化误差，也不代表公网下的画面误差。
 
 ## 10. 验证协议
 

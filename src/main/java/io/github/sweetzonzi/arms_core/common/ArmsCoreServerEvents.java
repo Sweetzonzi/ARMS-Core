@@ -109,6 +109,7 @@ public final class ArmsCoreServerEvents {
         for (ArmsCore core : MechaCoreRegistry.all(level)) {
             core.prePhysicsTick(dt);
         }
+        if (level.isClientSide()) MechaCoreRegistry.advanceEntityMirrors(level, dt);
     }
 
     /** 求解后从身体重建物理线程的探针位置和整机速度。 */
@@ -173,7 +174,6 @@ public final class ArmsCoreServerEvents {
             core.tickBody();
             syncToClients(core);
             WalkDebugPayload.sendIfRequested(core);
-            MechaTelemetry.onServerMainTick(core);
             // Machine-Max 在同一 Post 相位的 NORMAL 优先级结算全部 SubPart 并回调 onPartDamage；
             // 本订阅者是 LOW，因此到这里本 tick 的零件伤害已经全部入账，可以汇总投递回壳。
             core.deliverPendingDamage();
@@ -249,7 +249,8 @@ public final class ArmsCoreServerEvents {
         // 每 tick 发送一次，核心与身体共用位姿复用标志，动作事件随本轮样本投递。
         int shellId = entityHost == null ? ArmsCoreCreatePayload.NO_HOST_ENTITY : entityHost.getId();
         PacketDistributor.sendToPlayersInDimension((ServerLevel) core.getLevel(),
-                ArmsAssemblySyncPayload.collectChanges(core, shellId, motion.events(), motion.reset()));
+                ArmsAssemblySyncPayload.collectChanges(core, shellId, motion.events(), motion.reset(), motion.phases()));
+        MechaTelemetry.onServerMainTick(core, motion.phases());
 
         // 物理交接可能因过载跳过，传送超时仍按游戏 tick 计。
         core.getPositionIntake().tickPinBudget();

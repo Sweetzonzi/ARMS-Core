@@ -10,6 +10,7 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMotionInputs;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaLogicStateMachine;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
@@ -25,6 +26,7 @@ import io.github.sweetzonzi.arms_core.util.control.GearResponse;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
 import jme3utilities.math.MyQuaternion;
 import lombok.Getter;
+import it.unimi.dsi.fastutil.bytes.ByteImmutableList;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.EnumSet;
@@ -169,6 +171,10 @@ public class MechaControl {
     /** 最新下行状态供相机和宿主立即读取，表现随位姿游标推进。 */
     private volatile @Nullable LogicStateSnapshot syncedLogicState;
     private final MotionChannel presentationInput = new MotionChannel();
+    private @Nullable MechaMotionInputs.Sample presentedMotion;
+
+    /** 客户端物理线程当前使用的呈现样本，供同一步的调试录制读取。 */
+    public @Nullable MechaMotionInputs.Sample presentedMotion() { return presentedMotion; }
     private List<MotionEvent> motionEvents = List.of();
     private float hipRemaining;
     private final java.util.concurrent.atomic.AtomicBoolean mainWeaponShot = new java.util.concurrent.atomic.AtomicBoolean();
@@ -314,7 +320,7 @@ public class MechaControl {
         this.variables = new StateVariableContainer();
         this.tags = new GameplayTagContainer();
         // 表现层与逻辑层共用同一对容器，因此先建它、再建逻辑树；两者都只被物理线程读写
-        this.presentation = new MechaAnimPresenter(variables, tags, body == null ? null : locomotion);
+        this.presentation = new MechaAnimPresenter(variables, tags, locomotion, body == null);
         if (body != null) {
             this.logicStateMachine = new MechaLogicStateMachine(variables, tags);
             this.logicStateMachine.reset();
@@ -368,7 +374,12 @@ public class MechaControl {
     }
 
     public void presentLogicState(LogicStateSnapshot snapshot, List<MotionEvent> events, boolean reset, float walkRate) {
-        presentationInput.publish(snapshot, events, reset, walkRate);
+        presentLogicState(snapshot, events, reset, walkRate, ByteImmutableList.of(), null);
+    }
+
+    public void presentLogicState(LogicStateSnapshot snapshot, List<MotionEvent> events, boolean reset, float walkRate,
+                                  ByteImmutableList phases, @Nullable MechaMotionInputs.Sample motion) {
+        presentationInput.publish(snapshot, events, reset, walkRate, phases, motion);
     }
 
     /**
@@ -401,7 +412,9 @@ public class MechaControl {
         var frame = presentationInput.drain();
         motionEvents = frame.events();
         resetPresentation = frame.reset();
-        presentation.setSyncedWalkRate(frame.walkRate());
+        presentedMotion = frame.motion();
+        presentation.setSyncedWalk(frame.walkRate(), frame.phases(),
+                presentedMotion == null ? -1 : presentedMotion.index());
         LogicStateSnapshot state = frame.state();
         if (state == null) return;
         MechaStateActions.writePostureFlags(variables, state.posture());

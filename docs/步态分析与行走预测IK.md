@@ -60,7 +60,7 @@
 - `common/control/WalkCycle.java#playbackRate` 给出基础倍率。主动输入时最低 0.35 倍，最高 2 倍。`common/control/WalkStepPlan.java#fitRate` 用上个物理步测出的支撑行程限制提高必要的步频。常跑和冲刺进入可腾空规划时用 `common/control/WalkCycle.java#flightRate`，以实际速度和自然速度之比的平方根分担倍率，步幅放大上限为 1.5 倍。
 - `common/control/WalkCycle.java#strideAtRate` 根据速度比和选定倍率求主动步幅缩放。松键时使用 `common/control/WalkCycle.java#strideScale` 的减速分支。速率与行程限制同时生效时，控制器位移优先。
 - `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 用 `common/control/WalkPoseClock.java#finish` 算出的展开相位驱动共享轨道，同周期的各腿独占轨道按腿取时。同步组等权，证据冲突时减小纠偏，躯干和附属件从同一时刻采样。常驻层、观察、闪避和 DRIVE 各自独立计时。
-- `common/ArmsCore.java#DATA_WALK_RATE` 是同步到客户端的浮点播放倍率。倍率随 `common/control/presentation/PoseMotionBuffer.java#advance` 的位姿样本交给客户端。客户端不重算步态。播放倍率无法保证中途加入时两端步相完全对齐。
+- `common/ArmsCore.java#DATA_WALK_RATE` 是同步到客户端的浮点播放倍率。倍率随 `common/control/presentation/PoseMotionBuffer.java#advance` 的位姿样本交给客户端。服务端有活动取时表时，`network/payload/ArmsAssemblySyncPayload.java#phases` 同时交付共享轨道和每条腿的归一化相位。客户端按对应位姿插值，空表时按倍率播放。协议和验证见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §9.6。
 - `common/ArmsCore.java#DATA_MOVE_INTENT` 传递控制器接收的世界水平移动方向。动画通过 `common/ArmsCore.java#getPresentedMotion` 读取与呈现位姿对齐的移动意图和速度。零方向允许保留惯性速度。验证见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §9.5。
 
 **独立调速实验，未启用锁脚。** 按 §4 的 800 点参考支撑窗口复测，两个素体三档平地直行，各约 19 m，略过起步 1.2 s 后共得到 73 个完整窗口。对各侧先求均值，再对六组等权平均。首末前后位置差绝对值从原速的 11.34 cm 降到约 2.25 cm，窗口内前后活动范围从 21.65 cm 降到约 13.78 cm。§4 的 0.92 cm 来自按空载速度固定倍率的独立实验。实速调节会响应加减速，无法消除支撑段内非匀速回撤，锁脚处理见 §7。

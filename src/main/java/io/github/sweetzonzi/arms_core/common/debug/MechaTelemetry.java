@@ -16,6 +16,7 @@ import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import io.github.sweetzonzi.machine_max.util.QueuedCsvWriter;
 import net.minecraft.core.Rotations;
 import net.neoforged.fml.loading.FMLPaths;
+import it.unimi.dsi.fastutil.bytes.ByteImmutableList;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -58,6 +59,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code anchor}（运动学锚点，仅服务端物理通道）、{@code sub}（核心 subPart 刚体）、
  * {@code foot_post}（服务端积分后足端，{@code seq} 为装配物理步号，与支撑诊断的 {@code physics_step} 配对，
  * {@code extra1} 为锁定标志，{@code extra2} 为轮半径）、
+ * {@code walk_sample}（客户端实际播放的步态，{@code extra2} 为位姿样本序号，诊断中记录各腿采样值与相位字节）、
  * {@code sync_ctrl}（同步值）、{@code host}（宿主实体位置）、{@code sub_old}（零件渲染插值的起点）、
  * {@code sub_raw}（核心 subPart 自己的同步值，即它的网络真值）、
  * {@code pres_ctrl}（控制器呈现缓冲的右端，供宿主摆位与动画 LOD 使用）。速度列：控制器与核心刚体读刚体本身；
@@ -194,6 +196,20 @@ public final class MechaTelemetry {
                 appendAnchor(session.physics, wall, nanos, tick, seq, session.side,
                         core.getAssemblyId(), physics.rootConstraint(), dtText);
             }
+        } else {
+            var control = core.getMechaControl();
+            var motion = control.presentedMotion();
+            if (motion != null) {
+                var locomotion = control.getLocomotion();
+                var diagnostic = new StringBuilder(moveDiagnostic(motion.moveIntent()));
+                diagnostic.append("|walk_legs=").append(locomotion.walkHips().size());
+                appendPlayback(diagnostic, control);
+                control.getPresentation().appendWalkSamples(diagnostic);
+                append(session.physics, wall, nanos, tick, seq, session.side, "physics", core.getAssemblyId(),
+                        "walk_sample", "DATA", new Vector3f(motion.centerX(), motion.centerY(), motion.centerZ()),
+                        null, new Vector3f(motion.x(), motion.y(), motion.z()), null,
+                        dtText, Long.toString(motion.index()), "", "", diagnostic.toString());
+            }
         }
         appendSubPartBodies(session, core, wall, nanos, tick, seq, dtText);
     }
@@ -202,7 +218,7 @@ public final class MechaTelemetry {
      * 服务端主线程：{@code syncToClients} 写完 {@code syncedData} 之后调用。
      * 记的是「即将发给客户端的值」，不是刚体当前值。
      */
-    public static void onServerMainTick(ArmsCore core) {
+    public static void onServerMainTick(ArmsCore core, ByteImmutableList phases) {
         Session session = serverSession;
         if (session == null || core.getMechaControl() == null) return;
 
@@ -211,7 +227,7 @@ public final class MechaTelemetry {
         long tick = core.getLevel().getGameTime();
         long seq = session.mainSeq.incrementAndGet();
 
-        appendSyncedController(session, core, wall, nanos, tick, seq);
+        appendSyncedController(session, core, wall, nanos, tick, seq, phases);
         appendSubPartRaw(session, core, wall, nanos, tick, seq);
         appendHost(session, core, wall, nanos, tick, seq);
     }
@@ -233,7 +249,7 @@ public final class MechaTelemetry {
         long tick = core.getLevel().getGameTime();
         long seq = session.mainSeq.incrementAndGet();
 
-        appendSyncedController(session, core, wall, nanos, tick, seq);
+        appendSyncedController(session, core, wall, nanos, tick, seq, ByteImmutableList.of());
         appendPresentation(session, core, wall, nanos, tick, seq);
         appendSubPartRaw(session, core, wall, nanos, tick, seq);
         appendPartTransforms(session, core, wall, nanos, tick, seq, "sub", false);
@@ -351,6 +367,14 @@ public final class MechaTelemetry {
                         + "|motion_events=" + controller.motionEvents());
     }
 
+    private static void appendPlayback(StringBuilder result, MechaControl control) {
+        var presenter = control.getPresentation();
+        if (Float.isFinite(presenter.walkPhase())) {
+            result.append("|walk_clip=").append(presenter.walkClip()).append("|walk_rate=")
+                    .append(presenter.getWalkRate()).append("|walk_phase=").append(presenter.walkPhase());
+        }
+    }
+
     /** 足端物理 Y 取自积分前的刚体。落点时间相对本物理步，支撑锚点、在途目标和预估与 F3+B 同源。 */
     private static String footDiagnostic(MechaControl control, boolean warped) {
         var result = new StringBuilder();
@@ -363,10 +387,7 @@ public final class MechaTelemetry {
                     .append('/').append(foot.solvedY()).append('/').append(foot.physicalY());
         }
         if (warped) return result.toString();
-        var presenter = control.getPresentation();
-        if (presenter.activeWalkCycle() != null) {
-            result.append("|walk_rate=").append(presenter.getWalkRate()).append("|walk_phase=").append(presenter.walkPhase());
-        }
+        appendPlayback(result, control);
         locomotion.appendWalkForecast(result, samples);
         var marks = locomotion.debugWalkFootprints();
         long reported = 0;
@@ -388,7 +409,12 @@ public final class MechaTelemetry {
     }
 
     private static void appendSyncedController(Session session, ArmsCore core, long wall, long nanos,
-                                               long tick, long seq) {
+                                               long tick, long seq, ByteImmutableList phases) {
+        var diagnostic = new StringBuilder(moveDiagnostic(core.getSyncedMoveIntent()));
+        if (!phases.isEmpty()) {
+            diagnostic.append("|walk_wire=").append(Byte.toUnsignedInt(phases.getByte(0)));
+            for (int i = 1; i < phases.size(); i++) diagnostic.append('/').append(Byte.toUnsignedInt(phases.getByte(i)));
+        }
         var data = core.getSyncedData();
         org.joml.Vector3f position = data.get(ArmsCore.DATA_POS);
         org.joml.Vector3f velocity = data.get(ArmsCore.DATA_VEL);
@@ -403,7 +429,7 @@ public final class MechaTelemetry {
                 format(yaw.getY()),
                 data.get(ArmsCore.DATA_POSTURE),
                 data.get(ArmsCore.DATA_GAIT),
-                data.get(ArmsCore.DATA_VERTICAL), moveDiagnostic(core.getSyncedMoveIntent()));
+                data.get(ArmsCore.DATA_VERTICAL), diagnostic.toString());
     }
 
     /**

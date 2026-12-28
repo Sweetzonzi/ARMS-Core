@@ -53,7 +53,11 @@ enum WalkDirection {
         boolean moving = stand.getCurrentNode().getName().equals(v.get(IS_JOGGING) ? "move" : "creep");
         WalkDirection previous = current(stand);
         var velocity = context.localVelocity();
-        WalkDirection next = select(velocity.x(), velocity.z(), moving && !reset ? previous : null);
+        // 逻辑档位可先于实速建立。只在方向尚不可测时用获准输入给首个片段定向。
+        float stop = GaitSubGraphs.STOP_SPEED_THRESHOLD;
+        boolean starting = (!moving || reset) && velocity.x() * velocity.x() + velocity.z() * velocity.z() < stop * stop;
+        WalkDirection next = starting ? select(velocity.intentLeft(), velocity.intentForward(), null)
+                : select(velocity.x(), velocity.z(), moving && !reset ? previous : null);
         if (next == previous) return;
         v.set(DIRECTION, next);
         if (moving) MechaPlayAnimAction.changeWalk(stand, previous, next,

@@ -38,7 +38,12 @@ public final class MechaMotionInputs {
 
     /** 世界移动意图、线速度（m/s）、控制偏航（度）、运动参考根实际偏航（度）和根绕世界 Y 轴的角速度（rad/s）随同一份呈现位姿入队。 */
     public record Sample(float x, float y, float z, float yaw, float rootYaw, float rootAngularY,
-                         WorldDirection moveIntent) {
+                         WorldDirection moveIntent, long index, float centerX, float centerY, float centerZ) {
+        public Sample(float x, float y, float z, float yaw, float rootYaw, float rootAngularY,
+                      WorldDirection moveIntent) {
+            this(x, y, z, yaw, rootYaw, rootAngularY, moveIntent, -1, 0, 0, 0);
+        }
+
         public Sample(float x, float y, float z, float yaw, float rootYaw, float rootAngularY) {
             this(x, y, z, yaw, rootYaw, rootAngularY, WorldDirection.NONE);
         }
@@ -48,15 +53,19 @@ public final class MechaMotionInputs {
         }
 
         public static Sample read(ArmsCore core) {
+            return read(core, -1);
+        }
+
+        /** 收包时复制同批原始同步值，位置与偏航经同一个缓冲后才用于动画。 */
+        public static Sample read(ArmsCore core, long index) {
             var data = core.getSyncedData();
             var v = data.get(ArmsCore.DATA_VEL);
             float yaw = data.get(ArmsCore.DATA_YAW).getY();
             var root = core.getRootSubPart();
-            float rootYaw = root != null && root.transform != null
-                    ? rootYawDegrees(root.transform.getRotation(), Float.NaN) : Float.NaN;
-            // 客户端读取子件同步值。运动学镜像刚体只承载呈现位姿。
-            return new Sample(v.x, v.y, v.z, yaw, rootYaw,
-                    root != null ? root.getAngularVelocity().y : 0f, core.getSyncedMoveIntent());
+            var center = data.get(ArmsCore.DATA_POS);
+            return new Sample(v.x, v.y, v.z, yaw, rootYawDegrees(root.getRotation(), yaw),
+                    root.getAngularVelocity().y, core.getSyncedMoveIntent(), index,
+                    center.x, center.y, center.z);
         }
     }
 
@@ -104,7 +113,7 @@ public final class MechaMotionInputs {
         if (warped) resetMotionFilters();
         float angularY = warped ? 0f : root.getAngularVelocity(velocity).y;
         body.getLinearVelocity(velocity);
-        molangContext.setWorldVelocity(velocity.x, velocity.y, velocity.z, rootYaw);
+        molangContext.setWorldVelocity(velocity.x, velocity.y, velocity.z, rootYaw, body.getMoveIntent());
         body.getHorizontalVelocity(velocity);
         publishMotion(velocity.x, velocity.y, velocity.z, yaw, angularY, dt);
     }
@@ -113,7 +122,7 @@ public final class MechaMotionInputs {
     public void updateClientInputs(Sample sample) {
         float rootYaw = sample.rootYaw();
         molangContext.setWorldVelocity(sample.x(), sample.y(), sample.z(),
-                Float.isFinite(rootYaw) ? rootYaw : sample.yaw());
+                Float.isFinite(rootYaw) ? rootYaw : sample.yaw(), sample.moveIntent());
         // 同步包里的瞬时角速度只覆盖一个物理子步。相邻实际位姿的短弧差给出整个游戏刻的平均转速。
         float angularY = sample.rootAngularY();
         if (Float.isFinite(rootYaw) && Float.isFinite(previousRootYaw)) {

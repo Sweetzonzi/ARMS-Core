@@ -22,6 +22,8 @@ final class WalkScheduler {
         double landing, anchor = Double.NaN;
         float local;
         float gap, span, deadline, sample;
+        float openingHold, openingTime, openingMinimum;
+        double openingSide;
         boolean selected;
         Reason reason;
 
@@ -88,6 +90,7 @@ final class WalkScheduler {
     double clock() { return clock; }
     float[] samples() { return samples; }
     boolean enabled() { return clip != null; }
+    boolean opening() { return opening && enabled(); }
     boolean flightWindow() { return clip != null && flightWindow; }
     long nextSequence() { return ++sequence; }
 
@@ -247,7 +250,10 @@ final class WalkScheduler {
         if (deadline > 0f) p.handoff(gap, deadline);
     }
 
-    /** 控制器预测开步方向。先比较剩余支撑能否等到交接，再比较侧向开口、上次支点和稳定挂点名。 */
+    /**
+     * 起步允许缩短第一次摆动。只比较压缩到最短摆动仍赶不上的支撑缺口，
+     * 可按时交接的候选按运动方向开步。选定后再按支撑余时裁剪首步。
+     */
     private double openingPhase(FootGaitCoordinator gait, List<FootInput> feet) {
         var p = gait.plan;
         float horizon = p.seconds(1f);
@@ -258,9 +264,11 @@ final class WalkScheduler {
         if (Math.abs(lateral) < 1e-5) lateral = p.turnAhead(horizon);
         double bestSide = Double.NEGATIVE_INFINITY;
         float bestMargin = Float.NEGATIVE_INFINITY;
+        float bestShortfall = Float.POSITIVE_INFINITY;
         int bestWindow = 0;
         for (int i = 0; i < feet.size(); i++) {
             var in = feet.get(i);
+            slot(i).openingMinimum = 0;
             slot(i).deadline = in.available ? p.deadline(in, gait.state(i), horizon) : Float.POSITIVE_INFINITY;
         }
         for (int i = 0; i < feet.size(); i++) {
@@ -271,15 +279,27 @@ final class WalkScheduler {
                 var group = clip.liftGroup(foot, w);
                 float span = p.swingSpan(in, foot, w);
                 float handoff = p.seconds(Math.min(span, clip.landingInterval(foot, w)));
-                float margin = 0f;
+                float minimum = Math.max(MIN_SWING_SECONDS, p.seconds(span * MIN_SWING_FRACTION));
+                float hold = Float.POSITIVE_INFINITY;
                 for (int j = 0; j < feet.size(); j++) {
                     if (i != j && feet.get(j).available && !contains(group, feet.get(j).hip)) {
-                        margin = Math.min(margin, slot(j).deadline - handoff);
+                        hold = Math.min(hold, slot(j).deadline);
                     }
                 }
+                float shortfall = Math.max(0f, minimum - hold);
+                float margin = Math.min(0f, hold - handoff);
                 double side = in.restOffsetX * lateral - in.restOffsetZ * forward;
-                if (chosen < 0 || margin > bestMargin || margin == bestMargin && (side > bestSide
-                        || side == bestSide && prefer(gait, feet, i, chosen))) {
+                var candidate = slot(i);
+                if (w == 0 || margin > Math.min(0f, candidate.openingHold - candidate.openingTime)) {
+                    candidate.openingHold = hold;
+                    candidate.openingTime = handoff;
+                    candidate.openingMinimum = minimum;
+                    candidate.openingSide = side;
+                }
+                if (chosen < 0 || shortfall < bestShortfall || shortfall == bestShortfall
+                        && (side > bestSide || side == bestSide && (margin > bestMargin
+                        || margin == bestMargin && prefer(gait, feet, i, chosen)))) {
+                    bestShortfall = shortfall;
                     chosen = i;
                     bestWindow = w;
                     bestMargin = margin;

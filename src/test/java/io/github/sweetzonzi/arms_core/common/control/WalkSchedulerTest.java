@@ -62,6 +62,42 @@ class WalkSchedulerTest {
     }
 
     @Test
+    void lateralStartShortensTheFirstStepBeforeGivingUpTheLeadingSide() {
+        for (int sign : new int[]{-1, 1}) {
+            for (boolean reverse : new boolean[]{true, false}) {
+                for (boolean exhausted : new boolean[]{false, true}) {
+                    gait.clear();
+                    var clip = clip(.55f, .2f, .7f);
+                    if (reverse) Collections.reverse(legs);
+                    int leading = legs.getFirst().restOffsetX * sign < 0 ? 0 : 1;
+                    for (int i = 0; i < legs.size(); i++) {
+                        var foot = legs.get(i);
+                        foot.hipY = foot.chainLength;
+                        foot.hipX = foot.restX = -foot.restOffsetX;
+                        var st = gait.state(i);
+                        st.mode = Mode.PLANTED;
+                        st.plantedYaw = 0;
+                        st.targetX = foot.hipX - sign * (i == leading ? 0 : exhausted ? .30 : .08);
+                        st.targetZ = st.targetTipY = 0;
+                    }
+                    gait.plan.motion(0, 0, 0, sign, 0, 0, 0, 0);
+                    gait.plan.rhythm(clip, null, Float.NaN, 1, 1, true, false, DT);
+                    gait.prepare(legs, DT);
+                    var candidate = gait.scheduler.slot(leading);
+                    var other = gait.scheduler.slot(1 - leading);
+                    assertTrue(candidate.openingHold < other.openingHold);
+                    assertTrue(other.openingHold < other.openingTime);
+                    assertEquals(exhausted, candidate.openingHold < candidate.openingMinimum);
+                    assertEquals(!exhausted, candidate.selected);
+                    assertEquals(exhausted, other.selected);
+                    var selected = exhausted ? other : candidate;
+                    assertEquals(selected.openingHold, gait.plan.seconds(selected.gap), 1e-5);
+                }
+            }
+        }
+    }
+
+    @Test
     void authoredGroupsLaunchTogetherAndRemainDistinctAcrossCycles() {
         for (float[] landings : List.of(new float[]{0, 0.5f, 0.5f, 0},
                 new float[]{0.5f, 0, 0.5f, 0, 0.5f, 0})) {
