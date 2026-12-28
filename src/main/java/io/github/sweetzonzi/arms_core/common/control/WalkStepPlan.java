@@ -22,9 +22,7 @@ final class WalkStepPlan {
     private float turnLimit, requestedYaw = Float.NaN;
     private float followTime, followDirection;
     private boolean sustainedTurn;
-    // 站位前后各预留三成腿长。步行限制整步行程，允许腾空时只限制锁脚段。
-    private static final float SUPPORT_TRAVEL = 0.60f;
-    private float strideLimit = Float.POSITIVE_INFINITY;
+    private float maxStrideScale = WalkCycle.MAX_STRIDE_SCALE;
     private boolean moving, running, sampled;
     double rootX, rootZ;
     float yaw, vx, vz, omega, stepSeconds;
@@ -44,7 +42,7 @@ final class WalkStepPlan {
         followTime = courseRate = sampleTime = sampleVx = sampleVz = 0f;
         requestedYaw = Float.NaN;
         sustainedTurn = false;
-        strideLimit = Float.POSITIVE_INFINITY;
+        maxStrideScale = WalkCycle.MAX_STRIDE_SCALE;
     }
 
     void motion(double x, double z, float heading, float dx, float dz, float angular,
@@ -95,39 +93,77 @@ final class WalkStepPlan {
             rate = Float.isFinite(playback) ? Math.max(WalkCycle.MIN_RATE, playback) : 1f;
         } else if (travel && cycle != null) {
             double speed = Math.hypot(vx, vz) * (Float.isFinite(slope) ? Math.max(1f, slope) : 1f);
-            rate = running ? cycle.flightRate(speed) : cycle.playbackRate(speed);
+            rate = cycle.playbackRate(speed);
         }
         originTime = originX = originZ = 0f;
         trajectory().start(vx, vz, courseRate, slope, cycle == null ? 0f : rate / cycle.period());
     }
 
-    /**
-     * 支撑脚在髋前后各留约三成腿长的行程。由原片承重相位（步行至少衔接到下一组脚）
-     * 换算整周期的行程上限。把限制反馈给同一个动画时钟，摆臂和腿不会逐渐错相。
-     */
+    /** 只用当前参与调度的腿在原片接触两端可增加的行程限制放大倍率。 */
     void measureStride(java.util.List<FootInput> inputs) {
-        strideLimit = Float.POSITIVE_INFINITY;
+        maxStrideScale = WalkCycle.MAX_STRIDE_SCALE;
         if (!moving || cycle == null) return;
         for (int i = 0; i < inputs.size(); i++) {
             var in = inputs.get(i);
-            if (!in.available || !(in.chainLength > 0f)) continue;
-            var foot = track(in);
-            if (foot == null) continue;
-            strideLimit = Math.min(strideLimit, cycle.stride() * foot.maxStrideScale());
-            if (running) continue;
-            float travel = SUPPORT_TRAVEL * in.chainLength;
-            for (int w = 0; w < foot.contacts().size(); w++) {
-                float support = foot.interval(w) - swingSpan(in, foot, foot.next(w));
-                if (support > 0f) strideLimit = Math.min(strideLimit, travel / support);
-            }
+            var foot = in.available ? track(in) : null;
+            if (foot != null) maxStrideScale = Math.min(maxStrideScale, foot.maxStrideScale());
         }
     }
 
-    float fitRate(WalkCycle clip, double speed, float base) {
-        if (clip != cycle || !moving || !(speed > 0.0)) return base;
-        if (running) base = clip.flightRate(speed);
-        float minimum = (float) (speed * clip.period() / strideLimit);
-        return Math.max(base, Math.min(minimum, WalkCycle.MAX_RATE));
+    void limitStride(float scale) {
+        maxStrideScale = Math.min(maxStrideScale, scale);
+    }
+
+    /**
+     * 在原片站位两侧，取实际髋高下可达球沿行进方向的截线。若触地最多前伸 F，
+     * 承重经过相位 p 时最多后伸 B，则整周期行程 D 必须满足 p·D ≤ F+B。
+     * 两端可不对称，整段取交集，避免某个瞬时髋高约束整圈。
+     */
+    void observeSupport(FootInput in, FootState st, double elapsed) {
+        double speed = Math.hypot(vx, vz);
+        if (!(speed > 0)) return;
+        double sin = Math.sin(yaw), cos = Math.cos(yaw);
+        double x = rootX - in.hipX - cos * st.centerX + sin * st.centerZ;
+        double z = rootZ - in.hipZ - sin * st.centerX - cos * st.centerZ;
+        double h = in.hipY - st.targetTipY;
+        double reach = in.chainLength;
+        if (in.proximalReach > 0 && Float.isFinite(st.plantedYaw)) {
+            double a = Math.cos(st.plantedYaw), b = Math.sin(st.plantedYaw);
+            x += a * in.ankleX - b * in.ankleZ;
+            z += b * in.ankleX + a * in.ankleZ;
+            h -= in.ankleY;
+            reach = in.proximalReach;
+        }
+        reach *= WalkSwingPlanner.MAX_REACH_RATIO;
+        double side = (x * vz - z * vx) / speed;
+        double square = reach * reach - h * h - side * side;
+        if (!(square > 0)) return;
+        double along = (x * vx + z * vz) / speed;
+        double radius = Math.sqrt(square);
+        if (st.contact != 0) {
+            st.frontReach = Math.max(0, radius - along);
+            // 首次触地还没有完整的实测支撑段，先按当前高度的整条可达弦预估。
+            if (!Float.isFinite(st.measuredScale) && st.frontReach > 0) {
+                double demand = support(in, st.track, st.window) * cycle.stride();
+                if (demand > 0) st.measuredScale = (float) (2 * radius / demand);
+            }
+            return;
+        }
+        double travel = st.frontReach + radius + along;
+        if (travel > 0 && elapsed > 0 && st.frontReach > 0) {
+            // 离地事件在物理步边界提交，给相位跨过交接点的那一步留出行程。
+            double phase = elapsed + tickPhase(stepSeconds);
+            st.supportScale = Math.min(st.supportScale, (float) (travel / (phase * cycle.stride())));
+        }
+    }
+
+    /** 离地时提交整段测量。不同接触窗的站位不互相平移。 */
+    void finishSupport(FootInput in, FootState st, int nextWindow) {
+        st.measuredScale = st.supportScale;
+        st.rearReach = st.window == nextWindow && Float.isFinite(st.measuredScale)
+                ? st.measuredScale * cycle.stride() * support(in, st.track, st.window) - st.frontReach
+                : Double.POSITIVE_INFINITY;
+        st.plantedPhase = Double.NaN;
     }
 
     boolean travelling() { return moving; }
@@ -211,12 +247,6 @@ final class WalkStepPlan {
 
     float rate() { return rate; }
 
-    void handoff(float gap, float deadline) {
-        float minimum = gap * cycle.period() / Math.max(stepSeconds, deadline);
-        rate = Math.clamp(minimum, rate, Math.max(rate, WalkCycle.MAX_RATE));
-        path.handoff(gap, rate);
-    }
-
     float phase() { return phase; }
     void phase(double value) { phase = WalkCycle.wrap(value); }
     float tickPhase(float dt) { return cycle == null ? 0f : dt * rate / cycle.period(); }
@@ -226,9 +256,14 @@ final class WalkStepPlan {
         float duration = track.contacts().get(window).fraction();
         // 步行接替会延长短支撑窗。落点必须覆盖实际锁定区间的中点。
         if (!running) return track.interval(window) - swingSpan(in, track, track.next(window));
-        double travel = Math.hypot(vx, vz) * seconds(1f);
-        if (!(travel > 0)) return duration;
-        return (float) Math.min(duration, SUPPORT_TRAVEL * in.chainLength / travel);
+        // 腾空片只在预测行程超出此支撑窗能回撤的距离时才缩短锁脚，保持原支撑中心。
+        var contact = track.contacts().get(window);
+        float travel = path.distanceBetween(originTime, originTime + seconds(duration));
+        float available = contact.naturalSpeed() * cycle.period() * duration * track.maxStrideScale();
+        if (!track.supportTravel().isEmpty() && track.supportTravel().get(window) > 0) {
+            available = Math.min(available, track.supportTravel().get(window));
+        }
+        return travel > available && available > 0f ? duration * available / travel : duration;
     }
 
     float landingShift(FootInput in, WalkCycle.Foot track, int window) {
@@ -337,15 +372,13 @@ final class WalkStepPlan {
     }
 
     void prepareTiming() {
-        if (moving && cycle != null) path.timing(cycle, running, strideLimit);
+        if (moving && cycle != null) rate = path.timing(cycle, maxStrideScale);
     }
 
     float strideScale(float span, float duration) {
         if (cycle == null || !(span > 0f && duration > 0f)) return 1f;
-        path.sample(originTime);
-        float start = path.distance;
-        path.sample(originTime + duration);
-        return cycle.strideAtRate((path.distance - start) / duration, span * cycle.period() / duration);
+        float distance = path.distanceBetween(originTime, originTime + duration);
+        return cycle.strideAtRate(distance / duration, span * cycle.period() / duration);
     }
 
     float phaseAdvance(float seconds) {
@@ -402,9 +435,7 @@ final class WalkStepPlan {
         landingVx = path.velocityX;
         landingVz = path.velocityZ;
         if (!in.hasRestOffset) return;
-        // 站位前伸受腿长限制，只截取支撑的后续行程，不截短控制器到触地时的位移。
         float speed = (float) Math.hypot(landingVx, landingVz);
-        if (travel && speed > 1e-4f) lead = Math.min(lead, remaining + 0.36f * in.chainLength / speed);
         boolean authored = travel && st.track != null && st.clip == cycle;
         float x = authored ? st.centerX : in.restOffsetX;
         float z = authored ? st.centerZ : in.restOffsetZ;
@@ -453,6 +484,13 @@ final class WalkStepPlan {
             // 在预计触地髋位的可达球内，为支撑高度和横向站距留出行程。
             // 只缩短纵向前伸，保留触地前整个根位移，踏面由协调器随后复核。
             double ux = landingVx / speed, uz = landingVz / speed;
+            if (!running && Double.isFinite(st.rearReach)) {
+                // 原片站位在支撑中点。仅当后半程超出实测后伸余量时，借用前伸余量。
+                double half = (path.offsetX - originX - rootDx) * ux + (path.offsetZ - originZ - rootDz) * uz;
+                double shift = Math.max(0, Math.min(st.frontReach - half, half - st.rearReach));
+                goalX += ux * shift;
+                goalZ += uz * shift;
+            }
             double dx = goalX - landingHipX, dz = goalZ - landingHipZ;
             double lateral = dx * uz - dz * ux;
             // 预测期间以原片接触时的相对高度计算，不把当前抬升的根高度一直外推到落地。

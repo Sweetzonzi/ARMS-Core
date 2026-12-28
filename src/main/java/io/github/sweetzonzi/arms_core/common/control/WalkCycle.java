@@ -86,76 +86,40 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<
 
     static final float MIN_RATE = 0.35f;
     static final float MAX_RATE = 2f;
-    /** 超过该自然速度倍率时由步频与步幅按 √excess 共同分担超速，避免短步幅侧移片段步频过快。 */
-    static final float OVERSPEED_SPLIT_RATIO = 1.25f;
-    /** 惯性减速（DRIFT）时开始收缩步幅的速度比阈值（相对自然速度），高于该值保持满步幅平滑衔接。 */
-    static final float DRIFT_STRIDE_REFERENCE = 0.75f;
-    /** 超速时允许步幅与步频共同分担的放大上限，缓解短步幅侧移片段的高频小碎步且保持不滑步。 */
     static final float MAX_STRIDE_SCALE = 1.50f;
 
-    /**
-     * @param groundSpeed 相对支撑面的平滑水平速率（m/s）
-     * @return 原片播放倍率。低速顶墙时保持踏步，超速时与步幅共同分担，限制最高步频。
-     */
+    /** 原速播放时两组落地事件之间的平均秒数。同步着地只算一次，跨周期的间隔也计入。 */
+    float stepPeriod() {
+        int groups = 0;
+        for (int i = 0; i < events.size(); i++) if (events.get(i).landing) groups++;
+        return period / Math.max(1, groups);
+    }
+
+    /** 按相对支撑面的行程速率（m/s）求主动行进的原片播放倍率。 */
     public float playbackRate(double groundSpeed) {
         return playbackRate(groundSpeed, true);
     }
 
     /**
-     * @param groundSpeed 相对支撑面的平滑水平速率（m/s）
-     * @param activeMove  是否有主动移动输入；有输入低速保留 {@link #MIN_RATE} 踏步，
-     *                    松键减速（{@code DRIFT}）允许倍率随实速降至 0 定格步相；
-     *                    超速（{@code > 1.25 × naturalSpeed}）时与 {@link #strideScale} 按平方根共同分担
+     * 设速度比为 r，播放倍率 f、步幅倍率 s 满足 f·s = r。
+     * 最小化 log² f + log² s 得 f = s = √r。步幅触限后由步频承担余量。
+     * 有输入但受阻时仍允许踏步，松键时允许随实速趋零。倍率只用于姿态采样。
      */
     public float playbackRate(double groundSpeed, boolean activeMove) {
-        if (!Double.isFinite(groundSpeed) || groundSpeed < 0 || !Float.isFinite(naturalSpeed)
-                || naturalSpeed <= 0f) return 1f;
-        float ratio = (float) (groundSpeed / naturalSpeed);
-        if (ratio <= OVERSPEED_SPLIT_RATIO) {
-            return activeMove ? Math.max(MIN_RATE, ratio) : ratio;
-        }
-        float stride = overspeedStride(ratio);
-        return Math.min(MAX_RATE, ratio / stride);
+        return playbackRate(groundSpeed, activeMove, MAX_STRIDE_SCALE);
     }
 
-    /**
-     * 与 {@link #playbackRate(double, boolean)} 配套的摆动步幅缩放系数（以静立 {@code restOffset} 为中心）。
-     * <ul>
-     *   <li>主动移动常规速度段（{@code 0.35 ~ 1.25 × naturalSpeed}）恒为 {@code 1.0}，完整保留美术原片步幅；</li>
-     *   <li>主动低速起步或顶墙（{@code < 0.35 × naturalSpeed}）按 {@code ratio / MIN_RATE} 收缩向 0，
-     *       满足 {@code walkRate × strideScale = ratio}，消除原地大步空蹬；</li>
-     *   <li>松键减速（{@code DRIFT}）随速度低于 {@link #DRIFT_STRIDE_REFERENCE} 平滑收缩向 0，
-     *       让半空摆动脚顺势收短落回身下；</li>
-     *   <li>超速区间（{@code > 1.25 × naturalSpeed}）按 {@code √(ratio / 1.25)} 适度拉长步幅至上限 {@link #MAX_STRIDE_SCALE}，
-     *       与步频共同分担高移速（特别是短步幅的侧移片段），保持 {@code rate × strideScale == ratio}。</li>
-     * </ul>
-     */
-    public float strideScale(double groundSpeed, boolean activeMove) {
-        if (!Double.isFinite(groundSpeed) || groundSpeed < 0 || !Float.isFinite(naturalSpeed)
-                || naturalSpeed <= 0f) return 1f;
-        float ratio = (float) (groundSpeed / naturalSpeed);
-        if (!activeMove) {
-            if (ratio > OVERSPEED_SPLIT_RATIO) return overspeedStride(ratio);
-            return (float) Math.clamp(ratio / DRIFT_STRIDE_REFERENCE, 0.0, 1.0);
-        }
-        if (ratio < MIN_RATE) {
-            return (float) Math.clamp(ratio / MIN_RATE, 0.0, 1.0);
-        }
-        if (ratio > OVERSPEED_SPLIT_RATIO) {
-            return overspeedStride(ratio);
-        }
-        return 1f;
-    }
-
-    /**
-     * 允许腾空时，控制器给出速度比 r，步频和步幅满足 rate × scale = r。
-     * 在对数空间等分变化可使两项离原片的相对偏差（平方和）最小。
-     * 倍率触限时让另一项接手，最终的世界行程始终来自实际速度。
-     */
-    float flightRate(double speed) {
+    float playbackRate(double speed, boolean activeMove, float maxStrideScale) {
         if (!Double.isFinite(speed) || speed < 0 || !(naturalSpeed > 0f) || !Float.isFinite(naturalSpeed)) return 1f;
         double ratio = speed / naturalSpeed;
-        return (float) Math.clamp(Math.max(Math.sqrt(ratio), ratio / MAX_STRIDE_SCALE), MIN_RATE, MAX_RATE);
+        return (float) Math.clamp(Math.max(Math.sqrt(ratio), ratio / maxStrideScale),
+                activeMove ? MIN_RATE : 0f, MAX_RATE);
+    }
+
+    /** 与 {@link #playbackRate(double, boolean)} 对应的摆动幅度。 */
+    public float strideScale(double speed, boolean activeMove) {
+        if (speed == 0) return 0f;
+        return strideAtRate(speed, playbackRate(speed, activeMove));
     }
 
     /** 给定实际播放倍率，计算可用的水平步幅。只改变足端相对髋的摆动，不改根速度。 */
@@ -163,10 +127,6 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<
         if (!Double.isFinite(speed) || speed < 0 || !(naturalSpeed > 0f) || !Float.isFinite(naturalSpeed)
                 || !(rate > 0f) || !Float.isFinite(rate)) return 1f;
         return (float) Math.min(MAX_STRIDE_SCALE, speed / naturalSpeed / rate);
-    }
-
-    private static float overspeedStride(float ratio) {
-        return Math.min(MAX_STRIDE_SCALE, (float) Math.sqrt(ratio / OVERSPEED_SPLIT_RATIO));
     }
 
     /** 按自然速度前进时，同一脚两次落地之间的行程（m）。 */
@@ -258,12 +218,18 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<
      * @param hip 连接该腿的髋部挂点名，用于匹配装配中的腿
      * @param stance 低位回撤段，提供候选落地、离地相位和这只脚的自然速度
      * @param contacts 按触地相位排序的全部支撑窗，stance 是自然速度估计用的主窗口
+     * @param supportTravel 原片各接触窗按纵向剩余伸展量的均方根折算的可锁定行程，缺少几何时为空
      * @param poseReach 本腿原片中髋到末端的最大距离（m）
      * @param maxStrideScale 由该腿原片触地与离地几何允许的步幅放大上限
      * @param samples 按时间排列的足端样本，第 i 点相位为 {@code i / samples.size()}，不重复末帧
      */
     public record Foot(String hip, Stance stance, List<Sample> samples, List<Stance> contacts,
-                       float maxStrideScale, float poseReach) {
+                       float maxStrideScale, float poseReach, List<Float> supportTravel) {
+        public Foot(String hip, Stance stance, List<Sample> samples, List<Stance> contacts,
+                    float maxStrideScale, float poseReach) {
+            this(hip, stance, samples, contacts, maxStrideScale, poseReach, List.of());
+        }
+
         public Foot(String hip, Stance stance, List<Sample> samples, List<Stance> contacts) {
             this(hip, stance, samples, contacts, MAX_STRIDE_SCALE, Float.POSITIVE_INFINITY);
         }
@@ -271,6 +237,10 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<
         public Foot {
             samples = List.copyOf(samples);
             contacts = List.copyOf(contacts);
+            supportTravel = List.copyOf(supportTravel);
+            if (!supportTravel.isEmpty() && supportTravel.size() != contacts.size()) {
+                throw new IllegalArgumentException("支撑行程数量必须与接触窗数量相同");
+            }
         }
 
         public Foot(String hip, Stance stance, List<Sample> samples) {

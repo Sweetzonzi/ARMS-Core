@@ -96,6 +96,11 @@ final class FootGaitCoordinator {
         long sequence;
         /** 当前物理步从摆动转入有效支撑的步序号，同步腿组以腿标识区分。 */
         long contact;
+        // 从上一次完整承重段取得的行程上限。当前段单独收集，离地时才更新节奏。
+        float measuredScale = Float.POSITIVE_INFINITY;
+        float supportScale = Float.POSITIVE_INFINITY;
+        double frontReach, rearReach = Double.POSITIVE_INFINITY;
+        double plantedPhase = Double.NaN;
         boolean travel, keepSide;
         // 支撑约束在离地和触地两端的作用范围，按实际支撑半窗占本次摆动的比例计。
         float contactBlend, releaseBlend, strideScale, initialLift;
@@ -137,6 +142,10 @@ final class FootGaitCoordinator {
             duration = 0f;
             window = 0;
             sequence = contact = 0;
+            measuredScale = supportScale = Float.POSITIVE_INFINITY;
+            frontReach = 0;
+            rearReach = Double.POSITIVE_INFINITY;
+            plantedPhase = Double.NaN;
             travel = keepSide = false;
             clip = null;
             track = null;
@@ -208,6 +217,18 @@ final class FootGaitCoordinator {
     void prepare(List<FootInput> inputs, float dt) {
         ensureCapacity(inputs.size());
         plan.measureStride(inputs);
+        for (int i = 0; i < inputs.size(); i++) {
+            var st = states.get(i);
+            var in = inputs.get(i);
+            if (!in.available || !plan.travelling() || plan.permitsFlight() || st.clip != plan.cycle()) {
+                st.measuredScale = st.supportScale = Float.POSITIVE_INFINITY;
+                st.plantedPhase = Double.NaN;
+                st.frontReach = 0;
+                st.rearReach = Double.POSITIVE_INFINITY;
+            } else {
+                plan.limitStride(st.measuredScale);
+            }
+        }
         plan.prepareTiming();
         scheduler.begin(this, inputs, dt);
         prepared = true;
@@ -253,9 +274,19 @@ final class FootGaitCoordinator {
                 if (st.mode == Mode.PLANTED) {
                     lastSwungIndex = i;
                     st.contact = st.sequence;
+                    if (st.track != null && st.clip == plan.cycle() && plan.travelling() && !plan.permitsFlight()) {
+                        st.plantedPhase = scheduler.clock();
+                        st.supportScale = Float.POSITIVE_INFINITY;
+                        st.frontReach = 0;
+                    }
                 }
             }
-            if (st.mode == Mode.PLANTED) planted++;
+            if (st.mode == Mode.PLANTED) {
+                planted++;
+                if (Double.isFinite(st.plantedPhase)) {
+                    plan.observeSupport(in, st, scheduler.clock() - st.plantedPhase);
+                }
+            }
             if (st.mode == Mode.SWINGING) swinging++;
             if (stopping && st.mode != Mode.INACTIVE) st.needsSettle = true;
         }
@@ -317,6 +348,9 @@ final class FootGaitCoordinator {
                 st.needsSettle = false;
             }
             if (!s.selected) continue;
+            if (Double.isFinite(st.plantedPhase)) {
+                plan.finishSupport(in, st, s.window);
+            }
             if (!prepareStep(in, st, groundY, s.window, s.gap)) {
                 s.selected = false;
                 s.reason = WalkScheduler.Reason.NO_SURFACE;

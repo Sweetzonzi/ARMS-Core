@@ -305,11 +305,6 @@ public final class LocomotionAssembly {
         }
     }
 
-    /** 上一物理步的支撑行程对同一片段的步频约束。 */
-    public float fitWalkRate(WalkCycle clip, double speed, float base) {
-        return footGait.plan.fitRate(clip, speed, base);
-    }
-
     /** 按加载期 {@code idle} 静立脚底高度计算的目标站高偏移（m），未采样时返回 NaN。 */
     float idleSupportOffsetY(float halfHeight) {
         float low = walkBinding.gait.idleStand().lowestSoleY();

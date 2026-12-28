@@ -68,24 +68,50 @@ class WalkTrajectoryTest {
     @Test
     void accumulatedPhaseRoundTripsIncludingFractionalStepsAndBeyondBudget() {
         begin(new double[]{0, 0, 0.2}, true, 0, 0, 0);
-        path.timing(new WalkCycle(0.8f, 4f, List.of()), true, Float.POSITIVE_INFINITY);
+        path.timing(new WalkCycle(0.8f, 4f, List.of()), WalkCycle.MAX_STRIDE_SCALE);
         for (float t : new float[]{0f, 0.003f, 0.25f, 0.313f, 2.1f, 0.1f}) {
             assertEquals(t, path.timeAt(path.phaseAt(t)), 1e-5);
         }
     }
 
     @Test
-    void supportDeadlineRetimesTheForecastOnlyUpToTheHandoffWithoutMovingTheRoot() {
-        begin(new double[]{0, 0, 1}, true, 0, 1, 0);
-        path.timing(new WalkCycle(1f, 10f, List.of()), false, Float.POSITIVE_INFINITY);
-        path.sample(0.4f);
+    void paceUsesRealizableTravelOverOneAuthoredStepWithoutChangingThePath() {
+        var clip = new WalkCycle(0.505f, 4f, List.of());
+        begin(new double[]{0, 0, 1}, true, 0, 0, 0);
+        path.sample(clip.period());
         float z = path.offsetZ;
-        float tail = path.phaseAt(0.4f) - path.phaseAt(0.2f);
-        path.handoff(0.15f, 1.5f);
-        assertEquals(0.1f, path.timeAt(0.15f), 1e-5f);
-        assertEquals(tail, path.phaseAt(0.4f) - path.phaseAt(0.2f), 1e-5f);
-        path.sample(0.4f);
+        float rate = path.timing(clip, WalkCycle.MAX_STRIDE_SCALE);
+        assertEquals(Math.sqrt(z / clip.stride()), rate, 1e-6);
+        assertTrue(rate > WalkCycle.MIN_RATE);
+        assertEquals(rate, path.phaseAt(DT) * clip.period() / DT, 1e-6);
+        path.sample(clip.period());
         assertEquals(z, path.offsetZ);
+
+        path.reset();
+        begin(new double[]{0, 0, 1}, true, 0, 0, -1);
+        assertEquals(WalkCycle.MIN_RATE, path.timing(clip, WalkCycle.MAX_STRIDE_SCALE));
+        assertEquals(0, path.distanceBetween(0, clip.period()));
+    }
+
+    @Test
+    void sameMeasuredVelocityRespondsToTheRequestedGearAndBlockedThrust() {
+        var clip = new WalkCycle(0.5f, 4f, List.of());
+        float[] rates = new float[2];
+        for (int i = 0; i < rates.length; i++) {
+            path.reset();
+            path.drive(LEGS, new double[]{1, 0, 0}, i * 2, true, 0, 1, 1, 1, DT, 100, 1, 981, 9.81f,
+                    0, 0, 0, 0);
+            path.start(0, 2, 0, 1, 1);
+            rates[i] = path.timing(clip, 1.5f);
+            path.sample(0);
+            assertEquals(2, path.velocityZ);
+        }
+        assertEquals(Math.sqrt(0.5), rates[0], 1e-6);
+        assertTrue(rates[1] > rates[0]);
+        // 下一步仍停留在同一速度，说明上一步请求的加速度没有实现。
+        begin(new double[]{0, 0, 1}, true, 0, 2, 0);
+        begin(new double[]{0, 0, 1}, true, 0, 2, 0);
+        assertEquals(rates[0], path.timing(clip, 1.5f), 1e-6);
     }
 
     @Test
@@ -168,7 +194,8 @@ class WalkTrajectoryTest {
         plan.rhythm(null, clip, Float.NaN, 1f, 1f, true, true, DT);
         plan.prepareTiming();
         state.progress = plan.advance(state, DT);
-        assertEquals(DT * WalkCycle.MIN_RATE / (clip.period() * state.span), state.progress, 1e-6);
+        assertTrue(plan.rate() > WalkCycle.MIN_RATE, "起步已有可实现的加速度");
+        assertEquals(plan.phaseAdvance(DT) / state.span, state.progress, 1e-6);
         float eta = plan.seconds(state.span * (1f - state.progress));
         assertTrue(eta < state.span * clip.period() / WalkCycle.MIN_RATE - DT);
         var sprint = new WalkCycle(0.6f, 6f, List.of(foot));

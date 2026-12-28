@@ -52,13 +52,14 @@
 
 起摆时可先找大致的踏面与必要抬脚量，摆动中逐步修正。临近棱边时几毫米就可能改变所选踏面，落脚前要考虑足底覆盖与选面滞回。急停、折返、转向和跨片段混合需要单独验证。支撑锚点与摆动越障分别见 §7、§8。站姿的高度定义见 [腿部 IK 与骨盆高度](腿部IK与骨盆高度.md) §1。
 
-## 5. 按实速调节步频与步幅
+## 5. 用实速和驱动意图共同规划步频与步幅
 
 服务端 `common/control/presentation/MechaAnimPresenter.java#applyWalkRate` 在姿态机完成选片后、Spark 采样前调速。仅处理 STAND 图中 WALK 的慢走、常跑和冲刺节点。按运动参考根实际播放的原片匹配步态，兼容横移、后退和缺档回退。没有匹配结果时按原速播放。
 
-- `common/control/presentation/MechaMotionInputs.java#updateServerInputs` 使用扣除支撑面速度后的水平速率，复用 0.05 s 的指数平滑。移动平台平移、楼梯竖直升降都不计入步频。
-- `common/control/WalkCycle.java#playbackRate` 给出基础倍率。主动输入时最低 0.35 倍，最高 2 倍。`common/control/WalkStepPlan.java#fitRate` 用上个物理步测出的支撑行程限制提高必要的步频。常跑和冲刺进入可腾空规划时用 `common/control/WalkCycle.java#flightRate`，以实际速度和自然速度之比的平方根分担倍率，步幅放大上限为 1.5 倍。
-- `common/control/WalkCycle.java#strideAtRate` 根据速度比和选定倍率求主动步幅缩放。松键时使用 `common/control/WalkCycle.java#strideScale` 的减速分支。速率与行程限制同时生效时，控制器位移优先。
+- `common/control/WalkTrajectory.java#timing` 从支撑面相对实速起算。请求档位、驱动力、响应时间、坡度和墙面法线决定未来可实现的速度。每个时刻都用往后一个原片平均步时的路程除以步时。步时等于原片周期除以触地组数，同组多腿只计一次。折返时按路程累计节奏，落点仍用有方向的位移。位移与相位独立缓存，共用同一条预测轨迹。
+- `common/control/WalkCycle.java#playbackRate` 对慢走、常跑、冲刺统一以预测速率与自然速度之比的平方根分配步频和步幅。步幅触限时由步频承担余量。保留主动踏步下限 0.35 倍、播放上限 2 倍和步幅上限 1.5 倍。没有驱动数据时，表现层以平滑实速给出基础倍率。松键后在途脚按制动轨迹收步。
+- `common/control/WalkCycleLoader.java` 由每条腿的接触端点推导可放大的步幅。可腾空时按该窗内各采样点剩余纵向伸展量的均方根估计可锁定行程，围绕原片支撑中心缩短接触窗。这个估计不保证整个窗口都可达，仍逐步复核。
+- `common/control/WalkStepPlan.java#observeSupport` 在连续步行时按实际髋高和站宽计算可达球沿运动方向的截线。首次触地暂用该截线长度，之后将本次前伸余量和承重过程中的后伸余量换算成整周期行程上限，离地时一次提交。后伸受限时优先借用前伸空间。停止、换片或丢失该腿时清除测量。控制器速度不接受步态反馈。
 - `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 用 `common/control/WalkPoseClock.java#finish` 算出的展开相位驱动共享轨道，同周期的各腿独占轨道按腿取时。同步组等权，证据冲突时减小纠偏，躯干和附属件从同一时刻采样。常驻层、观察、闪避和 DRIVE 各自独立计时。
 - `common/ArmsCore.java#DATA_WALK_RATE` 是同步到客户端的浮点播放倍率。倍率随 `common/control/presentation/PoseMotionBuffer.java#advance` 的位姿样本交给客户端。服务端有活动取时表时，`network/payload/ArmsAssemblySyncPayload.java#phases` 同时交付共享轨道和每条腿的归一化相位。客户端按对应位姿插值，空表时按倍率播放。协议和验证见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §9.6。
 - `common/ArmsCore.java#DATA_MOVE_INTENT` 传递控制器接收的世界水平移动方向。动画通过 `common/ArmsCore.java#getPresentedMotion` 读取与呈现位姿对齐的移动意图和速度。零方向允许保留惯性速度。验证见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §9.5。

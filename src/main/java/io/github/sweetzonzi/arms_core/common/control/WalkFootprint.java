@@ -54,6 +54,8 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
             in.surfaceSampler = source.surfaceSampler;
             plantAt(copy, mark.x, mark.y, mark.z, in.tipAboveSole, mark.yaw);
             copy.needsSettle = st.needsSettle;
+            copy.rearReach = st.rearReach;
+            copy.frontReach = st.frontReach;
             var track = motion.track(in);
             if (motion.travelling() && track != null) {
                 var s = live.scheduler.slot(i);

@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
+import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis.Stance;
 import org.junit.jupiter.api.Test;
 
@@ -11,8 +12,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class WalkFlightTest {
     private final FootGaitCoordinator gait = new FootGaitCoordinator();
     private final FootGaitCoordinator.FootInput in = new FootGaitCoordinator.FootInput();
-    private final WalkCycle.Foot track = new WalkCycle.Foot("leg", new Stance(0.9f, 0.3f, 3f),
-            List.of(new WalkCycle.Sample(0, -1, 0), new WalkCycle.Sample(0, -0.5f, 0.5f)));
+    private final Stance contact = new Stance(0.9f, 0.3f, 3f);
+    private final WalkCycle.Foot track = new WalkCycle.Foot("leg", contact,
+            List.of(new WalkCycle.Sample(0, -1, 0), new WalkCycle.Sample(0, -0.5f, 0.5f)),
+            List.of(contact), WalkCycle.MAX_STRIDE_SCALE, Float.POSITIVE_INFINITY, List.of(0.6f));
     private final WalkCycle cycle = new WalkCycle(1f, 3f, List.of(track));
 
     @Test
@@ -22,13 +25,13 @@ class WalkFlightTest {
         plan.rhythm(cycle, null, 0f, 1f, 1f, true, true, 0.01f);
         for (double ratio : new double[]{0.04, 0.81, 1, 1.44, 2.56}) {
             double speed = ratio * cycle.naturalSpeed();
-            float rate = plan.fitRate(cycle, speed, cycle.playbackRate(speed));
+            float rate = cycle.playbackRate(speed);
             float stride = cycle.strideAtRate(speed, rate);
             assertEquals(ratio, rate * stride, 1e-5);
             if (ratio >= 0.81 && ratio <= 1.44) assertEquals(rate, stride, 1e-5);
         }
-        assertEquals(WalkCycle.MIN_RATE, cycle.flightRate(0f));
-        assertEquals(WalkCycle.MAX_RATE, cycle.flightRate(100f));
+        assertEquals(WalkCycle.MIN_RATE, cycle.playbackRate(0f));
+        assertEquals(WalkCycle.MAX_RATE, cycle.playbackRate(100f));
         assertEquals(WalkCycle.MAX_STRIDE_SCALE, cycle.strideAtRate(100f, WalkCycle.MAX_RATE));
         assertEquals(2.43f, plan.vz);
     }
@@ -52,16 +55,21 @@ class WalkFlightTest {
         var clip = new WalkCycle(1f, 3f, List.of(limited));
         frame(0);
         var p = gait.plan;
+        var drive = new LegDriveAttr(900, 900, 2, 4, 4.5f, 1, 500, 0);
+        p.trajectory().drive(List.of(drive), new double[]{0, 0, 1}, 2, true, 0, 1, 1, 1, 0.01f,
+                100, 1, 981, 9.81f, 0, 0, 0, 0);
         p.motion(0, 0, 0, 0, 4.5f, 0, 0, 0);
         p.rhythm(clip, null, 0, 1, 1, true, true, 0.01f);
         p.measureStride(List.of(in));
-        float rate = p.fitRate(clip, 4.5, 1);
+        p.prepareTiming();
+        float rate = p.rate();
         assertEquals(1.5f / 1.05f, rate, 1e-5);
         assertEquals(1.05f, clip.strideAtRate(4.5, rate), 1e-5);
         assertEquals(4.5f, p.vz);
         in.available = false;
         p.measureStride(List.of(in));
-        assertEquals(Math.sqrt(1.5), p.fitRate(clip, 4.5, 1), 1e-5);
+        p.prepareTiming();
+        assertEquals(Math.sqrt(1.5), p.rate(), 1e-5);
     }
 
     @Test
@@ -187,6 +195,7 @@ class WalkFlightTest {
     void shortTravelKeepsAuthoredContactAndObstaclesOverrideTheFreePose() {
         frame(0);
         gait.plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
+        gait.plan.rhythm(cycle, null, 0.2f, 1, 1, true, true, 0.01f);
         assertEquals(0.6, gait.plan.swingSpan(in, track), 1e-5);
         assertEquals(0.7, gait.plan.untilLanding(in, track), 1e-5);
         var feet = List.of(in);

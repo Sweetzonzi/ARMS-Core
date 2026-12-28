@@ -33,9 +33,8 @@ final class WalkTrajectory {
     private boolean started, hasPrevious;
     private final float[] phase = new float[MAX_STEPS + 1];
     private WalkCycle cycle;
-    private boolean running;
-    private float strideLimit;
-    private float handoffPhase, handoffRate;
+    private int phaseCount;
+    private float stepPeriod, maxStrideScale;
     // 最近一次查询，均在相对于本步起点的世界轴系。
     float offsetX, offsetZ, velocityX, velocityZ, distance;
 
@@ -91,7 +90,7 @@ final class WalkTrajectory {
         started = true;
         courseRate = rate;
         phaseRate = playbackPerSecond;
-        handoffPhase = handoffRate = 0f;
+        phaseCount = 0;
         // 用同一档位响应时间平滑沿输入方向的速变。只修正推进量，保留侧向力、制动和滑坡。
         // 分母取上一步未经修正的请求量。否则顶墙时会把零预测当成驱动恢复的证据。
         if (hasPrevious) {
@@ -120,35 +119,43 @@ final class WalkTrajectory {
         hasPrevious = true;
     }
 
-    /** 本步只有一个已提交的共享片段。缓存其展开相位，供各腿查询不同事件。 */
-    void timing(WalkCycle cycle, boolean running, float strideLimit) {
+    /**
+     * 当前步和未来落点共用同一条展开相位曲线。窗口取原片的一次组间步时，
+     * 不随本次计算出的播放倍率改变，避免用步频反过来定义测速窗口。
+     */
+    float timing(WalkCycle cycle, float maxStrideScale) {
         this.cycle = cycle;
-        this.running = running;
-        this.strideLimit = strideLimit;
-        for (int i = 1; i <= count; i++) advancePhase(i);
+        this.maxStrideScale = maxStrideScale;
+        stepPeriod = cycle.stepPeriod();
+        phaseCount = 0;
+        if (count == 0) return phaseRate * cycle.period();
+        return advancePhase();
     }
 
-    /** 只重算本次交接涉及的相位，不重复积分驱动力和档位。 */
-    void handoff(float gap, float rate) {
-        handoffPhase = gap;
-        handoffRate = rate;
-        for (int i = 1; i <= count; i++) advancePhase(i);
-    }
-
-    private void advancePhase(int i) {
-        double speed = Math.hypot(vx[i], vz[i]) * slope;
-        float rate = running ? cycle.flightRate(speed) : cycle.playbackRate(speed);
-        rate = Math.max(rate, Math.min(WalkCycle.MAX_RATE, (float) speed * cycle.period() / strideLimit));
-        if (phase[i - 1] < handoffPhase) rate = Math.max(rate, handoffRate);
-        phase[i] = phase[i - 1] + dt * rate / cycle.period();
+    /**
+     * 路程由实速起算，目标档位通过驱动力和可实现的加速度影响未来速度。
+     * 受阻时预测随观测回到实速。位置和相位分开缓存，预读路程不会递归推进相位。
+     */
+    private float advancePhase() {
+        int i = phaseCount;
+        float duration = Math.max(dt, stepPeriod);
+        float end = i + duration / dt;
+        int last = (int) Math.min(MAX_STEPS, Math.ceil(end));
+        while (count < last) advance();
+        float distance = path[last] - path[i];
+        if (end > last) distance += (end - last) * dt * (float) Math.hypot(vx[last], vz[last]) * slope;
+        else distance -= (last - end) * (path[last] - path[last - 1]);
+        float rate = cycle.playbackRate(distance / duration, true, maxStrideScale);
+        phase[++phaseCount] = phase[i] + dt * rate / cycle.period();
+        return rate;
     }
 
     /** 候选到达时间用累计相位反查，超过积分预算才用末段速率。 */
     float timeAt(float goal) {
         if (!(goal > 0f) || !Float.isFinite(goal)) return 0f;
         if (count == 0 || cycle == null) return phaseRate > 0f ? goal / phaseRate : 0f;
-        while (count < MAX_STEPS && phase[count] < goal) advance();
-        int low = 0, high = count;
+        while (phaseCount < MAX_STEPS && phase[phaseCount] < goal) advancePhase();
+        int low = 0, high = phaseCount;
         while (high - low > 1) {
             int mid = (low + high) >>> 1;
             if (phase[mid] < goal) low = mid;
@@ -162,7 +169,7 @@ final class WalkTrajectory {
         if (count == 0 || cycle == null) return seconds * phaseRate;
         float step = seconds / dt;
         int i = (int) Math.min(MAX_STEPS, Math.ceil(step));
-        while (count < i) advance();
+        while (phaseCount < i) advancePhase();
         return phase[i - 1] + (step - i + 1f) * (phase[i] - phase[i - 1]);
     }
 
@@ -190,13 +197,19 @@ final class WalkTrajectory {
         x[count] = x[i] + u * dt;
         z[count] = z[i] + v * dt;
         path[count] = path[i] + (float) Math.hypot(u, v) * dt * slope;
-        if (cycle != null) advancePhase(count);
         if (count == nextTurn) {
             float nextX = dx * cos - dz * sin;
             dz = dx * sin + dz * cos;
             dx = nextX;
             nextTurn += inputPeriod;
         }
+    }
+
+    float distanceBetween(float from, float to) {
+        sample(from);
+        float start = distance;
+        sample(to);
+        return distance - start;
     }
 
     /** 先更新速度再积分位移，分数步在两端位置间插值。路程独立累计，反向不抵消。 */

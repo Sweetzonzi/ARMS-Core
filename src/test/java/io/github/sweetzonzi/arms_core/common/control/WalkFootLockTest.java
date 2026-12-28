@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
+import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis.Stance;
 import org.junit.jupiter.api.Test;
 
@@ -91,16 +92,55 @@ class WalkFootLockTest {
     }
 
     @Test
-    void shorteningSupportAdvancesCadenceWithoutChangingAuthoredPhases() {
+    void changingLegLengthAloneDoesNotRetimeTheAuthoredCycle() {
         var clip = cycle(0.36f, 0.5f);
-        gait.plan.rhythm(clip, null, 0.1f, 1, 1, true, false, DT);
-        gait.plan.measureStride(feet);
-        assertEquals(1.5f, gait.plan.fitRate(clip, 1.8f, 1f), 1e-5f);
-        assertEquals(1f, gait.plan.fitRate(clip, 0.8f, 1f));
-        assertEquals(1f, gait.plan.fitRate(cycle(0.36f, 0.5f), 1.8f, 1f));
-        assertEquals(0.36f, clip.foot("a").stance().fraction(), 1e-5f);
-        gait.clear();
-        assertEquals(1f, gait.plan.fitRate(clip, 1.8f, 1f));
+        var plan = gait.plan;
+        var drive = new LegDriveAttr(900, 900, 1, 4, 8, 1, 500, 0);
+        for (float length : new float[]{0.7f, 1.5f}) {
+            for (var foot : feet) foot.chainLength = length;
+            plan.trajectory().drive(List.of(drive), new double[]{1, 0, 0}, 0, true, 0, 1, 1, 1, DT,
+                    100, 1, 981, 9.81f, 0, 0, 0, 0);
+            plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
+            plan.rhythm(clip, null, 0.1f, 1, 1, true, false, DT);
+            plan.measureStride(feet);
+            plan.prepareTiming();
+            assertEquals(1f, plan.rate(), 1e-5f);
+            assertEquals(0.5f, plan.seconds(0.5f), 1e-5f);
+            assertEquals(0.36f, clip.foot("a").stance().fraction(), 1e-5f);
+        }
+    }
+
+    @Test
+    void supportUsesBothEndsOfTheReachableChordAndCommitsOnlyAtRelease() {
+        var clip = cycle(0.5f, 0.5f);
+        var plan = gait.plan;
+        var foot = feet.getFirst();
+        var st = gait.state(0);
+        plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
+        plan.rhythm(clip, null, 0, 1, 1, true, false, DT);
+        st.clip = clip;
+        st.track = clip.foot(foot.hip);
+        st.centerX = foot.restOffsetX;
+        st.contact = 1;
+        st.plantedPhase = 0;
+        double reach = foot.chainLength * WalkSwingPlanner.MAX_REACH_RATIO;
+        foot.hipY = Math.sqrt(reach * reach - 0.30 * 0.30);
+        plan.observeSupport(foot, st, 0);
+        assertEquals(0.3, st.frontReach, 1e-6);
+        assertEquals(1.2, st.measuredScale, 1e-6);
+        st.contact = 0;
+        foot.hipY = Math.sqrt(reach * reach - 0.15 * 0.15);
+        plan.observeSupport(foot, st, 0.49);
+        assertEquals(1.2, st.measuredScale, 1e-6);
+        assertEquals(1, plan.rate());
+        plan.finishSupport(foot, st, 0);
+        assertEquals(0.9, st.measuredScale, 1e-6);
+        assertEquals(0.15, st.rearReach, 1e-6);
+        assertTrue(Double.isNaN(st.plantedPhase));
+        plan.rhythm(null, clip, 0, 1, 1, false, false, DT);
+        gait.prepare(feet, DT);
+        assertTrue(Float.isInfinite(st.measuredScale));
+        assertTrue(Double.isInfinite(st.rearReach));
     }
 
     @Test

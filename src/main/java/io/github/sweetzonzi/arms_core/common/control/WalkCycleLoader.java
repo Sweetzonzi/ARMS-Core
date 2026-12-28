@@ -320,15 +320,27 @@ final class WalkCycleLoader {
             if (stance == null) continue;
             // 步幅绕支撑中心等量扩展，前后两端必须同时可达。原片本身始终能按原比例播放。
             float scale = WalkCycle.MAX_STRIDE_SCALE;
+            var supportTravel = new ArrayList<Float>(contacts.size());
             for (var contact : contacts) {
                 int start = Math.round(contact.landingPhase() * COUNT) % COUNT;
                 int end = Math.round(contact.liftOffPhase() * COUNT) % COUNT;
+                // 可腾空时可缩短锁定时间。按支撑期间实际髋高、横向站距占用的平均平方长度，
+                // 估算能围绕原站位保持的前后行程，避免用离地瞬间屈腿的余量代表整段。
+                double remaining = 0;
+                int span = (end - start + COUNT) % COUNT;
+                for (int k = 0; k <= span; k++) {
+                    int index = (start + k) % COUNT;
+                    double u = axial[j][index];
+                    remaining += maxLength2 - length2[j][index] + u * u;
+                }
+                double center = 0.5 * (axial[j][start] + axial[j][end]);
+                supportTravel.add((float) (2 * Math.max(0, Math.sqrt(remaining / (span + 1)) - Math.abs(center))));
                 float extra = Math.min(extension(maxLength2, length2[j][start], axial[j][start]),
                         extension(maxLength2, length2[j][end], -axial[j][end]));
                 scale = Math.min(scale, 1f + 2f * extra / (along[start] - along[end]));
             }
             feet.add(new WalkCycle.Foot(legs.get(j).ik.hipName(), stance, List.of(samples[j]), contacts,
-                    scale, (float) Math.sqrt(maxLength2)));
+                    scale, (float) Math.sqrt(maxLength2), supportTravel));
             speed += stance.naturalSpeed();
         }
         return feet.isEmpty() ? null : new WalkCycle(period, speed / feet.size(), feet);

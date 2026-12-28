@@ -75,8 +75,6 @@ public final class MechaAnimPresenter {
 
     private static final List<String> MACHINE_NAMES = List.of("stand", "air", "water", "crouch", "hold_gun", "dodge");
 
-    private static final float STRIDE_FILTER_SECONDS = 0.06f;
-
     /** 服务端按实际播放的运动参考根片段取步态，客户端使用随呈现位姿到达的倍率。 */
     private final @Nullable LocomotionAssembly locomotion;
     private final boolean syncedRate;
@@ -85,9 +83,6 @@ public final class MechaAnimPresenter {
     private long poseIndex;
     @Getter
     private float walkRate = 1f;
-    /** 服务端当前 WALK 摆动步幅缩放系数，与 {@link #walkRate} 协同平滑推进。 */
-    private float walkStrideScale = 1f;
-    private boolean strideInitialized;
     /** 沿斜坡/楼梯的 3D 弧长相对水平投影的倍率（1 / cos θ），平地为 1。 */
     private float walkSpeedScale = 1f;
     private Map<String, WalkCycle> sampledCycles = Map.of();
@@ -103,11 +98,6 @@ public final class MechaAnimPresenter {
     /** 物理线程在部件采样前预检本步是否可能进入稳定 WALK 片段。 */
     public boolean hasActiveWalk() {
         return activeWalk != null && sampledCycle != null;
-    }
-
-    /** 物理线程在部件采样后读取当前 WALK 摆动步幅缩放系数，非步行时为 1。 */
-    public float walkStrideScale() {
-        return activeWalk != null && sampledCycle != null ? walkStrideScale : 1f;
     }
 
     /** 物理线程读取根刚体平滑偏航角速度（rad/s，右转为正、左转为负，与 bodyYaw 增向一致）。 */
@@ -328,7 +318,7 @@ public final class MechaAnimPresenter {
                 } else if (mode != previousMode && stayed) {
                     MechaPlayAnimAction.refreshGround(machine);
                 }
-                applyWalkRate(machine, dt, reset || entering);
+                applyWalkRate(machine);
                 applyTurnRate(machine);
             } else if (machine.getStateMachineGraph() == MechaPresentationGraphs.HOLD_GUN) {
                 weapons.advance(machine, events, entering || reset);
@@ -347,11 +337,9 @@ public final class MechaAnimPresenter {
     }
 
     /** 切档或换向后、Spark 采样前更新本节点实例。保留当前步相，其他层和退场片段各自推进。 */
-    private void applyWalkRate(MultiAnimStateMachine stand, float dt, boolean reset) {
+    private void applyWalkRate(MultiAnimStateMachine stand) {
         String node = stand.getCurrentNode().getName();
         if (!node.equals("creep") && !node.equals("move") && !node.equals("sprint")) {
-            walkStrideScale = 1f;
-            strideInitialized = false;
             return;
         }
         var active = stand.getActiveAnimInstances();
@@ -375,26 +363,12 @@ public final class MechaAnimPresenter {
                         walkInstances = active;
                         boolean activeMove = !Boolean.TRUE.equals(variables.get(MechaStateVariableKeys.IS_DRIFTING));
                         double speed = context.queryGroundSpeed() * walkSpeedScale;
-                        float baseRate = cycle.playbackRate(speed, activeMove);
-                        walkRate = activeMove ? locomotion.fitWalkRate(cycle, speed, baseRate) : baseRate;
-                        float targetStride = activeMove ? cycle.strideAtRate(speed, walkRate)
-                                : cycle.strideScale(speed, false);
-                        if (reset || !strideInitialized || !Float.isFinite(dt) || dt <= 0f) {
-                            walkStrideScale = targetStride;
-                            strideInitialized = true;
-                        } else {
-                            float alpha = (float) -Math.expm1(-dt / STRIDE_FILTER_SECONDS);
-                            walkStrideScale += (targetStride - walkStrideScale) * alpha;
-                            if (Math.abs(targetStride - walkStrideScale) < 1e-4f) walkStrideScale = targetStride;
-                        }
+                        // 没有驱动轨迹时的基础倍率。调度器接管后由 sampleWalk 写入实际采样节奏。
+                        walkRate = cycle.playbackRate(speed, activeMove);
                     }
                     break;
                 }
             }
-        }
-        if (activeWalk == null) {
-            walkStrideScale = 1f;
-            strideInitialized = false;
         }
         // 同一姿态广播给整机，防止腿、腰和摆臂各自以不同倍率推进。
         for (int i = 0; i < active.size(); i++) active.get(i).setSpeed(walkRate);
@@ -707,8 +681,6 @@ public final class MechaAnimPresenter {
         activeWalk = null;
         turningInPlace = false;
         walkInstances = List.of();
-        walkStrideScale = 1f;
-        strideInitialized = false;
         sampledCycles = Map.of();
         sampledCycle = null;
         sampledClip = null;

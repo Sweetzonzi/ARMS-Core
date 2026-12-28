@@ -137,7 +137,7 @@ final class WalkScheduler {
             else if (Float.isFinite(plan.phase())) clock = plan.phase();
             else clock = transfer(gait, feet);
         } else {
-            paceHandoff(gait, feet);
+            // 支撑到期只参与下方的选腿裁决，不用瞬时髋高反复催快全身时钟。
             clock += plan.tickPhase(dt);
         }
         plan.phase(clock);
@@ -221,33 +221,6 @@ final class WalkScheduler {
             var s = slot(i);
             samples[i] = s.sampling ? s.sample * clip.period() : Float.NaN;
         }
-    }
-
-    /**
-     * 若剩余支撑无法等到下一组触地，在原片速率限幅内提前交接。
-     * 只约束待走过的相位，不把瞬时髋高当成整圈都要遵守的步幅。
-     */
-    private void paceHandoff(FootGaitCoordinator gait, List<FootInput> feet) {
-        var p = gait.plan;
-        if (p.permitsFlight()) return;
-        float gap = Float.POSITIVE_INFINITY;
-        for (int i = 0; i < feet.size(); i++) {
-            var st = gait.state(i);
-            if (feet.get(i).available && st.mode == Mode.SWINGING && st.clip == clip && st.track != null) {
-                gap = Math.min(gap, st.span * (1f - st.progress));
-            }
-        }
-        if (!(gap > 0f) || !Float.isFinite(gap)) return;
-        float horizon = p.seconds(gap);
-        float deadline = 0f;
-        for (int i = 0; i < feet.size(); i++) {
-            var in = feet.get(i);
-            var st = gait.state(i);
-            if (!in.available || st.mode != Mode.PLANTED) continue;
-            deadline = Math.max(deadline, p.deadline(in, st, horizon));
-            if (deadline >= horizon) return;
-        }
-        if (deadline > 0f) p.handoff(gap, deadline);
     }
 
     /**
