@@ -62,6 +62,8 @@ final class FootGaitCoordinator {
         boolean available;
         float chainLength;
         float tipAboveSole;
+        // 中性接触帧中从足端到最后主动枢轴的向量。仅用于评估优先姿态的余量。
+        float ankleX, ankleY, ankleZ, proximalReach;
         double hipX, hipY, hipZ, rootY = Double.NaN;
         double animX, animY, animZ;
         double restX, restZ;
@@ -270,6 +272,20 @@ final class FootGaitCoordinator {
         var in = inputs.get(candidate);
         var st = states.get(candidate);
         if (prepareStep(in, st, groundY)) {
+            if (!st.travel && in.proximalReach > 0 && planted == 2) {
+                // 另一脚要独撑到本脚落地。若届时踝点会越界，先缩短交接时间，再重算未来落点。
+                for (int j = 0; j < inputs.size(); j++) {
+                    if (j == candidate || states.get(j).mode != Mode.PLANTED) continue;
+                    var other = inputs.get(j);
+                    var fixed = states.get(j);
+                    if (plan.supportExcess(other, fixed, 0) > 0 ||
+                            plan.supportExcess(other, fixed, st.duration) == 0) continue;
+                    float old = st.duration;
+                    float deadline = plan.deadline(other, fixed, old);
+                    st.duration = Math.clamp(deadline, MIN_SWING_SECONDS, Math.max(old, MIN_SWING_SECONDS));
+                    if (st.duration < old && !retarget(in, st, st.duration, true, 0)) st.duration = old;
+                }
+            }
             scheduler.slot(candidate).reason = WalkScheduler.Reason.ADJUST;
             startStepSwing(in, st, scheduler.nextSequence());
             for (int j = 0; j < count; j++) {
@@ -388,6 +404,7 @@ final class FootGaitCoordinator {
         float yawRate = plan.omega;
         int best = -1;
         double bestScore = -1.0;
+        double worstExcess = 0;
         int availableCount = 0;
         for (int i = 0; i < inputs.size(); i++) {
             if (inputs.get(i).available && inputs.get(i).chainLength > 0f) availableCount++;
@@ -421,7 +438,14 @@ final class FootGaitCoordinator {
                     ? 0.05f : SETTLE_DEADZONE_RATIO) * in.chainLength;
 
             boolean posTrigger = posErr > triggerDist;
-            float ahead = plan.turnAhead(stepDuration(in.chainLength));
+            float horizon = stepDuration(in.chainLength);
+            float ahead = plan.turnAhead(horizon);
+            // 换脚时先释放预计最先失去伸展余量的腿。脚掌偏转仍可退让，
+            // 因此只改变补步顺序，绝不移动已锁支点，也不解锁最后一条腿。
+            // 台阶导致的既有竖直缺口由站高控制器处理。只比较转动新引起的不可达，
+            // 避免在较低踏面反复抬起同一只脚，另一腿一直无法换步。
+            double excess = Math.abs(ahead) > 0 && in.hasRestOffset && plan.supportExcess(in, st, 0) == 0
+                    ? plan.supportExcess(in, st, horizon) : 0;
             float requestedError = Math.abs(wrapAngle(rootYaw + plan.turnError() - st.plantedYaw));
             float predictedError = Math.abs(wrapAngle(rootYaw + ahead - st.plantedYaw));
             boolean yawTrigger = yawErr > STEP_TRIGGER_YAW
@@ -429,7 +453,7 @@ final class FootGaitCoordinator {
                     || predictedError > STEP_TRIGGER_YAW && yawErr > SETTLE_YAW_DEADZONE;
             boolean settleTrigger = !wasTurning && st.needsSettle
                     && (posErr > settleDist || yawErr > SETTLE_YAW_DEADZONE);
-            if (!overReach && !posTrigger && !yawTrigger && !settleTrigger) {
+            if (!overReach && !posTrigger && !yawTrigger && !settleTrigger && !(excess > 0 && posErr > settleDist)) {
                 if (!wasTurning && st.needsSettle) st.needsSettle = false;
                 continue;
             }
@@ -444,7 +468,9 @@ final class FootGaitCoordinator {
                 if (requestedError > STEP_TRIGGER_YAW) score += 0.25;
                 else if (i != lastSwungIndex) score += 0.05;
             }
-            if (score > bestScore) {
+            if (i == lastSwungIndex && plantedCount > 1) excess = 0;
+            if (bestScore < 1000 && (excess > worstExcess || excess == worstExcess && score > bestScore)) {
+                worstExcess = excess;
                 bestScore = score;
                 best = i;
             }

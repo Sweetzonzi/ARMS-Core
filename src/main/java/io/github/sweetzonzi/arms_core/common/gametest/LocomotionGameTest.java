@@ -218,7 +218,7 @@ public final class LocomotionGameTest {
                 }
                 var feet = control.getLocomotion().footSamples();
                 if (ankles.size() != 2 || feet.size() != 2 || feet.stream().anyMatch(foot ->
-                        (foot.radius() > 0f) != drive || foot.status() == null || foot.jointWeight() != 1f)) {
+                        foot.wheel() != drive || foot.status() == null || foot.jointWeight() != 1f)) {
                     throw new AssertionError("支撑末端未按模式绑定 " + feet);
                 }
                 // DRIVE 三个片段的收脚位移均为 [0, 9, -3]，模型比例 0.7，安装帧 Z 反向。

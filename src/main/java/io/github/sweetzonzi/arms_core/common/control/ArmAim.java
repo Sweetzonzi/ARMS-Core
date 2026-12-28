@@ -1,7 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
 import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
-import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
 import cn.solarmoon.spark_core.util.SparkMathKt;
 import com.jme3.math.Quaternion;
 import com.simsilica.mathd.Vec3d;
@@ -41,7 +40,6 @@ public final class ArmAim {
     private final Vec3d position = new Vec3d();
     private final Quaternion rotation = new Quaternion();
     private final Vector3f target = new Vector3f();
-    private final IKTarget fullWeight = new IKTarget(target, null, 1f, 0f);
     private ArmAimPose pose;
     private AssemblyIK.Chain chain;
     private SubPart base;
@@ -171,16 +169,14 @@ public final class ArmAim {
         target.set((float) (point.x - position.x), (float) (point.y - position.y), (float) (point.z - position.z));
         SparkMathKt.toQuaternionf(rotation).transformInverse(target);
         if (pose != null) {
-            var goal = pose.aim(rig, binding, target, weight);
-            if (goal == null) release();
-            else rig.submit(binding, goal);
+            if (!pose.aim(rig, binding, target, weight)) release();
             return;
         }
         if (!limitReach(target, chain.origin(), chain.length() * config.reach())) {
             release();
             return;
         }
-        rig.submit(binding, weight == 1f ? fullWeight : new IKTarget(target, null, weight, 0f));
+        rig.submitPosition(binding, target, weight);
     }
 
     /** 近处保留目标深度，远处按肩到命中点的方向限制伸臂距离。 */

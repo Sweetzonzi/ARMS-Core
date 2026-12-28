@@ -91,16 +91,30 @@ public final class GaitAnalysis {
         int n = along.length;
         if (n < 4 || soleClearance.length != n || !Float.isFinite(period) || period <= 0f) return List.of();
         int gap = -1;
+        boolean[] contact = new boolean[n];
         for (int i = 0; i < n; i++) {
             if (!Float.isFinite(along[i]) || !Float.isFinite(soleClearance[i])) return List.of();
-            if (!isCandidate(along, soleClearance, i)) gap = i;
+            contact[i] = isCandidate(along, soleClearance, i);
+            if (!retracting(along, i)) gap = i;
         }
         if (gap < 0) return List.of();
+        // 每帧的相对净空由两只脚的最低点作差。两端各有一个接触容差时，
+        // 同一次连续回撤中可能短暂越过单侧容差。只填充两端均有支撑证据的间隙。
+        int previous = -1;
+        for (int step = 1; step <= n; step++) {
+            int i = (gap + step) % n;
+            if (!retracting(along, i) || soleClearance[i] > 2 * MAX_STANCE_CLEARANCE) previous = -1;
+            if (!contact[i]) continue;
+            if (previous >= 0) {
+                for (int j = previous + 1; j < step; j++) contact[(gap + j) % n] = true;
+            }
+            previous = step;
+        }
         var result = new ArrayList<Stance>();
         int length = 0;
         for (int step = 1; step <= n; step++) {
             int i = (gap + step) % n;
-            if (isCandidate(along, soleClearance, i)) {
+            if (contact[i]) {
                 length++;
                 continue;
             }
@@ -124,7 +138,11 @@ public final class GaitAnalysis {
     }
 
     private static boolean isCandidate(float[] along, float[] soleClearance, int i) {
+        return soleClearance[i] <= MAX_STANCE_CLEARANCE && retracting(along, i);
+    }
+
+    private static boolean retracting(float[] along, int i) {
         int n = along.length;
-        return soleClearance[i] <= MAX_STANCE_CLEARANCE && along[(i + n - 1) % n] > along[(i + 1) % n];
+        return along[(i + n - 1) % n] > along[(i + 1) % n];
     }
 }

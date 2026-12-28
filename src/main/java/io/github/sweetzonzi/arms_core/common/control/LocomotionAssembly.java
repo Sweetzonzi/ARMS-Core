@@ -44,6 +44,7 @@ import java.util.UUID;
  */
 public final class LocomotionAssembly {
     private static final class Node {
+        SupportShape walkShape;
         final SubPart subPart;
         final Matrix4f pose = new Matrix4f();
         final GravityLoad gravity = new GravityLoad();
@@ -85,7 +86,33 @@ public final class LocomotionAssembly {
     }
 
     /** 球心或盒顶点，坐标已转换到 SubPart 质心系。盒顶点只在绑定时展开。 */
-    record SupportShape(Vector3f[] points, float radius) {
+    record SupportShape(Vector3f[] points, float radius, org.joml.Vector3fc wheelAxis, float treadWidth) {
+        SupportShape(Vector3f[] points, float radius) {
+            this(points, radius, null, 0);
+        }
+
+        /** 固定接触盒以中性位朝下的面为切面。真实盒仍供碰撞和站高检测。 */
+        SupportShape inscribedBall(Matrix4f neutral) {
+            if (points.length != 8) return this;
+            Vector3f normal = new Vector3f();
+            float radius = Float.POSITIVE_INFINITY, alignment = 0, depth = 0;
+            for (int i = 1; i <= 4; i <<= 1) {
+                var axis = points[i].subtract(points[0]);
+                float half = axis.length() * .5f;
+                if (!(half > 0)) return this;
+                radius = Math.min(half, radius);
+                axis.multLocal(.5f / half);
+                float y = neutral.m01() * axis.x + neutral.m11() * axis.y + neutral.m21() * axis.z;
+                if (Math.abs(y) > alignment) {
+                    alignment = Math.abs(y);
+                    normal.set(axis).multLocal(Math.signum(y));
+                    depth = half;
+                }
+            }
+            var center = points[0].add(points[7]).multLocal(.5f).addLocal(normal.mult(radius - depth));
+            return new SupportShape(new Vector3f[]{center}, radius);
+        }
+
         static SupportShape from(ChildCollisionShape child, float wheelRadius) {
             var center = child.copyOffset(null);
             if (wheelRadius > 0f) return new SupportShape(new Vector3f[]{center}, wheelRadius);
@@ -129,7 +156,12 @@ public final class LocomotionAssembly {
         }
     }
 
-    private record Support(Node node, int modes, SupportShape shape, HitBox hitBox) {}
+    private record Support(Node node, int modes, SupportShape shape, HitBox hitBox) {
+        SupportShape heightShape(LocomotionMode mode) {
+            // WALK 的根标高、标定和 IK 使用同一接触几何。碰撞与诊断保留原形状。
+            return mode == LocomotionMode.WALK && node.walkShape != null ? node.walkShape : shape;
+        }
+    }
 
     /** 物理线程按需采集。基础、目标、解算和物理末端均为世界坐标，轮足使用轮心。 */
     public record FootSample(String name, float weight, float jointWeight,
@@ -137,6 +169,8 @@ public final class LocomotionAssembly {
                              float baseY, float targetY,
                              float solvedX, float solvedY, float solvedZ,
                              float physicalX, float physicalY, float physicalZ,
+                             boolean wheel, int prefix, int groups, float linearError, float angularError, float tangentError,
+                             float physicalBottom, float solvedBottom,
                              float radius, boolean locked) {}
 
     public List<FootSample> footSamples() {
@@ -314,12 +348,7 @@ public final class LocomotionAssembly {
         for (var foot : walkFeet) {
             var chain = foot.ik.bindChain(false);
             if (chain == null) continue;
-            var shapes = new ArrayList<SupportShape>();
-            for (var support : supports) {
-                if (support.node == foot.support.node && LocomotionMode.WALK.availableIn(support.modes)) {
-                    shapes.add(support.shape);
-                }
-            }
+            var shapes = List.of(foot.ik.supportShape());
             legs.add(new WalkCycleLoader.Leg(foot.ik, chain, foot.support.node.subPart, shapes));
         }
         if (legs.isEmpty()) return FrameGaitData.EMPTY;
@@ -438,7 +467,10 @@ public final class LocomotionAssembly {
             }
             var foot = bindFoot(tree, legRoot, soles);
             var wheel = wheels.equals(soles) ? foot : bindFoot(tree, legRoot, wheels);
-            if (foot != null) walkFeet.add(foot);
+            if (foot != null) {
+                walkFeet.add(foot);
+                foot.support.node.walkShape = foot.ik.supportShape();
+            }
             if (wheel != null) driveFeet.add(wheel);
         }
         fallback = declared ? List.of() : List.copyOf(legacyLegs);
@@ -460,6 +492,12 @@ public final class LocomotionAssembly {
             if (!name.equals(part.attr.getHitBoxName(id))) continue;
             if (wheel && !part.isWheelSurface(id)) continue;
             var geometry = SupportShape.from(child, wheel ? part.getWheelRadius(id) : 0f);
+            if (wheel) {
+                var axis = part.attr.wheelAxes.get(id);
+                if (axis == null) ARMS.LOGGER.warn("轮足 {} 缺少几何轴 {}，仅控制轮心", name, id);
+                geometry = new SupportShape(geometry.points(), geometry.radius(), axis,
+                        2f * part.attr.wheelHalfWidths.getOrDefault(id, 0f));
+            }
             var bound = new Support(node, mask, geometry, part.getHitBox(id));
             supports.add(bound);
             if (LocomotionMode.WALK.availableIn(mask)) soles.add(bound);
@@ -471,13 +509,12 @@ public final class LocomotionAssembly {
     /** 每个模式独立选择一个落点。同一命中箱的多个盒共用最低盒的底面中心，滚轮取轮心。 */
     private @Nullable Foot bindFoot(JointGraph.Tree tree, Node legRoot, List<Support> contacts) {
         if (contacts.isEmpty()) return null;
-        initialPose.identity();
         var lowest = contacts.getFirst();
-        for (int i = 1; i < contacts.size(); i++) {
-            var other = contacts.get(i);
-            // 同一模式有多个独立落点时，保留支撑几何和驱动力，无法确定唯一 IK 目标。
-            if (other.hitBox != lowest.hitBox) return null;
-            if (other.shape.lowestY(initialPose) < lowest.shape.lowestY(initialPose)) lowest = other;
+        for (var contact : contacts) {
+            if (contact.hitBox != lowest.hitBox || contact.node != lowest.node) {
+                ARMS.LOGGER.warn("同一腿有多个独立支撑位置 {} 和 {}，跳过足端绑定", lowest.hitBox, contact.hitBox);
+                return null;
+            }
         }
         // 由装配路径确定驱动髋。两端都可核实挂点方向，实际关节及驱动状态由服务端绑定 IK 时验证。
         var end = lowest.node.subPart;
@@ -486,12 +523,32 @@ public final class LocomotionAssembly {
         for (var link : path) {
             if (!link.fromA() || link.incoming.drive() == null || link.part.part != end.part) return null;
         }
-        var points = lowest.shape.points;
+        var hip = path.getFirst().incoming.drive();
+        var ik = end.part.assembly.getSubsystemController().ik();
         var tip = new org.joml.Vector3f();
+        var chain = ik.bindAnimation(hip, end, tip);
+        if (chain == null) return null;
+        initialPose.identity();
+        chain.composeAnimation(initialPose, (part, bone) -> null);
+        for (var contact : contacts) {
+            if (contact.shape.lowestY(initialPose) < lowest.shape.lowestY(initialPose)) lowest = contact;
+        }
+        int rotations = 0;
+        for (int i = 0; i < path.size(); i++) if (chain.canRotate(i)) rotations++;
+        boolean independent = rotations >= 3 && chain.canRotate(path.size() - 1);
+        var shape = independent ? lowest.shape : lowest.shape.inscribedBall(initialPose);
+        var points = shape.points;
         for (var point : points) tip.add(point.x, point.y, point.z);
         tip.div(points.length);
-        if (points.length > 1) tip.y = lowest.shape.lowestY(initialPose);
-        return new Foot(lowest, new LegIk(path.getFirst().incoming.drive(), end, tip, lowest.shape));
+        if (points.length > 1) {
+            // 脚掌局部支点固定在底面中心，最低角点可随姿态切换。
+            var face = shape.inscribedBall(initialPose);
+            var center = face.points[0];
+            var up = initialPose.getUnnormalizedRotation(new org.joml.Quaternionf());
+            LegIk.levelSole(up, shape);
+            up.transformInverse(tip.set(0, -face.radius, 0)).add(center.x, center.y, center.z);
+        }
+        return new Foot(lowest, new LegIk(hip, end, tip, shape, lowest.shape));
     }
 
     boolean hasFeet() { return !walkFeet.isEmpty() || !driveFeet.isEmpty(); }
@@ -832,7 +889,7 @@ public final class LocomotionAssembly {
         for (var support : supports) {
             if (!mode.availableIn(support.modes) || !support.node.connected) continue;
             var pose = sample(support.node, basePose);
-            if (pose != null) lowest = Math.min(lowest, support.shape.lowestY(pose));
+            if (pose != null) lowest = Math.min(lowest, support.heightShape(mode).lowestY(pose));
         }
         return Float.isFinite(lowest) ? -halfHeight - lowest : Float.NaN;
     }
@@ -856,7 +913,7 @@ public final class LocomotionAssembly {
             Quaternion rotation = actual.getRotation();
             initialPose.translationRotate(translation.x, translation.y, translation.z,
                     rotation.getX(), rotation.getY(), rotation.getZ(), rotation.getW());
-            lowest = Math.min(lowest, support.shape.lowestY(initialPose));
+            lowest = Math.min(lowest, support.heightShape(mode).lowestY(initialPose));
         }
         if (!Float.isFinite(lowest)) return Float.NaN;
         float referenceY = root.subPart.body.getTransform(null).getTranslation().y;

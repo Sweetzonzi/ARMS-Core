@@ -66,7 +66,30 @@ final class GroundProbe {
     private final List<PhysicsRayTestResult> footHits = new ArrayList<>();
     private final Vector3f footStart = new Vector3f();
     private final Vector3f footEnd = new Vector3f();
+    // PhysicsRayTestResult.normal 按 physics-space 返回，方法名里的 Local 不表示物体局部坐标。
     private final Vector3f footNormal = new Vector3f();
+    private final Vector3f centerNormal = new Vector3f(), frontNormal = new Vector3f();
+    private final Vector3f rollingNormal = new Vector3f();
+
+    /** 同一个采样点的高程、外法线和有效性。每条腿持有一份，后续探测不会覆盖它。 */
+    static final class Surface {
+        double x, z;
+        float y = Float.NaN;
+        final org.joml.Vector3f normal = new org.joml.Vector3f();
+
+        void set(double x, float y, double z, Vector3f n) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            if (Float.isFinite(y) && n.y >= NORMAL_THRESHOLD) normal.set(n.x, n.y, n.z).normalize();
+            else normal.zero();
+        }
+        boolean valid() { return Float.isFinite(y) && normal.y > 0; }
+    }
+
+    void snapshot(Surface out, double x, float height, double z) {
+        out.set(x, height, z, footNormal);
+    }
 
     /** 单脚只认可中央支撑面邻近的静态踏面。射线遇到不合格的首个地形面时不能穿透取下一层。 */
     float footSurface(PhysicsSpace space, float x, float z, float ground, float range) {
@@ -101,12 +124,17 @@ final class GroundProbe {
     float wheelSurface(PhysicsSpace space, float x, float z, float ground, float range,
                        float radius, float dx, float dz) {
         float best = footSurface(space, x, z, ground, range) + radius;
+        rollingNormal.set(footNormal);
         float s = 0.8f * radius;
         for (int sign = -1; sign <= 1; sign += 2) {
             float y = footSurface(space, x + sign * dx * s, z + sign * dz * s, ground, range);
             float candidate = y + 0.6f * radius;
-            if (Float.isFinite(candidate) && (!Float.isFinite(best) || candidate > best)) best = candidate;
+            if (Float.isFinite(candidate) && (!Float.isFinite(best) || candidate > best)) {
+                best = candidate;
+                rollingNormal.set(footNormal);
+            }
         }
+        footNormal.set(rollingNormal);
         return best;
     }
 
@@ -123,9 +151,14 @@ final class GroundProbe {
                            float ceilingBaseY, float reach, float dx, float dz) {
         float center = footSurface(space, x, z, ground, range, ceilingBaseY);
         if (!(reach > EPSILON) || !(dx * dx + dz * dz > 1e-6f)) return center;
+        centerNormal.set(footNormal);
         float front = footSurface(space, x + dx * reach, z + dz * reach, ground, range, ceilingBaseY);
+        frontNormal.set(footNormal);
         float back = footSurface(space, x - dx * reach, z - dz * reach, ground, range, ceilingBaseY);
-        return selectPatchSurface(center, front, back);
+        float selected = selectPatchSurface(center, front, back);
+        if (selected == center) footNormal.set(centerNormal);
+        else if (selected == front) footNormal.set(frontNormal);
+        return selected;
     }
 
     /**

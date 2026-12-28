@@ -302,6 +302,28 @@ final class WalkStepPlan {
         return Math.max(reach * reach - height * height, tolerance * tolerance);
     }
 
+    /** 按交接时的髋位置计算伸展缺口。脚掌按落向反算踝点，球足直接检查球心。 */
+    double supportExcess(FootInput in, FootState st, float time) {
+        float turn = turnAhead(time);
+        trajectory().sample(originTime + time);
+        double x = in.hipX - rootX, z = in.hipZ - rootZ;
+        double dx = rootX + Math.cos(turn)*x - Math.sin(turn)*z + path.offsetX - originX - st.targetX;
+        double dz = rootZ + Math.sin(turn)*x + Math.cos(turn)*z + path.offsetZ - originZ - st.targetZ;
+        return extension(in, dx, in.hipY - st.targetTipY, dz, st.plantedYaw);
+    }
+
+    static double extension(FootInput in, double dx, double dy, double dz, float heading) {
+        double reach = in.chainLength;
+        if (in.proximalReach > 0 && Float.isFinite(heading)) {
+            double cos = Math.cos(heading), sin = Math.sin(heading);
+            dx += cos * in.ankleX - sin * in.ankleZ;
+            dy -= in.ankleY;
+            dz += sin * in.ankleX + cos * in.ankleZ;
+            reach = in.proximalReach;
+        }
+        return Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) - reach - GroundProbe.EPSILON);
+    }
+
     private boolean canHold(FootInput in, FootState st, float time, double budget) {
         float turn = turnAhead(time);
         if (Math.abs(wrapAngle(yaw + turn - st.plantedYaw)) > STEP_TRIGGER_YAW) return false;
@@ -310,7 +332,8 @@ final class WalkStepPlan {
         double x = in.hipX - rootX, z = in.hipZ - rootZ;
         double dx = rootX + cos * x - sin * z + path.offsetX - originX - st.targetX;
         double dz = rootZ + sin * x + cos * z + path.offsetZ - originZ - st.targetZ;
-        return dx * dx + dz * dz <= budget;
+        return dx * dx + dz * dz <= budget && (in.proximalReach <= 0 ||
+                extension(in, dx, in.hipY - st.targetTipY, dz, st.plantedYaw) <= 0);
     }
 
     void prepareTiming() {
@@ -408,6 +431,24 @@ final class WalkStepPlan {
         }
         goalX = rootX + offsetX;
         goalZ = rootZ + offsetZ;
+        if (!travel && in.proximalReach > 0) {
+            // 只调整未锁定的候选落点。先消耗预转量，再让低优先级足掌姿态退让。
+            double height = in.hipY - (st.startGroundY + in.tipAboveSole);
+            if (extension(in, landingHipX - goalX, height, landingHipZ - goalZ, goalYaw) > 0) {
+                float lo = 0, hi = 1;
+                for (int i = 0; i < 10; i++) {
+                    float mid = (lo + hi) * .5f;
+                    float angle = yaw + arrival + mid * (turn - arrival);
+                    double cx = rootX + rootDx - Math.cos(angle)*x + Math.sin(angle)*z;
+                    double cz = rootZ + rootDz - Math.sin(angle)*x - Math.cos(angle)*z;
+                    if (extension(in, landingHipX - cx, height, landingHipZ - cz, angle) > 0) hi = mid;
+                    else lo = mid;
+                }
+                goalYaw = wrapAngle(yaw + arrival + lo * (turn - arrival));
+                goalX = rootX + rootDx - Math.cos(goalYaw)*x + Math.sin(goalYaw)*z;
+                goalZ = rootZ + rootDz - Math.sin(goalYaw)*x - Math.cos(goalYaw)*z;
+            }
+        }
         if (authored && speed > 1e-4f) {
             // 在预计触地髋位的可达球内，为支撑高度和横向站距留出行程。
             // 只缩短纵向前伸，保留触地前整个根位移，踏面由协调器随后复核。

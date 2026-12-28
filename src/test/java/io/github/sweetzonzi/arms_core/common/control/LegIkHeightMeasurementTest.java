@@ -8,7 +8,6 @@ import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
 import cn.solarmoon.spark_core.animation.skeleton.SkeletonNode;
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKChain;
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKStatus;
-import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Tag;
@@ -41,7 +40,7 @@ class LegIkHeightMeasurementTest {
                     new Matrix4f().translation(0, -0.5f, 0))
     )));
     private final SkeletonAnchor foot = new SkeletonAnchor(2, new Matrix4f().translation(0, -0.5f, 0));
-    private final IKChain chain = rig.bind(foot, 1, true);
+    private final IKChain chain = rig.bind(foot, 1);
 
     private record Sample(float signedY, float goalError, float requestedError, IKStatus status) {}
 
@@ -52,7 +51,7 @@ class LegIkHeightMeasurementTest {
         base.compose(1);
         base.coordinates(2)[0] = (float) Math.toRadians(-60);
         base.compose(2);
-        rig.submit(chain, new IKTarget(new Vector3f(0, localY, 0), null, weight, 0));
+        rig.submitPosition(chain, new Vector3f(0, localY, 0), weight);
         rig.solve();
         var result = rig.result(chain);
         assertEquals(-REST, base.anchor(foot, new Matrix4f()).m31(), 1e-6f);

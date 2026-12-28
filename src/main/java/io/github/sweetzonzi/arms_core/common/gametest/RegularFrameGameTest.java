@@ -3,7 +3,6 @@ package io.github.sweetzonzi.arms_core.common.gametest;
 import cn.solarmoon.spark_core.animation.anim.AnimInstance;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
 import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
-import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.gas.GameplayTagContainer;
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
@@ -966,8 +965,8 @@ public final class RegularFrameGameTest {
                 }
                 for (int step = 0; step < 3; step++) {
                     controller.prePhysicsTick();
-                    if (step == 0) first.submit(new IKTarget(new org.joml.Vector3f(first.origin()).add(0, -.1f, -.25f)));
-                    if (step < 2) second.submit(new IKTarget(new org.joml.Vector3f(second.origin()).add(0, -.1f, -.25f)));
+                    if (step == 0) first.submitPosition(new org.joml.Vector3f(first.origin()).add(0, -.1f, -.25f));
+                    if (step < 2) second.submitPosition(new org.joml.Vector3f(second.origin()).add(0, -.1f, -.25f));
                     var torso = core.getCorePart().getAnimController();
                     if (torso.getRequireFullPose() != (step < 2)) throw new AssertionError("躯干采样请求错误");
                     core.getPartMap().values().forEach(AbstractPart::onPrePhysicsTick);
@@ -1040,14 +1039,15 @@ public final class RegularFrameGameTest {
                 var arm = Objects.requireNonNull(first.binding());
                 var other = Objects.requireNonNull(second.binding());
                 var orientation = other.getEffector().getLocal().getNormalizedRotation(new Quaternionf());
-                if (!arm.getPositionOnly() || other.getPositionOnly() || Math.abs(orientation.dot(local)) < .99999f) {
-                    throw new AssertionError("混合绑定丢失定位模式或局部朝向");
+                if (Math.abs(arm.getEffector().getLocal().getNormalizedRotation(new Quaternionf()).w) < .99999f
+                        || Math.abs(orientation.dot(local)) < .99999f) {
+                    throw new AssertionError("混合绑定丢失默认或显式局部朝向");
                 }
                 int tip = arm.getEffector().getNode();
                 base.set(rig.getBasePose().global(tip));
                 float before = left.animationTarget(3);
                 if (step == 0) {
-                    rig.submit(arm, new IKTarget(new org.joml.Vector3f(first.origin()).add(0, -.1f, -.25f)));
+                    rig.submitPosition(arm, new org.joml.Vector3f(first.origin()).add(0, -.1f, -.25f));
                     rig.solve();
                 }
                 if (!base.equals(rig.getBasePose().global(tip))

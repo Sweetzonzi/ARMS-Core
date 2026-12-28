@@ -323,7 +323,10 @@ public final class MechaTelemetry {
             append(session.physics, wall, nanos, core.getLevel().getGameTime(), step, session.side, "post",
                     core.getAssemblyId(), "foot_post", foot.name(),
                     new Vector3f(foot.physicalX(), foot.physicalY(), foot.physicalZ()), null, null, null,
-                    Boolean.toString(foot.locked()), format(foot.radius()), "", "", "physics_step=" + step);
+                    Boolean.toString(foot.locked()), format(foot.radius()), "", "", "physics_step=" + step
+                            + " prefix=" + foot.prefix() + "/" + foot.groups()
+                            + " linear=" + foot.linearError() + " tangent=" + foot.tangentError() + " angular=" + foot.angularError()
+                            + " physical_bottom=" + foot.physicalBottom() + " solved_bottom=" + foot.solvedBottom());
         }
     }
 

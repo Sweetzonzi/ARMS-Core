@@ -2,7 +2,6 @@ package io.github.sweetzonzi.arms_core.common.control;
 
 import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance;
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKChain;
-import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Quaternionf;
@@ -33,8 +32,6 @@ final class ArmAimPose {
     private float bend;
     private final Quaternionf orientation = new Quaternionf();
     private final Vector3f elbowPoint = new Vector3f();
-    private final IKTarget pose = new IKTarget(elbowPoint, orientation);
-    private final IKTarget rotation = new IKTarget(null, orientation);
     private final Vector3f ray = new Vector3f();
     private final Vector3f offset = new Vector3f();
     private final Vector3f angles = new Vector3f();
@@ -87,11 +84,10 @@ final class ArmAimPose {
         return true;
     }
 
-    @Nullable
-    IKTarget aim(SkeletonInstance rig, IKChain binding, Vector3fc point, float weight) {
-        if (binding != bound && !prepare(rig, binding)) return null;
+    boolean aim(SkeletonInstance rig, IKChain binding, Vector3fc point, float weight) {
+        if (binding != bound && !prepare(rig, binding)) return false;
         ray.set(point).sub(chain.origin());
-        if (!Float.isFinite(ray.lengthSquared()) || ray.lengthSquared() < 1e-12f) return null;
+        if (!Float.isFinite(ray.lengthSquared()) || ray.lengthSquared() < 1e-12f) return false;
         // 肩俯仰触限时在伸直与偏好角之间找可用的最大屈曲量。
         boolean paired = place(bend);
         if (!paired && place(0f)) {
@@ -107,12 +103,13 @@ final class ArmAimPose {
             // 近点落在臂内或姿态受限时，只给朝向。枪口随当前基础姿态移动。
             rig.getBasePose().global(binding.getEffector().getNode()).transformPosition(muzzle, offset);
             ray.set(point).sub(offset);
-            if (ray.lengthSquared() < 1e-12f) return null;
+            if (ray.lengthSquared() < 1e-12f) return false;
             orientation.rotationTo(neutral.transform(offset.set(0, 0, -1)), ray).mul(neutral).normalize();
         }
-        if (!orientation.isFinite()) return null;
-        if (weight == 1f) return paired ? pose : rotation;
-        return new IKTarget(paired ? elbowPoint : null, orientation, weight, weight);
+        if (!orientation.isFinite()) return false;
+        if (paired) rig.submitPose(binding, elbowPoint, orientation, weight);
+        else rig.submitRotation(binding, orientation, weight);
+        return true;
     }
 
     /** 给定肘的 XR 坐标，在炮口系解射线与以肩为心、目标距离为半径的球的交点。 */

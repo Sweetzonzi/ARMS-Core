@@ -1195,7 +1195,7 @@ public final class WalkCycleGameTest {
                     frame + " 自然速度应正且随步态单调递增：" + walkSpeed + "/" + runSpeed + "/" + sprintSpeed);
             cycles.forEach((name, cycle) -> {
                 helper.assertTrue(cycle.playbackRate(0) == 0.35f && cycle.playbackRate(cycle.naturalSpeed()) == 1f
-                        && cycle.playbackRate(3 * cycle.naturalSpeed()) == 2f, name + " 播放倍率或限幅异常");
+                        && cycle.playbackRate(3.0 * cycle.naturalSpeed()) == 2f, name + " 播放倍率或限幅异常");
                 var feet = cycle.feet();
                 helper.assertTrue(feet.size() == 2 && !feet.getFirst().hip().equals(feet.getLast().hip()),
                         name + " 缺少独立双脚");

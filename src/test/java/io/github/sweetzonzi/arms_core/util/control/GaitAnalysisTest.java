@@ -86,4 +86,14 @@ class GaitAnalysisTest {
         heights[4] = Float.NaN;
         assertNull(GaitAnalysis.findStance(ALONG, heights, 1f));
     }
+
+    @Test
+    void sameRetractionAcrossSmallClearanceGapIsOneStep() {
+        float[] along = {5, 4, 3, 2, 1, 0, -1, -2, -3, 0, 3};
+        float[] clearance = new float[along.length];
+        clearance[4] = .017f;
+        assertEquals(1, GaitAnalysis.findStances(along, clearance, 1f).size());
+        clearance[4] = .05f;
+        assertEquals(2, GaitAnalysis.findStances(along, clearance, 1f).size());
+    }
 }
