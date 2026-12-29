@@ -30,6 +30,7 @@ import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSu
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.dynamic_attr.AbstractSubsystemAttr;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.static_attr.ViewpointTargeting;
 import io.github.sweetzonzi.machine_max.common.mech.target.EntityTarget;
+import io.github.sweetzonzi.machine_max.common.mech.target.PositionTarget;
 import io.github.sweetzonzi.machine_max.common.mech.target.Target;
 import io.github.sweetzonzi.machine_max.common.mech.target.TargetIdentity;
 import io.github.sweetzonzi.machine_max.common.registry.MMEntityDataSerializers;
@@ -44,6 +45,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -689,8 +691,13 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
      */
     private void publishWeaponSignals(Player executor) {
         Vec3 eye = executor.getEyePosition();
-        Vec3 aimPoint = ArmAim.trace(executor, eye, eye.add(weaponLook.scale(ArmAim.VIEW_RANGE))).getLocation();
+        HitResult hit = ArmAim.trace(executor, eye, eye.add(weaponLook.scale(ArmAim.VIEW_RANGE)));
+        Vec3 aimPoint = hit.getLocation();
         Target target = isWeaponTrackingEnabled() ? targetLock.target() : null;
+        // 服务端把这条手瞄射线实际命中的表面交给导引头。瞄空时的射程末端只供指向。
+        if (target == null && !getLevel().isClientSide() && hit.getType() != HitResult.Type.MISS) {
+            target = new PositionTarget(aimPoint);
+        }
         AimInputSignal.Origin origin = new AimInputSignal.Origin(
                 weaponSourceRevision, executor, null, true, false);
         AimInputSignal base = new AimInputSignal(aimPoint, Vec2.ZERO, AimTargetState.Mode.WORLD,

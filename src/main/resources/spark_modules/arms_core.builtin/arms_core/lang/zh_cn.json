@@ -1,5 +1,5 @@
 {
-  "arms_core.regular_pod_marker": "右肩曳光测试弹",
+  "arms_core.regular_pod_missile": "右肩微型导弹",
   "subsystem.arms_core.right_pod_controller": "右肩导弹巢",
   "subsystem.arms_core.right_pod_loader": "右肩装弹机",
   "subsystem.arms_core.right_pod_rack": "右肩弹仓",

@@ -1,0 +1,57 @@
+{
+  "type": "ballistic",
+  "tags": ["arms_core:cartridge/regular_pod"],
+  "max_lifetime": 5.5,
+  "bullet_num": 1,
+  "external": {
+    "mass": 0.15,
+    "gravity_factor": 0,
+    "drag_factor": 0,
+    "caliber": 16,
+    "base_velocity": 96,
+    "base_accuracy_mil": 0
+  },
+  "terminal": {
+    "damage_type": "machine_max:blast",
+    "base_penetration": 4,
+    "base_damage": 9,
+    "penetration_velocity_coefficient": 0,
+    "damage_velocity_coefficient": 0,
+    "block_damage_factor": 0
+  },
+  "seeker": { "type": "machine_max:ideal" },
+  "guidance": {
+    "type": "machine_max:pure_pursuit",
+    "turn_gain": 9,
+    "limits": {
+      "structural_limit_g": 16,
+      "lift_coefficient_max": 2,
+      "reference_area": 0.006,
+      "induced_drag_coefficient": 0,
+      "max_turn_rate_dps": 225
+    }
+  },
+  "warheads": [
+    {
+      "type": "machine_max:blast",
+      "base_penetration": 5,
+      "base_damage": 10,
+      "base_impulse": 45,
+      "near_radius": 0.65,
+      "max_radius": 2.25,
+      "front_speed": 20,
+      "destroy_blocks": false,
+      "block_damage_factor": 0,
+      "causes_fire": false,
+      "particles": ["machine_max:blast_small"]
+    }
+  ],
+  "visual": {
+    "tracer_color": [255, 184, 72],
+    "tracer_alpha": 255,
+    "tracer_light_intensity": 6,
+    "tracer_light_near_radius": 0.3,
+    "muzzle_flash": { "intensity": 6 },
+    "trail_particles": ["arms_core:regular_pod_trail"]
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "arms_core.regular_pod_marker": "Right Pod Test Tracer",
+  "arms_core.regular_pod_missile": "Right Pod Micro Missile",
   "subsystem.arms_core.right_pod_controller": "Right Missile Pod",
   "subsystem.arms_core.right_pod_loader": "Right Pod Loader",
   "subsystem.arms_core.right_pod_rack": "Right Pod Magazine",

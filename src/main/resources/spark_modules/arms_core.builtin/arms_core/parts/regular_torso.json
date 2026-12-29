@@ -407,7 +407,7 @@
             "definition": "arms_core:right_pod_rack",
             "belt_definition": {
               "label": "POD-T",
-              "pattern": [{ "ammo": "arms_core:regular_pod_marker", "count": 1 }],
+              "pattern": [{ "ammo": "arms_core:regular_pod_missile", "count": 1 }],
               "length": 1
             },
             "ammo_discovery_inputs": ["ammo_right_pod"]

@@ -10,28 +10,41 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.ArmAim;
 import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
+import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
 import io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection;
+import io.github.sweetzonzi.machine_max.common.mech.projectile.BallisticProjectile;
+import io.github.sweetzonzi.machine_max.common.mech.projectile.type.BallisticProjectileType;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.AmmoLoaderSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.LauncherSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.RegenAmmoRackSubsystem;
+import io.github.sweetzonzi.machine_max.common.mech.target.EntityTarget;
+import io.github.sweetzonzi.machine_max.common.mech.target.TargetIdentity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 /** 在真实四槽输入、供弹、主线程扣弹与物理出膛之间核对两种共用胸部的机体。 */
 @GameTestHolder(ARMS.MOD_ID)
@@ -54,8 +67,17 @@ public final class RightPodGameTest {
     private static void verify(GameTestHelper helper, String frameName, int x) {
         var level = helper.getLevel();
         var chunk = new ChunkPos(x >> 4, 12 >> 4);
-        boolean wasForced = level.getForcedChunks().contains(chunk.toLong());
-        level.setChunkForced(chunk.x, chunk.z, true);
+        var forced = new ArrayList<ChunkPos>();
+        for (int z = chunk.z; z <= (85 >> 4); z++) {
+            if (level.setChunkForced(chunk.x, z, true)) forced.add(new ChunkPos(chunk.x, z));
+        }
+        var ground = new BlockPos(x, 174, 49);
+        var saved = level.getBlockState(ground);
+        var point = Vec3.atBottomCenterOf(ground.above());
+        var seen = new HashSet<Integer>();
+        var golem = EntityType.IRON_GOLEM.create(level);
+        golem.setNoAi(true);
+        golem.setNoGravity(true);
         var frame = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frameName);
         var forward = new Vec3(0, 0, 1);
         var physics = SparkLevel.getPhysicsLevel(level);
@@ -126,7 +148,9 @@ public final class RightPodGameTest {
                         helper.assertTrue(tube.getRoutes().size() == 1 && route.transporter() == path.transporter()
                                         && route.provider() == path.provider() && route.provider() != gun.getRoutes().getFirst().provider(),
                                 "只允许从肩巢弹仓装填 " + id);
-                        helper.assertTrue(tube.getChamberedType().getRegistryKey().toString().equals("arms_core:regular_pod_marker")
+                        var missile = tube.getChamberedType();
+                        helper.assertTrue(missile.getRegistryKey().toString().equals("arms_core:regular_pod_missile")
+                                        && missile.getSeeker() == BallisticProjectileType.Seeker.IDEAL
                                         && !tube.canAccept(gun.getChamberedType()) && !gun.canAccept(tube.getChamberedType()),
                                 "肩弹与鹿弹应互斥 " + id);
                         var local = tube.getSubPart().getLocatorLocalTransform(tube.attr.locator);
@@ -147,7 +171,16 @@ public final class RightPodGameTest {
                             "垂直俯瞄超出肩站许可角，不得沿用主手容差");
                     press(helper, core, 0, forward);
                 })
-                .thenExecuteAfter(2, () -> press(helper, core, POD_MASK, forward))
+                .thenExecuteAfter(2, () -> {
+                    level.setBlockAndUpdate(ground, Blocks.STONE.defaultBlockState());
+                    var player = (Player) core.getHost().getHostEntity();
+                    Vec3 eye = player.getEyePosition();
+                    Vec3 direction = point.subtract(eye).normalize();
+                    var hit = ArmAim.trace(player, eye, eye.add(direction.scale(ArmAim.VIEW_RANGE)));
+                    helper.assertTrue(hit.getType() == HitResult.Type.BLOCK && hit.getLocation().distanceTo(point) < .01,
+                            "手瞄应命中地面标记 " + hit.getLocation());
+                    press(helper, core, POD_MASK, direction);
+                })
                 .thenWaitUntil(() -> helper.assertTrue(station.getAllBoundLaunchers().getFirst().getLastDischarge() != null,
                         "等待第一管真正出膛"))
                 .thenExecuteAfter(8, () -> {
@@ -155,10 +188,45 @@ public final class RightPodGameTest {
                     helper.assertTrue(tubes.stream().filter(t -> t.getLastDischarge() != null).count() == 1,
                             "按住第四槽不得连续轮射");
                     helper.assertTrue(!tubes.getFirst().hasRoundToFire(), "第一管应处于独立装填期");
-                    press(helper, core, 0, forward);
+                    press(helper, core, 0, forward.scale(-1));
                 });
 
-        for (int i = 1; i < TUBES; i++) {
+        // 第一管先向上离架，转移准星后应向地面固定点俯冲。
+        verifyFlight(helper, sequence, core, seen, () -> point);
+        Vec3 sky = new Vec3(0, 1, 0);
+        sequence.thenExecuteAfter(2, () -> press(helper, core, POD_MASK, sky))
+                .thenWaitUntil(() -> helper.assertTrue(station.getAllBoundLaunchers().get(1).getLastDischarge() != null,
+                        "等待第二管对空出膛"))
+                .thenExecute(() -> press(helper, core, 0, forward))
+                .thenIdle(4);
+        verifyFlight(helper, sequence, core, seen, () -> null);
+
+        // 第三管使用宿主的真实传感器锁定，目标在手瞄射程外，并在清锁后移位。
+        sequence.thenExecute(() -> {
+                    golem.setPos(x + 3, 184, 85);
+                    helper.assertTrue(level.addFreshEntity(golem), "加入远处活动目标");
+                    host.targetLock().lockTarget(TargetIdentity.of(EntityTarget.of(golem)));
+                    helper.assertTrue(host.targetLock().target() == EntityTarget.of(golem)
+                                    && golem.position().distanceTo(core.getHost().getHostEntity().position()) > ArmAim.VIEW_RANGE,
+                            "主锁应能取得手瞄射程外的目标");
+                    press(helper, core, POD_MASK, forward);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(station.getAllBoundLaunchers().get(2).getLastDischarge() != null,
+                        "等待第三管带锁出膛"))
+                .thenExecute(() -> {
+                    host.targetLock().clear();
+                    press(helper, core, 0, sky);
+                    golem.setPos(x + 9, 184, 85);
+                }).thenIdle(5);
+        verifyFlight(helper, sequence, core, seen, () -> golem.getBoundingBox().getCenter());
+        sequence.thenWaitUntil(() -> helper.assertTrue(golem.getHealth() < golem.getMaxHealth(),
+                        "第三枚应转弯并命中移位后的目标"))
+                .thenExecute(() -> {
+                    golem.discard();
+                    level.setBlockAndUpdate(ground, saved);
+                });
+
+        for (int i = 3; i < TUBES; i++) {
             int index = i;
             sequence.thenExecuteAfter(2, () -> press(helper, core, POD_MASK, forward))
                     .thenWaitUntil(() -> helper.assertTrue(station.getAllBoundLaunchers().get(index).getLastDischarge() != null,
@@ -192,12 +260,50 @@ public final class RightPodGameTest {
                     ArmsCore.bindHostOf(player, null);
                     if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
                     player.discard();
-                    if (!wasForced) level.setChunkForced(chunk.x, chunk.z, false);
+                    for (var pos : forced) level.setChunkForced(pos.x, pos.z, false);
                     physics.submitImmediateTask(PPhase.ALL, () -> {
                         if (floor.isInWorld()) physics.getWorld().removeCollisionObject(floor);
                         return null;
                     });
                 }).thenSucceed();
+    }
+
+    /** 物理步末的目标与飞行方向，只把值交给服务端断言。 */
+    private record Flight(Vec3 target, float up, float forward) {}
+
+    /** 在物理步末按弹丸身份检查本次新出膛的导弹，不跨步持有数组行号。 */
+    private static void verifyFlight(GameTestHelper helper, GameTestSequence sequence, ArmsCore core,
+                                     Set<Integer> seen, Supplier<Vec3> aim) {
+        var physics = SparkLevel.getPhysicsLevel(helper.getLevel());
+        var done = new CompletableFuture<Flight>();
+        sequence.thenExecute(() -> {
+            var shooter = core.getHost().getHostEntity();
+            var pm = ObjectManager.getOrCreateProjectileManager(helper.getLevel());
+            physics.submitImmediateTaskFuture(PPhase.POST, () -> {
+                for (int i = 0; i < pm.count; i++) {
+                    if (!(pm.getProjectile(pm.objId[i]) instanceof BallisticProjectile round)
+                            || round.getOwner() != shooter || !seen.add(pm.objId[i])) continue;
+                    Vec3 target = new Vec3(pm.targetX[i], pm.targetY[i], pm.targetZ[i]);
+                    done.complete(new Flight(target, pm.velY[i], pm.velZ[i]));
+                    return null;
+                }
+                return null;
+            }).whenComplete((ignored, error) -> {
+                if (error == null) done.complete(null);
+                else done.completeExceptionally(error);
+            });
+        }).thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待检查导弹飞行状态"))
+                .thenExecute(() -> {
+                    var flight = done.join();
+                    helper.assertTrue(flight != null, "未找到本次出膛的导弹");
+                    var expected = aim.get();
+                    if (expected == null) {
+                        helper.assertTrue(Double.isNaN(flight.target.x) && flight.up > 0, "瞄空应直出 " + flight);
+                    } else {
+                        helper.assertTrue(flight.target.distanceTo(expected) < .05 && flight.forward > 0,
+                                "导弹应转向 " + expected + "，实际 " + flight);
+                    }
+                });
     }
 
     private static void press(GameTestHelper helper, ArmsCore core, int mask, Vec3 look) {

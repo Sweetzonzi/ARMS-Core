@@ -1,6 +1,6 @@
 # regular 右肩导弹巢接入实施计划
 
-**状态**　2026-12-29，A0、A1 已接入，A2 至 A4 待实施。联调基线为 ARMS-Core（ARMS）`1f99a84` 与 Machine-Max（MM）`a4ee5dd76`。两种构型在战斗模式按 E 逐管单发，使用无制导、零伤害测试弹。长按 Tab 可查看右肩站和总弹量。
+**状态**　2026-12-29，A0 至 A2 已接入，A3、A4 待实施。`regular` 与 `regular_wheel` 在战斗模式按 E 逐管单发，使用理想导引头。长按 Tab 可查看右肩站和总弹量。A2 服务端验收见第 5 节，客户端画面记录属于 A1。
 
 **目标**　玩家用主手跟踪 A，同时按住右肩键扫入 B、C。松开后肩巢按序轮射，主手可以立即转向 D。已发导弹各自追踪本发目标。测试覆盖 `arms_core:regular` 与 `arms_core:regular_wheel`。
 
@@ -8,7 +8,7 @@
 
 ## 1. 交付边界和基线
 
-**射击调度。** MM 的 W1 用 K17 的 2A42 验证按站选档、动态调速和同步。右肩 A1 使用 W2 的 `PRESS` 单发和 MM 的轮射选管逻辑。共用躯干定义供两种构型安装，机体沿用四槽输入和主锁。
+**射击调度。** MM 的 W1 用 K17 的 2A42 验证按站选档、动态调速和同步。右肩 A1、A2 使用 W2 的 `PRESS` 单发和 MM 的轮射选管逻辑。共用躯干定义供两种构型安装，机体沿用四槽输入和主锁。
 
 | 依赖 | 本站消费的结果 |
 | --- | --- |
@@ -44,9 +44,9 @@
 | `regular` | 225 | 0.073 | 0.424 | 0.477 | 0.429 |
 | `regular_wheel` | 246 | 0.128 | 0.424 | 0.365 | 0.401 |
 
-**开火许可。** `fire_direction=local`、`fire_correction_max_angle=0` 固定管轴。肩站用 `aim_tolerance_deg=115`，按 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/LauncherSubsystem.java#isAimedAt` 逐管比较管轴和管口至目标的夹角。实机轮式驾驶中，向约 2.13 格外地面俯瞄时各管夹角在 126° 至 130° 之间，按 E 拒射。转向侧后上方，管轴夹角约 69° 时允许发射。这个角度只决定许可，测试弹始终沿管轴离架。
+**开火许可。** `fire_direction=local`、`fire_correction_max_angle=0` 固定管轴。肩站用 `aim_tolerance_deg=115`，按 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/LauncherSubsystem.java#isAimedAt` 逐管比较管轴和管口至目标的夹角。实机轮式驾驶中，向约 2.13 格外地面俯瞄时各管夹角在 126° 至 130° 之间，按 E 拒射。转向侧后上方，管轴夹角约 69° 时允许发射。这个角度只决定许可，导弹沿管轴离架，转向由飞行中的制导律控制。
 
-`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/LauncherSubsystem.java#registerSelfExclusion` 排除发射器所属 Part 的命中框，躯干以外的独立手臂仍参与碰撞。A2 接入自主弹时需按实际弹径和转弯轨迹复测。
+`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/subsystem/LauncherSubsystem.java#registerSelfExclusion` 排除发射器所属 Part 的命中框，躯干以外的独立手臂仍参与碰撞。A2 保持 16 mm 口径，两构型的对地、对空和带锁离架均按第 5 节实射。表中直线净距只适用于 A0 量测，运动中的全姿态转弯净距待客户端复核。
 
 ### 2.2 内容路径与接线
 
@@ -58,11 +58,15 @@
 | `subsystems/weapons/right_pod_launcher.json` | `machine_max:launcher`，只接本巢输出频道。每管独立 locator、膛室、冷却与装填。每管容纳一枚，额定 30 RPM，专用标签 `arms_core:cartridge/regular_pod`，各管按 `ammo_right_pod` 找装弹机 |
 | `subsystems/weapons/right_pod_loader.json` | 共用 `machine_max:ammo_loader`，`can_supply_multiple=true`，逐管并行装填，每管 2 秒，通过同一发现频道点名肩巢弹药架 |
 | `subsystems/weapons/right_pod_rack.json` | 独立 `machine_max:regen_ammo_rack`，安装侧 `belt_definition` 每份一枚。容量 32 枚，耗尽后延迟 1.5 秒，按 480 枚/分钟整批再生 4 秒。满载合计 32 枚在管、32 枚备弹 |
-| `projectiles/regular_pod_marker.json`、`particles/regular_pod_trail.particle.json` | A1 的 `arms_core:regular_pod_marker` 每发一枚，口径 16 mm、初速 24 格/秒、寿命 1.8 秒。无重力、无制导、无战斗部，穿深、基础伤害、方块伤害系数均为零。橙色曳光配短烟迹 |
-| `projectiles/regular_pod_missile.json` | A2 计划使用 `arms_core:regular_pod_missile`，`ballistic` 弹种，每整发一枚。采用 MM 的理想导引头 `machine_max:ideal` 和 `machine_max:pure_pursuit` 制导律，飞行、碰撞、寿命、尾迹及效果由弹种声明 |
+| `projectiles/regular_pod_missile.json` | `arms_core:regular_pod_missile`，`ballistic` 弹种，每整发一枚。使用 `machine_max:ideal` 理想导引头和 `machine_max:pure_pursuit` 制导律。口径 16 mm，基础速度 96，寿命 5.5 秒。命中产生小范围爆炸，最大作用半径 2.25 格，关闭方块破坏与点火 |
+| `particles/regular_pod_trail.particle.json` | 弹种的 `visual.trail_particles` 绑定 `arms_core:regular_pod_trail`，橙色曳光配短烟迹 |
 | `lang/zh_cn.json`、`lang/en_us.json` | A1 提供肩站、各管、装弹机和弹仓名称。A3 提供第 3 节两个 `arms_core` 专用模式的译文。通用单发键由 MM 的 `Machine-Max_Builtin` 包提供 |
 
 安装侧按 `parts/regular_arm.json#ammo_discovery_targets` 的结构，以明确子系统名连成「各管 → 共享装弹机 → 肩巢弹药架」。独立频道、标签和弹链避免与 `ammo_shotgun` 互取。核对命名空间、型号引用、语言键、图标和音效。首期不为肩巢增加独立零件、持握状态或损伤体系。
+
+**A2 单发。** `common/mech/subsystem/MechaControllerSubsystem.java#publishWeaponSignals` 把观察者眼位、手瞄点与获准跟踪的主锁送给肩站。有效主锁可以在 64 格手瞄射程外。没有活动锁定时，服务端把 `common/control/ArmAim.java#trace` 的实际命中位置作为 `PositionTarget` 传给武器站。即使命中的是实体，本发也只记住这个位置。瞄空时射程末端仅供指向，导弹沿出射方向飞行。清锁、移动准星或切换目标不改变在飞导弹的归属。
+
+`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/physics/SimulationScale.java#muzzleSpeed` 在默认交战压缩比 3、静止平台下给出约 32 格/秒的初速。`../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/projectile/BallisticProjectile.java#updateIdealSeeker` 在飞行期间保留手瞄命中点或失锁后的最后有效点。导弹可以向上离架后转向地面，也可以在飞过目标后回头追踪。实际转弯受弹种的过载、转率和剩余寿命限制。
 
 ## 3. 操作与内容预设
 
@@ -153,7 +157,7 @@ A1、A2 用 W2 的按下请求验证单发和长按不连发，撤权时停止�
 | --- | --- | --- |
 | A0 几何核验（完成） | 独立于 MM 调度 | 管数与 locator 表、装配顺序、离架路径、两构型姿态对照。记录不能安全发射的角度 |
 | A1 单发站和供弹（完成） | A0、MM W2 | 两构型都能发现独立第 4 槽。用测试弹验证按下单发、长按不连发、逐管轮选、装填、弹量、射手归属及主手隔离 |
-| A2 单锁自主弹 | A1、MM T2（含 T1） | 有锁跟踪对象，无锁命中追固定点，瞄空直出。主手和镜头独立。单发自主跟踪可直接验收，无需等待 W3、W4 或多锁 HUD |
+| A2 单锁自主弹（完成） | A1、MM T2（含 T1） | 有锁跟踪对象，无锁命中追固定点，瞄空直出。主手和镜头独立。单发自主跟踪可直接验收，无需等待 W3、W4 或多锁 HUD |
 | A3 三档与主动多锁 | A2、MM W3 和 W4、T3 | 用第 3 节完整配置核对默认档和模式顺序。验证松开确认、全管齐射、有限轮射、主动获取许可、同车多部位、提前释放和跨模式动作隔离。先测服务端分配，再接 HUD |
 | A4 双端验收 | A3，协同 MM W5、T4 | 单人及双客户端确认快切、准备反馈、在飞归属和各回归项。记录试调结果，确定正式配置 |
 
@@ -162,6 +166,8 @@ A1、A2 用 W2 的按下请求验证单发和长按不连发，撤权时停止�
 **A1 实测。** `common/gametest/RightPodGameTest.java#rightPodOnRegular` 和 `common/gametest/RightPodGameTest.java#rightPodOnWheels` 在实际装配中核对 32 个定位器、逐管顺序、向下拒射、长按单发、射手归属、独立装填与备弹回满。`common/gametest/MechaShotgunGameTest.java#launcherOf` 点名右臂发射器。
 
 单人客户端中，两构型可同时使用主手和肩站。[步行构型发射画面](images/regular-right-pod/regular-launch.png)可见外倾管轴和短烟迹。轮式构型单独发射 01、02 管，驾驶中发射 03 管，补膛后[轮式构型快切画面](images/regular-right-pod/regular-wheel-tab.png)显示肩站 61 枚，主手 25 发。同刻按下与松开、切档和撤权的可靠动作留给 A3。
+
+**A2 服务端实射。** 两构型均通过 R2。`common/gametest/RightPodGameTest.java#verifyFlight` 在物理步末按射手和弹丸身份取样。第 1 管向上离架，转移准星后继续转向地面固定点。第 2 管瞄空，目标坐标为空且保持上行。第 3 管通过实际传感器锁定约 73 格外的铁傀儡，出膛后清锁并将目标横移 6 格，弹上目标点跟随移动，铁傀儡受到伤害。余管完成轮射和补弹。源码联调基线为 MM `b8b187be2` 与 ARMS `764fa32`，叠加本节的导弹内容、手瞄命中传递、固定点判定和测试。
 
 **服务端用例。** 以 `common/gametest/RegularFrameGameTest.java#regularFramesAssemble` 的两构型组装、`common/gametest/MechaTargetLockGameTest.java#rightArmFollowsWeaponLockAndReturnsToSight` 的主手跟瞄和 `common/gametest/M18WeaponGameTest.java#fourSlotControlGroupAndLayer2SelectionWorkOnMecha` 的槽位权限为回归入口。按[GameTest 车道指南](GameTest车道指南.md)第 4、5 节使用相对坐标并隔离其他用例的候选。
 
