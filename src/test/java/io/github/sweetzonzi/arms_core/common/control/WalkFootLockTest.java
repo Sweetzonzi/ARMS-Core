@@ -178,6 +178,40 @@ class WalkFootLockTest {
     }
 
     @Test
+    void turningAnOffsetPoseCannotDragTheContactAcrossTheFloor() {
+        var stance = new Stance(0, 0.5f, 1f);
+        var track = new WalkCycle.Foot("a", stance, List.of(new WalkCycle.Sample(0, -1, 0)),
+                List.of(stance), 1, 1, List.of(0.2f));
+        var clip = new WalkCycle(1, 1, List.of(track));
+        var st = gait.state(0);
+        var foot = feet.getFirst();
+        st.track = track;
+        st.clip = clip;
+        st.strideScale = 1;
+        foot.chainLength = 3;
+        // 站位在根前方，实际踏面只允许在 1.1 m 处接触。原片匀速回撤，恰好抵消实速。
+        FootGaitCoordinator.plantAt(st, foot.restX, 0, 1.1, 0, 0);
+        st.endX = foot.restX;
+        st.endZ = 1.3;
+        var plan = gait.plan;
+        for (int i = 0; i <= 50; i++) {
+            float time = DT * i;
+            double c = Math.cos(time), s = Math.sin(time);
+            double x = c - 1, z = s;
+            plan.motion(x, z, time, (float) -s, (float) c, 1, time, 1);
+            plan.rhythm(clip, null, time, 1, 1, true, false, DT);
+            foot.animX = x + c * foot.restX - s * (1.3 - time);
+            foot.animZ = z + s * foot.restX + c * (1.3 - time);
+            if (i == 0) st.support.begin(plan, foot, st, 0);
+            st.support.apply(plan, foot, st, time);
+            if (i == 5 || i == 45) assertTrue(st.support.weight > 0 && st.support.weight < 1);
+            if (i == 25) assertEquals(1, st.support.weight);
+            assertEquals(foot.restX, st.targetX, 1e-6);
+            assertEquals(1.1, st.targetZ, 1e-6);
+        }
+    }
+
+    @Test
     void releaseDoesNotDragFootOverMissingTreadOrAcrossAStairEdge() {
         var stance = new Stance(0, 0.5f, 1f);
         var track = new WalkCycle.Foot("a", stance, List.of(new WalkCycle.Sample(0, -1, 0)),

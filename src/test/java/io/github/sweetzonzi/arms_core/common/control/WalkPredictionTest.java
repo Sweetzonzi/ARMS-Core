@@ -167,6 +167,46 @@ class WalkPredictionTest {
     }
 
     @Test
+    void steadyInputPredictsTheSameArcAcrossAlternatingYawRatesAndYawWrap() {
+        var p = gait.plan;
+        var walk = clip(1);
+        for (int i = 0; i < 5; i++) {
+            float yaw = wrapAngle(3.05f + i * 0.05f);
+            p.motion(0, 0, yaw, 0, 1, i % 2 == 0 ? 0.4f : 1.6f, wrapAngle(yaw + 0.3f), 2);
+            p.rhythm(walk, null, 0, 1, 1, true, false, 0.05f);
+            if (i < 2) continue;
+            assertEquals(0.4f, p.turnAhead(0.4f), 1e-5);
+            var future = new WalkStepPlan();
+            p.projectInto(future, 0.2f);
+            assertEquals(0.2f, future.turnAhead(0.2f), 1e-5);
+        }
+        // 输入不再更新时，不能继续按上一段弯道外推。
+        p.rhythm(walk, null, 0, 1, 1, true, false, 0.15f);
+        assertEquals(p.turnError(), p.turnAhead(0.4f), 1e-5);
+    }
+
+    @Test
+    void unevenInputIntervalsShareElapsedTimeAcrossTheTurn() {
+        var plan = gait.plan;
+        var walk = clip(1);
+        // 同向更新相隔 2、8 个物理步。输入转得更快，预览只按机身和实速方向的实测变化率外推。
+        float heading = 0;
+        for (int i = 0; i <= 15; i++) {
+            if (i == 5 || i == 7 || i == 15) heading += 0.08f;
+            float x = (float) -Math.sin(i * DT), z = (float) Math.cos(i * DT);
+            plan.motion(0, 0, i * DT, x, z, 1, heading, 3);
+            plan.rhythm(walk, null, 0, 1, 1, true, false, DT);
+        }
+        assertEquals(0.4, plan.turnAhead(0.4f), 1e-5);
+        var preview = new WalkStepPlan();
+        plan.projectInto(preview, 0.4f);
+        assertEquals(0.55, preview.yaw, 1e-5);
+        assertEquals(heading, preview.yaw + preview.turnError(), 1e-5);
+        assertEquals(-Math.sin(0.55), preview.vx, 1e-5);
+        assertEquals(Math.cos(0.55), preview.vz, 1e-5);
+    }
+
+    @Test
     void circularMotionUsesMeasuredCourseAndWorksInBothDirections() {
         for (int direction : new int[]{-1, 1}) {
             for (boolean strafe : new boolean[]{false, true}) {
@@ -277,6 +317,91 @@ class WalkPredictionTest {
         p.predict(feet.getFirst(), st, seconds);
         assertEquals(0.5f / scale, p.landingHipZ, 1e-6f);
         assertEquals(1.1f / scale, p.goalZ, 1e-6f);
+    }
+
+    @Test
+    void pivotTranslatesTheMassCenterAndRotatesRootHipAndStanceAroundIt() {
+        var plan = gait.plan;
+        plan.motion(10, -2, 0, 2, 0, 0, HALF_PI, HALF_PI);
+        plan.rhythm(null, null, Float.NaN, 1, 1, false, false, DT);
+        plan.pivotOffset(0, 1);
+        var in = feet.getFirst();
+        in.hipX = 10.2;
+        in.hipZ = -2;
+        in.restOffsetZ = -1.6f;
+        plan.predict(in, gait.state(0), 1);
+        // 质心由 (10,-1) 平移到 (12,-1)。髋在它后方，脚在它前方，转完后二者分居左右。
+        assertEquals(13, plan.landingHipX, 1e-6);
+        assertEquals(-0.8, plan.landingHipZ, 1e-6);
+        assertEquals(11.4, plan.goalX, 1e-6);
+        assertEquals(-0.8, plan.goalZ, 1e-6);
+
+        var half = new WalkStepPlan();
+        var end = new WalkStepPlan();
+        plan.projectInto(half, 0.5f);
+        half.projectInto(end, 0.5f);
+        assertEquals(13, end.rootX, 1e-6);
+        assertEquals(-1, end.rootZ, 1e-6);
+        assertEquals(HALF_PI, end.yaw, 1e-6);
+        assertEquals(2, end.vx, 1e-6);
+    }
+
+    @Test
+    void offCenterTurnCanExhaustSupportBeforeTheTwistLimit() {
+        var plan = gait.plan;
+        var in = leg("rear", 0);
+        in.chainLength = 1.6f;
+        var st = gait.state(0);
+        plantAt(st, 0, 0, 0, 0, 0);
+        float turn = (float) Math.toRadians(30);
+        plan.motion(0, 0, 0, 0, 0, 0, turn, turn);
+        plan.rhythm(null, null, Float.NaN, 1, 1, false, false, DT);
+        plan.pivotOffset(0, 2);
+        assertEquals(0, plan.supportExcess(in, st, 0));
+        assertTrue(plan.supportExcess(in, st, 1) > 0);
+        assertTrue(plan.deadline(in, st, 1) < 1);
+        // 下一步没有偏心量时不能残留上次的转心。已经锁定的脚始终留在原处。
+        plan.motion(0, 0, 0, 0, 0, 0, turn, turn);
+        assertEquals(0, plan.supportExcess(in, st, 1));
+        assertEquals(Float.POSITIVE_INFINITY, plan.deadline(in, st, 1));
+        assertEquals(0, st.targetX);
+        assertEquals(0, st.targetZ);
+    }
+
+    @Test
+    void pivotAimsForMidSupportAndSharesAChangedPredictionOverRemainingSteps() {
+        var p = gait.plan;
+        var feet = List.of(leg("left", -0.6f), leg("right", 0.6f));
+        p.motion(0, 0, 0, 0, 0, 0, 0, 1);
+        p.rhythm(null, null, Float.NaN, 1, 1, false, false, DT);
+        gait.advance(feet, DT, 0);
+        p.motion(0, 0, 0, 0, 0, 0, HALF_PI, 1);
+        gait.advance(feet, DT, 0);
+        var st = gait.state(1);
+        assertEquals(Mode.SWINGING, st.mode);
+        assertEquals(st.duration + st.duration / 2, st.targetYaw, 1e-6);
+        for (int i = 0; i < 10; i++) gait.advance(feet, DT, 0);
+        float heading = st.targetYaw;
+        p.motion(0, 0, 0, 0, 0, 0, 0, 1);
+        gait.advance(feet, DT, 0);
+        float fraction = DT / (DT + (WalkSwingPlanner.COMMIT_PROGRESS - st.progress) * st.duration);
+        assertEquals(heading * (1 - fraction), st.targetYaw, 1e-6);
+        assertEquals(-0.6 * Math.cos(st.targetYaw), st.endX, 1e-6);
+        assertEquals(-0.6 * Math.sin(st.targetYaw), st.endZ, 1e-6);
+        assertEquals(Mode.PLANTED, gait.state(0).mode);
+    }
+
+    @Test
+    void compactStanceCanFinishTheTurnInOneExchange() {
+        var p = gait.plan;
+        p.motion(0, 0, 0, 0, 0, 0, HALF_PI, HALF_PI * 2);
+        p.rhythm(null, null, Float.NaN, 1, 1, false, false, DT);
+        var st = gait.state(0);
+        st.duration = 0.25f;
+        p.predict(feet.getFirst(), st, st.duration);
+        assertEquals(HALF_PI, p.goalYaw, 1e-6);
+        assertEquals(0, p.goalX, 1e-6);
+        assertEquals(0.2, p.goalZ, 1e-6);
     }
 
     @Test

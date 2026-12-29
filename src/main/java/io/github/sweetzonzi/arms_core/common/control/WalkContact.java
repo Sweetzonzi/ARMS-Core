@@ -8,8 +8,9 @@ import static io.github.sweetzonzi.arms_core.common.control.FootGaitCoordinator.
  */
 final class WalkContact {
     private WalkCycle clip;
-    private double start, referenceX, referenceZ, initialX, initialZ;
-    private float approach, swingSpan, peakLift;
+    private double start, lastSample, referenceX, referenceZ, remainingX, remainingZ;
+    private double rollX, rollZ;
+    private float approach, swingSpan, pathSpan, peakLift;
     private float centerX, centerZ, scale;
     private float span, fade;
     float lift;
@@ -39,20 +40,44 @@ final class WalkContact {
         clip = st.clip;
         start = clock;
         span = plan.support(st.track, st.window);
-        fade = (span - plan.lockSpan(st, span)) * 0.5f;
         approach = st.entrySpan > 0 ? st.span * st.contactBlend : 0;
+        // 跨事件的摆动已经承诺了锁定起点。落地时重新估计弧长会让足端在两条曲线间跳变。
+        fade = approach > 0 ? st.entrySpan : (span - plan.lockSpan(st, span)) * 0.5f;
         centerX = st.centerX;
         centerZ = st.centerZ;
         scale = st.strideScale;
-        // 在落地事件两侧连续取样同一条空间曲线。下一步的候选搜索可以改写 FootState 的起点。
-        initialX = approach > 0 ? st.startX : st.targetX;
-        initialZ = approach > 0 ? st.startZ : st.targetZ;
-        swingSpan = st.span * (1 - st.redirectProgress);
+        swingSpan = st.span;
+        pathSpan = st.span * (1 - st.redirectProgress);
         peakLift = st.peakLift;
-        anchorX = st.endX;
-        anchorZ = st.endZ;
-        referenceX = in.animX;
-        referenceZ = in.animZ;
+        // 踏面或伸展投影改变了落点时，脚不能贴地追赶原计划。腾空步只继续已经开始的余程。
+        anchorX = approach > 0 ? st.endX : st.targetX;
+        anchorZ = approach > 0 ? st.endZ : st.targetZ;
+        remainingX = st.targetX - anchorX;
+        remainingZ = st.targetZ - anchorZ;
+        sampleRoll(plan, in, clock, true);
+    }
+
+    /** 在随身体转动的坐标系中比较原片回撤和整机实际平移。偏航扫过的圆弧不算脚的主动位移。 */
+    private void sampleRoll(WalkStepPlan plan, FootInput in, double clock, boolean reset) {
+        double adjust = plan.strideAdjustment(in, centerX, centerZ, scale);
+        double x = in.animX - plan.rootX + adjust * plan.vx;
+        double z = in.animZ - plan.rootZ + adjust * plan.vz;
+        double cos = Math.cos(plan.yaw), sin = Math.sin(plan.yaw);
+        double localX = cos * x + sin * z, localZ = cos * z - sin * x;
+        if (reset) {
+            referenceX = localX;
+            referenceZ = localZ;
+            rollX = rollZ = 0;
+        } else {
+            // 同一时刻复核不同踏面不能重复积分身体位移。
+            if (clock > lastSample) {
+                referenceX -= (cos * plan.vx + sin * plan.vz) * plan.stepSeconds;
+                referenceZ -= (cos * plan.vz - sin * plan.vx) * plan.stepSeconds;
+            }
+            rollX = localX - referenceX;
+            rollZ = localZ - referenceZ;
+        }
+        lastSample = clock;
     }
 
     /** 锁定内核两侧各用剩余半窗交接。即使调度推迟起摆，也不会重复进入同一个内核。 */
@@ -75,32 +100,25 @@ final class WalkContact {
             return;
         }
         weight = lockWeight(clock);
-        // 取混合后足端的相对位移。触地以规划点为起点，进入承重后以最近一次锁定的姿态为释放起点。
+        double x = anchorX, z = anchorZ;
+        // 跨触地事件的摆动已有水平余程。等它结束后再接手，避免同一段回撤计算两次。
         if (weight == 1) {
-            referenceX = in.animX;
-            referenceZ = in.animZ;
+            sampleRoll(plan, in, clock, true);
+        } else if (clock > start && (approach == 0 || clock - start >= fade)) {
+            sampleRoll(plan, in, clock, false);
+            double c = Math.cos(st.plantedYaw), s = Math.sin(st.plantedYaw);
+            x += (c * rollX - s * rollZ) * (1 - weight);
+            z += (s * rollX + c * rollZ) * (1 - weight);
         }
-        boolean entering = clock - start < span * 0.5f;
-        double freeX, freeZ;
-        if (approach > 0) {
-            double adjust = plan.strideAdjustment(in, centerX, centerZ, scale);
-            freeX = in.animX + adjust * plan.vx;
-            freeZ = in.animZ + adjust * plan.vz;
-        } else {
-            freeX = (entering ? initialX : anchorX) + (in.animX - referenceX);
-            freeZ = (entering ? initialZ : anchorZ) + (in.animZ - referenceZ);
-        }
-        double x = anchorX + (freeX - anchorX) * (1 - weight);
-        double z = anchorZ + (freeZ - anchorZ) * (1 - weight);
         lift = 0;
         if (approach > 0 && weight < 1) {
             float age = Math.min(span, (float) (clock - start));
             float left = Math.max(0, fade - Math.min(age, span - age));
             float tail = left / (swingSpan + fade);
-            if (entering) {
-                float correction = weight * smoothstep(tail);
-                x += (initialX - anchorX) * correction;
-                z += (initialZ - anchorZ) * correction;
+            if (age < fade) {
+                float portion = smoothstep(left / (pathSpan + fade)) / smoothstep(fade / (pathSpan + fade));
+                x += remainingX * portion;
+                z += remainingZ * portion;
             }
             float height = (float) Math.max(0, in.animY - st.targetGroundY - in.tipAboveSole);
             lift = clearanceHeight(peakLift * (float) Math.sin(Math.PI * tail), (1 - weight) * height);

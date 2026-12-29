@@ -23,8 +23,8 @@ final class WalkTrajectory {
     private List<LegDriveAttr> legs = List.of();
     private boolean moving;
     private int target, count;
-    // 输入在两次更新之间保持，更新频率由实际物理步数推断。
-    private int inputAge, inputPeriod, nextTurn;
+    // 按当前驱动指令积分速度。只有写入世界轨迹的速度才沿实测弧线转动。
+    private float driveVx, driveVz, turnCos, turnSin;
     private double alpha;
     private float dt, mass, friction, gravity, load, scale, slope, dx, dz, slideX, slideZ, wallX, wallZ;
     private float sin, cos, courseRate, phaseRate;
@@ -45,15 +45,6 @@ final class WalkTrajectory {
         alpha = GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU);
         hasPrevious &= moving && this.moving && this.target == target && this.dt == dt
                 && previousX * dx + previousZ * dz > 0f;
-        if (!hasPrevious) {
-            inputPeriod = 0;
-            inputAge = 0;
-        } else if (previousX != dx || previousZ != dz) {
-            inputPeriod = inputAge + 1;
-            inputAge = 0;
-        } else {
-            inputAge++;
-        }
         this.legs = legs;
         System.arraycopy(current, 0, weights, 0, weights.length);
         this.target = target;
@@ -83,7 +74,7 @@ final class WalkTrajectory {
 
     boolean started() { return started; }
 
-    /** 用实测世界速度起算。持续转弯只旋转未来输入，避免把根偏航再加到速度上。 */
+    /** 用实测世界速度起算。实速方向变化率只影响路径，机体偏航另用于旋转站位。 */
     void start(float speedX, float speedZ, float rate, float pathScale, float playbackPerSecond) {
         count = 0;
         cycle = null;
@@ -102,14 +93,15 @@ final class WalkTrajectory {
         }
         driveFraction = requestedChange > 0.0
                 ? (float) Math.clamp(observedChange / requestedChange, 0.0, 1.0) : 1f;
-        vx[0] = speedX;
-        vz[0] = speedZ;
+        driveVx = vx[0] = speedX;
+        driveVz = vz[0] = speedZ;
         if (legs.isEmpty()) {
             slope = Float.isFinite(pathScale) ? Math.max(1f, pathScale) : 1f;
             return;
         }
-        nextTurn = inputPeriod - inputAge;
-        float change = rate * dt * inputPeriod;
+        turnCos = 1;
+        turnSin = 0;
+        float change = rate * dt;
         sin = (float) Math.sin(change);
         cos = (float) Math.cos(change);
         previousX = dx;
@@ -176,7 +168,7 @@ final class WalkTrajectory {
     private void advance() {
         int i = count;
         if (i > 0 && target >= 0) GearResponse.stepInto(weights, alpha, target, weights);
-        GroundDrive.driveForce(legs, weights, moving, dx, dz, vx[i], vz[i], slope, scale, dt, mass, friction, load, gravity, force);
+        GroundDrive.driveForce(legs, weights, moving, dx, dz, driveVx, driveVz, slope, scale, dt, mass, friction, load, gravity, force);
         float along = force.x * dx + force.z * dz;
         if (i == 0) requestedDeltaV = along * dt / mass;
         if (moving && along > 0f && driveFraction < 1f) {
@@ -184,25 +176,32 @@ final class WalkTrajectory {
             force.x -= loss * dx;
             force.z -= loss * dz;
         }
-        float u = vx[i] + force.x * dt / mass, v = vz[i] + force.z * dt / mass;
-        if (!moving && u * vx[i] + v * vz[i] <= 0f) u = v = 0f;
-        u += slideX * dt / mass;
-        v += slideZ * dt / mass;
+        float u = driveVx + force.x * dt / mass, v = driveVz + force.z * dt / mass;
+        if (!moving && u * driveVx + v * driveVz <= 0f) u = v = 0f;
+        // 第一步保留控制器当前实际施力，后续只延续已经观测到的航向变化。
+        if (i > 0 && courseRate != 0) {
+            float next = turnCos * cos - turnSin * sin;
+            turnSin = turnCos * sin + turnSin * cos;
+            turnCos = next;
+        }
+        driveVx = u;
+        driveVz = v;
+        u = turnCos * driveVx - turnSin * driveVz + slideX * dt / mass;
+        v = turnSin * driveVx + turnCos * driveVz + slideZ * dt / mass;
         float into = Math.min(0f, u * wallX + v * wallZ);
         u -= into * wallX;
         v -= into * wallZ;
+        // 坡面滑移和墙面裁剪在世界坐标系生效，并传给下一步驱动预测。
+        if (into != 0 || slideX != 0 || slideZ != 0) {
+            driveVx = turnCos * u + turnSin * v;
+            driveVz = turnCos * v - turnSin * u;
+        }
         count++;
         vx[count] = u;
         vz[count] = v;
         x[count] = x[i] + u * dt;
         z[count] = z[i] + v * dt;
         path[count] = path[i] + (float) Math.hypot(u, v) * dt * slope;
-        if (count == nextTurn) {
-            float nextX = dx * cos - dz * sin;
-            dz = dx * sin + dz * cos;
-            dx = nextX;
-            nextTurn += inputPeriod;
-        }
     }
 
     float distanceBetween(float from, float to) {

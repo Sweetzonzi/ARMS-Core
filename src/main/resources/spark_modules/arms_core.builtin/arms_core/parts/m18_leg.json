@@ -30,8 +30,8 @@
           "max_force": 550,
           "lift_power": 450,
           "drag_limit": 550,
-          "walk_speed": 1.75,
-          "jog_speed": 2.5,
+          "walk_speed": 1.0,
+          "jog_speed": 1.75,
           "brake_assist": 1.0
         },
         "drive": {
@@ -193,8 +193,8 @@
           "max_force": 550,
           "lift_power": 450,
           "drag_limit": 550,
-          "walk_speed": 1.75,
-          "jog_speed": 2.5,
+          "walk_speed": 1.0,
+          "jog_speed": 1.75,
           "brake_assist": 1.0
         },
         "drive": {

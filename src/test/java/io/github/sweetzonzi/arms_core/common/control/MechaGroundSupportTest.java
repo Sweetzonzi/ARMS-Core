@@ -7,6 +7,7 @@ import com.jme3.bullet.collision.shapes.CompoundCollisionShape;
 import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
+import com.simsilica.mathd.Vec3d;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
@@ -507,6 +508,27 @@ class MechaGroundSupportTest {
         assertEquals(1000000f, position.x, 0f);
         assertEquals(10f, position.y, 1e-5f);
         assertEquals(1f, position.z, 1e-5f);
+    }
+
+    @Test
+    void turnCenterUsesConnectedMassAndKeepsSmallWorldOffsets() {
+        var motion = new AssemblyMotion();
+        var light = new PhysicsRigidBody(new BoxCollisionShape(0.1f), 20f);
+        var heavy = new PhysicsRigidBody(new BoxCollisionShape(0.1f), 60f);
+        var root = new Vec3d(1_000_000, 10, -1_000_000);
+        light.setPhysicsLocationDp(root);
+        heavy.setPhysicsLocationDp(new Vec3d(root.x + 0.02, 10, root.z - 1));
+        motion.add(light);
+        motion.add(heavy);
+        var offset = new Vec3d();
+        motion.centerOffset(root, offset);
+        assertEquals(0.015, offset.x, 1e-7);
+        assertEquals(-0.75, offset.z, 1e-7);
+        motion.clear();
+        motion.add(light);
+        motion.centerOffset(root, offset);
+        assertEquals(0, offset.x);
+        assertEquals(0, offset.z);
     }
 
     @ParameterizedTest

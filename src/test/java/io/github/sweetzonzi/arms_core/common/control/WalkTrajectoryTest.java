@@ -228,7 +228,7 @@ class WalkTrajectoryTest {
     }
 
     @Test
-    void turnUsesMeasuredInputIntervalAndLeavesWorldVelocityAtOrigin() {
+    void turnFollowsObservedCourseRegardlessOfInputIntervalAndLeavesWorldVelocityAtOrigin() {
         double[] gears = {0, 0, 1};
         for (int i = 0; i < 5; i++) {
             path.drive(LEGS, gears, 2, true, (float) Math.sin(0.05), (float) Math.cos(0.05),
@@ -237,15 +237,25 @@ class WalkTrajectoryTest {
         }
         path.drive(LEGS, gears, 2, true, 0, 1, 1, 1, DT, 100, 1, 981, 9.81f, 0, 0, 0, 0);
         path.start(0, 3, 1f, 1f, 1f);
-        path.sample(5 * DT);
+        path.sample(DT);
         assertEquals(0f, path.offsetX);
-        path.sample(6 * DT);
+        path.sample(2 * DT);
         assertTrue(path.offsetX < 0f);
         path.sample(0.3f);
         assertTrue(path.offsetX < 0f);
         assertTrue(path.offsetZ > 0f);
+        float x = path.offsetX, z = path.offsetZ;
         path.sample(0f);
         assertEquals(0f, path.offsetX);
         assertEquals(3f, path.velocityZ);
+
+        // 下一次更新比上个间隔晚到。给定相同的实速与转速，轨迹不能随输入到达时间变化。
+        for (int i = 0; i < 6; i++) {
+            path.drive(LEGS, gears, 2, true, 0, 1, 1, 1, DT, 100, 1, 981, 9.81f, 0, 0, 0, 0);
+            path.start(0, 3, 1f, 1f, 1f);
+        }
+        path.sample(0.3f);
+        assertEquals(x, path.offsetX, 1e-6);
+        assertEquals(z, path.offsetZ, 1e-6);
     }
 }

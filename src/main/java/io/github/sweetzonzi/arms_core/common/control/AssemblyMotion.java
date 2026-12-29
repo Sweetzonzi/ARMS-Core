@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.common.control;
 
 import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Vector3f;
+import com.simsilica.mathd.Vec3d;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -13,6 +14,7 @@ import java.util.List;
 final class AssemblyMotion {
     private final List<PhysicsRigidBody> bodies = new ArrayList<>();
     private final Vector3f tmp = new Vector3f();
+    private final Vec3d location = new Vec3d();
     /** 各连通动态成员所受重力的合力（N）。 */
     private final Vector3f gravitySum = new Vector3f();
     private float mass;
@@ -78,6 +80,20 @@ final class AssemblyMotion {
         }
         result.set((float) (ox + x / mass), (float) (oy + y / mass), (float) (oz + z / mass));
         return result;
+    }
+
+    /** 原地转身的力臂。直接在运动参考根附近累加，避免大世界坐标转 float 后丢失站距。 */
+    void centerOffset(Vec3d root, Vec3d out) {
+        out.set(0, 0, 0);
+        if (!(mass > 0f)) return;
+        for (var body : bodies) {
+            body.getPhysicsLocationDp(location);
+            double m = body.getMass();
+            out.x += (location.x - root.x) * m;
+            out.y += (location.y - root.y) * m;
+            out.z += (location.z - root.z) * m;
+        }
+        out.multLocal(1.0 / mass);
     }
 
     /** 由各段线动量求质心速度，避免装配成员变化和摆腿被解释为额外位移。 */

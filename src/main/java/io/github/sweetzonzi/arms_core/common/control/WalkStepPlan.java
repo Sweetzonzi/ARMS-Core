@@ -9,14 +9,15 @@ import static io.github.sweetzonzi.arms_core.common.control.FootGaitCoordinator.
  * 所有腿使用同一根运动预测，局部站位随预测朝向旋转，因而弯道的内外脚有不同的步长和落向。
  */
 final class WalkStepPlan {
+    private static final float FOLLOW_SECONDS = 0.12f;
     private @Nullable WalkCycle cycle;
     // 按装配延迟分配。预览只读实时计划的同一条世界轨迹。
     private WalkTrajectory path;
 
     private float originTime, originX, originZ;
     private float phase, rate;
-    // 两次转向输入之间，控制器实际行进方向的变化。身体追赶目标角度时可以保持直行。
-    private float courseRate, sampleTime, sampleVx, sampleVz;
+    // 按物理步独立观测实速方向和机身朝向。身体追赶目标角度时可以保持直行。
+    private float courseRate, headingRate, observedSeconds;
     double landingHipX, landingHipZ;
     float landingVx, landingVz;
     private float turnLimit, requestedYaw = Float.NaN;
@@ -25,6 +26,9 @@ final class WalkStepPlan {
     private float maxStrideScale = WalkCycle.MAX_STRIDE_SCALE;
     private boolean moving, running, sampled;
     double rootX, rootZ;
+    // 平移来自整机质心。根、髋和站位都绕它转，原片的站位仍相对根定义。
+    private double pivotX, pivotZ;
+    private double localOffsetX, localOffsetZ;
     float yaw, vx, vz, omega, stepSeconds;
     double goalX, goalZ;
     float goalYaw;
@@ -39,7 +43,7 @@ final class WalkStepPlan {
         if (path != null) path.reset();
         phase = Float.NaN;
         moving = running = sampled = false;
-        followTime = courseRate = sampleTime = sampleVx = sampleVz = 0f;
+        followTime = headingRate = observedSeconds = courseRate = 0f;
         requestedYaw = Float.NaN;
         sustainedTurn = false;
         maxStrideScale = WalkCycle.MAX_STRIDE_SCALE;
@@ -47,8 +51,10 @@ final class WalkStepPlan {
 
     void motion(double x, double z, float heading, float dx, float dz, float angular,
                 float requested, float steeringSpeed) {
-        rootX = x;
-        rootZ = z;
+        pivotX = rootX = x;
+        pivotZ = rootZ = z;
+        localOffsetX = localOffsetZ = 0;
+        float previousX = vx, previousZ = vz, previousYaw = yaw;
         yaw = Float.isFinite(heading) ? heading : 0f;
         vx = Float.isFinite(dx) ? dx : 0f;
         vz = Float.isFinite(dz) ? dz : 0f;
@@ -56,33 +62,39 @@ final class WalkStepPlan {
         turnLimit = Float.isFinite(steeringSpeed) ? Math.max(0f, steeringSpeed) : Math.abs(omega);
         float nextYaw = Float.isFinite(requested) ? requested : yaw;
         float change = Float.isFinite(requestedYaw) ? wrapAngle(nextYaw - requestedYaw) : 0f;
-        if ((vx == 0f && vz == 0f) || !Float.isFinite(requestedYaw)) {
-            sampleVx = vx;
-            sampleVz = vz;
-            sampleTime = courseRate = 0f;
+        if (moving && stepSeconds > 0 && previousX * vx + previousZ * vz > 0) {
+            // 在同一跟随时间窗内按实耗时合并转角。输入到达间隔和幅度不参与转速估计。
+            float angle = (float) Math.atan2(previousX * vz - previousZ * vx, previousX * vx + previousZ * vz);
+            float seconds = observedSeconds + stepSeconds;
+            headingRate = (headingRate * observedSeconds + wrapAngle(yaw - previousYaw)) / seconds;
+            courseRate = (courseRate * observedSeconds + angle) / seconds;
+            observedSeconds = Math.min(FOLLOW_SECONDS, seconds);
+        } else {
+            observedSeconds = courseRate = headingRate = 0;
         }
         if (Math.abs(change) > 1e-4f) {
             // 连续跟随的输入通常每游戏刻更新一次。大幅跳转给的是终点，不能再沿惯性外推。
             sustainedTurn = followTime > 0f && followDirection * change > 0f;
-            followTime = Math.abs(change) <= 0.10f * turnLimit ? 0.12f : 0f;
+            followTime = Math.abs(change) <= 0.10f * turnLimit ? FOLLOW_SECONDS : 0f;
             followDirection = change;
-            float angle = (float) Math.atan2(sampleVx * vz - sampleVz * vx, sampleVx * vx + sampleVz * vz);
-            courseRate = sustainedTurn && sampleTime > 0f && angle * change > 0f && followTime > 0f
-                    ? Math.copySign(Math.min(Math.abs(angle), Math.abs(change)) / sampleTime, angle) : 0f;
-            sampleVx = vx;
-            sampleVz = vz;
-            sampleTime = 0f;
         }
         requestedYaw = nextYaw;
+    }
+
+    /** 世界系下从根到转心的水平向量。将它转回当前朝向，后续可直接和各腿的局部站位一起旋转。 */
+    void pivotOffset(double x, double z) {
+        pivotX = rootX + x;
+        pivotZ = rootZ + z;
+        double cos = Math.cos(yaw), sin = Math.sin(yaw);
+        localOffsetX = cos * x + sin * z;
+        localOffsetZ = cos * z - sin * x;
     }
 
     /** 片段只提供节奏与事件。显式相位用于从已知取样点接续，普通起步由调度器选相。 */
     void rhythm(@Nullable WalkCycle clip, @Nullable WalkCycle fallback, float seed,
                 float playback, float slope, boolean travel, boolean flight, float dt) {
         stepSeconds = dt;
-        sampleTime += dt;
         followTime = Math.max(0f, followTime - dt);
-        if (followTime == 0f) courseRate = 0f;
         moving = travel;
         running = travel && flight;
         sampled = travel && clip != null;
@@ -96,7 +108,8 @@ final class WalkStepPlan {
             rate = cycle.playbackRate(speed);
         }
         originTime = originX = originZ = 0f;
-        trajectory().start(vx, vz, courseRate, slope, cycle == null ? 0f : rate / cycle.period());
+        float course = moving && followTime > 0 && sustainedTurn && followDirection * courseRate > 0 ? courseRate : 0;
+        trajectory().start(vx, vz, course, slope, cycle == null ? 0f : rate / cycle.period());
     }
 
     /** 只用当前参与调度的腿在原片接触两端可增加的行程限制放大倍率。 */
@@ -120,6 +133,8 @@ final class WalkStepPlan {
     }
 
     private boolean followingTurn() {
+        // 连续行进转弯时，机体可以始终滞后于输入。方向突变或输入停止仍按有限目标处理。
+        if (moving) return followTime > 0f && sustainedTurn && followDirection * headingRate > 0f;
         float pending = turnError();
         return followTime > 0f && followDirection * omega > 0f && Math.abs(pending) < Math.toRadians(12)
                 && (omega * pending >= 0f || Math.abs(pending) <= Math.toRadians(2));
@@ -130,7 +145,9 @@ final class WalkStepPlan {
         float pending = turnError();
         float limit = turnLimit * seconds;
         // 连续跟随时，输入每个游戏刻跳变一次，不能把正常跟随滞后误认为即将停转。
-        float lead = followingTurn() ? omega * seconds : pending;
+        // 行进时按最近实测的机身转速外推，避免跟着支撑腿的瞬时受力来回摆动。
+        float rate = moving ? headingRate : omega;
+        float lead = followingTurn() ? rate * seconds : pending;
         return Math.clamp(lead, -limit, limit);
     }
 
@@ -145,16 +162,23 @@ final class WalkStepPlan {
         path.sample(out.originTime);
         out.originX = path.offsetX;
         out.originZ = path.offsetZ;
-        out.rootX = rootX + (out.originX - originX);
-        out.rootZ = rootZ + (out.originZ - originZ);
         out.yaw = wrapAngle(yaw + turn);
+        out.pivotX = pivotX + (out.originX - originX);
+        out.pivotZ = pivotZ + (out.originZ - originZ);
+        out.localOffsetX = localOffsetX;
+        out.localOffsetZ = localOffsetZ;
+        double cos = Math.cos(out.yaw), sin = Math.sin(out.yaw);
+        out.rootX = out.pivotX - cos * localOffsetX + sin * localOffsetZ;
+        out.rootZ = out.pivotZ - sin * localOffsetX - cos * localOffsetZ;
         out.vx = path.velocityX;
         out.vz = path.velocityZ;
         out.turnLimit = turnLimit;
         out.followTime = following ? followTime : 0f;
         out.followDirection = followDirection;
+        out.headingRate = headingRate;
         out.sustainedTurn = following;
-        out.requestedYaw = following ? wrapAngle(requestedYaw + turn) : requestedYaw;
+        // 行进预览只推进实测运动，保留最后收到的目标。原地连续转步沿用跟随误差。
+        out.requestedYaw = !moving && following ? wrapAngle(requestedYaw + turn) : requestedYaw;
         out.omega = seconds == 0f || following ? omega
                 : Math.abs(out.turnError()) > 1e-4f ? Math.copySign(turnLimit, out.turnError()) : 0f;
         out.moving = moving;
@@ -173,8 +197,14 @@ final class WalkStepPlan {
         if (path == null || !path.started()) return;
         out.append("|walk_origin=").append(rootX).append('/').append(rootZ);
         for (int ms = 100; ms <= 400; ms *= 2) {
-            path.sample(ms / 1000f);
-            out.append("|walk_forecast_").append(ms).append('=').append(path.offsetX).append('/').append(path.offsetZ);
+            float time = ms / 1000f;
+            path.sample(time);
+            double angle = yaw + turnAhead(time);
+            double cos = Math.cos(angle), sin = Math.sin(angle);
+            double dx = pivotX - rootX - cos * localOffsetX + sin * localOffsetZ;
+            double dz = pivotZ - rootZ - sin * localOffsetX - cos * localOffsetZ;
+            out.append("|walk_forecast_").append(ms).append('=').append((float) (path.offsetX + dx))
+                    .append('/').append((float) (path.offsetZ + dz));
         }
     }
 
@@ -245,12 +275,12 @@ final class WalkStepPlan {
         float d0 = path.distance;
         path.sample(end);
         float distance = path.distance - d0;
-        // 同一条弧线上，内外脚扫过的路程不同。以站位相对根的转动补偿弧长。
+        // 同一条弧线上，内外脚扫过的路程不同。以站位相对质心的转动补偿弧长。
         float from = turnAhead(arrival);
         float turn = turnAhead(end - originTime) - from;
         if (turn != 0) {
-            double x = -Math.cos(yaw + from) * st.centerX + Math.sin(yaw + from) * st.centerZ;
-            double z = -Math.sin(yaw + from) * st.centerX - Math.cos(yaw + from) * st.centerZ;
+            double x = -Math.cos(yaw + from) * (st.centerX + localOffsetX) + Math.sin(yaw + from) * (st.centerZ + localOffsetZ);
+            double z = -Math.sin(yaw + from) * (st.centerX + localOffsetX) - Math.cos(yaw + from) * (st.centerZ + localOffsetZ);
             double dx = path.offsetX - x0, dz = path.offsetZ - z0;
             double chord = Math.hypot(dx, dz);
             double sweep = Math.hypot(dx + (Math.cos(turn) - 1) * x - Math.sin(turn) * z,
@@ -295,9 +325,9 @@ final class WalkStepPlan {
     double supportExcess(FootInput in, FootState st, float time) {
         float turn = turnAhead(time);
         trajectory().sample(originTime + time);
-        double x = in.hipX - rootX, z = in.hipZ - rootZ;
-        double dx = rootX + Math.cos(turn)*x - Math.sin(turn)*z + path.offsetX - originX - st.targetX;
-        double dz = rootZ + Math.sin(turn)*x + Math.cos(turn)*z + path.offsetZ - originZ - st.targetZ;
+        double x = in.hipX - pivotX, z = in.hipZ - pivotZ;
+        double dx = pivotX + Math.cos(turn)*x - Math.sin(turn)*z + path.offsetX - originX - st.targetX;
+        double dz = pivotZ + Math.sin(turn)*x + Math.cos(turn)*z + path.offsetZ - originZ - st.targetZ;
         return extension(in, dx, in.hipY - st.targetTipY, dz, st.plantedYaw);
     }
 
@@ -318,9 +348,9 @@ final class WalkStepPlan {
         if (Math.abs(wrapAngle(yaw + turn - st.plantedYaw)) > STEP_TRIGGER_YAW) return false;
         double sin = Math.sin(turn), cos = Math.cos(turn);
         path.sample(originTime + time);
-        double x = in.hipX - rootX, z = in.hipZ - rootZ;
-        double dx = rootX + cos * x - sin * z + path.offsetX - originX - st.targetX;
-        double dz = rootZ + sin * x + cos * z + path.offsetZ - originZ - st.targetZ;
+        double x = in.hipX - pivotX, z = in.hipZ - pivotZ;
+        double dx = pivotX + cos * x - sin * z + path.offsetX - originX - st.targetX;
+        double dz = pivotZ + sin * x + cos * z + path.offsetZ - originZ - st.targetZ;
         return dx * dx + dz * dz <= budget && (in.proximalReach <= 0 ||
                 extension(in, dx, in.hipY - st.targetTipY, dz, st.plantedYaw) <= 0);
     }
@@ -394,9 +424,9 @@ final class WalkStepPlan {
         float arrival = turnAhead(remaining);
         trajectory().sample(landingTime);
         float rootDx = path.offsetX - originX, rootDz = path.offsetZ - originZ;
-        double hx = in.hipX - rootX, hz = in.hipZ - rootZ;
-        landingHipX = rootX + rootDx + Math.cos(arrival) * hx - Math.sin(arrival) * hz;
-        landingHipZ = rootZ + rootDz + Math.sin(arrival) * hx + Math.cos(arrival) * hz;
+        double hx = in.hipX - pivotX, hz = in.hipZ - pivotZ;
+        landingHipX = pivotX + rootDx + Math.cos(arrival) * hx - Math.sin(arrival) * hz;
+        landingHipZ = pivotZ + rootDz + Math.sin(arrival) * hx + Math.cos(arrival) * hz;
         landingVx = path.velocityX;
         landingVz = path.velocityZ;
         if (!in.hasRestOffset) return;
@@ -404,29 +434,31 @@ final class WalkStepPlan {
         boolean authored = travel && st.track != null && st.clip == cycle;
         float x = authored ? st.centerX : in.restOffsetX;
         float z = authored ? st.centerZ : in.restOffsetZ;
-        // 质心离两足很远时，同样的转角会产生更大的扫掠。限制落地后的预转行程，
-        // 避免用窄站姿的提前量把宽站姿的脚甩到支撑域之外。
-        float targetTurn = travel ? turnAhead(lead) : turnAhead(remaining + st.duration);
+        // 限制足部相对根的预转行程，给宽站姿留出伸展余量。
         float radius = (float) Math.hypot(x, z);
         float arcLimit = 0.25f * in.chainLength / Math.max(radius, 1e-4f);
+        // 连续转步瞄准下一段支撑的中点。若终点已落入本脚能覆盖的弧段，允许在
+        // 下一次换脚前直接对齐终点，避免短转身结束后再抬起同一只脚。
+        boolean canFinish = !followingTurn() && Math.abs(turnError() - arrival) <= arcLimit;
+        float targetTurn = travel ? turnAhead(lead) : turnAhead(remaining + (canFinish ? st.duration : 0.5f * st.duration));
         float turn = arrival + Math.clamp(targetTurn - arrival, -arcLimit, arcLimit);
         goalYaw = wrapAngle(yaw + turn);
         path.sample(originTime + lead);
         float sine = (float) Math.sin(goalYaw), cosine = (float) Math.cos(goalYaw);
-        float offsetX = path.offsetX - originX - cosine * x + sine * z;
-        float offsetZ = path.offsetZ - originZ - sine * x - cosine * z;
+        double offsetX = path.offsetX - originX - cosine * (x + localOffsetX) + sine * (z + localOffsetZ);
+        double offsetZ = path.offsetZ - originZ - sine * (x + localOffsetX) - cosine * (z + localOffsetZ);
         if (travel && speed > 1e-4f) {
             // 预测脚在着地瞬间相对于根的横向距离，内侧脚应给转弯留出余量。
             float landingYaw = yaw + arrival;
             float sin = (float) Math.sin(landingYaw), cos = (float) Math.cos(landingYaw);
-            float lateral = -cos * (offsetX - rootDx) - sin * (offsetZ - rootDz);
+            double lateral = -cos * (offsetX - rootDx) - sin * (offsetZ - rootDz) - localOffsetX;
             float side = Math.signum(in.restOffsetX);
-            float correction = side * Math.max(0f, st.stanceWidth(in) - side * lateral);
+            double correction = side * Math.max(0f, st.stanceWidth(in) - side * lateral);
             offsetX -= cos * correction;
             offsetZ -= sin * correction;
         }
-        goalX = rootX + offsetX;
-        goalZ = rootZ + offsetZ;
+        goalX = pivotX + offsetX;
+        goalZ = pivotZ + offsetZ;
         if (!travel && in.proximalReach > 0) {
             // 只调整未锁定的候选落点。先消耗预转量，再让低优先级足掌姿态退让。
             double height = in.hipY - (st.startGroundY + in.tipAboveSole);
@@ -435,14 +467,14 @@ final class WalkStepPlan {
                 for (int i = 0; i < 10; i++) {
                     float mid = (lo + hi) * .5f;
                     float angle = yaw + arrival + mid * (turn - arrival);
-                    double cx = rootX + rootDx - Math.cos(angle)*x + Math.sin(angle)*z;
-                    double cz = rootZ + rootDz - Math.sin(angle)*x - Math.cos(angle)*z;
+                    double cx = pivotX + rootDx - Math.cos(angle)*(x + localOffsetX) + Math.sin(angle)*(z + localOffsetZ);
+                    double cz = pivotZ + rootDz - Math.sin(angle)*(x + localOffsetX) - Math.cos(angle)*(z + localOffsetZ);
                     if (extension(in, landingHipX - cx, height, landingHipZ - cz, angle) > 0) hi = mid;
                     else lo = mid;
                 }
                 goalYaw = wrapAngle(yaw + arrival + lo * (turn - arrival));
-                goalX = rootX + rootDx - Math.cos(goalYaw)*x + Math.sin(goalYaw)*z;
-                goalZ = rootZ + rootDz - Math.sin(goalYaw)*x - Math.cos(goalYaw)*z;
+                goalX = pivotX + rootDx - Math.cos(goalYaw)*(x + localOffsetX) + Math.sin(goalYaw)*(z + localOffsetZ);
+                goalZ = pivotZ + rootDz - Math.sin(goalYaw)*(x + localOffsetX) - Math.cos(goalYaw)*(z + localOffsetZ);
             }
         }
         if (authored && speed > 1e-4f) {
@@ -454,8 +486,8 @@ final class WalkStepPlan {
             float at = path.timeAt(path.phaseAt(landingTime) + entry);
             path.sample(at);
             float angle = turnAhead(at - originTime);
-            double dx = goalX - (rootX + path.offsetX - originX + Math.cos(angle) * hx - Math.sin(angle) * hz);
-            double dz = goalZ - (rootZ + path.offsetZ - originZ + Math.sin(angle) * hx + Math.cos(angle) * hz);
+            double dx = goalX - (pivotX + path.offsetX - originX + Math.cos(angle) * hx - Math.sin(angle) * hz);
+            double dz = goalZ - (pivotZ + path.offsetZ - originZ + Math.sin(angle) * hx + Math.cos(angle) * hz);
             double lateral = dx * uz - dz * ux;
             // 预测期间以原片接触时的相对高度计算，不把当前抬升的根高度一直外推到落地。
             double tipY = Float.isFinite(st.landingY) && Double.isFinite(in.rootY)

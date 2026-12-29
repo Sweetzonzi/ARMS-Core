@@ -10,6 +10,7 @@ import com.jme3.bullet.collision.shapes.infos.ChildCollisionShape;
 import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
+import com.simsilica.mathd.Vec3d;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
@@ -190,6 +191,7 @@ public final class LocomotionAssembly {
     private final List<Foot> driveFeet = new ArrayList<>();
     private List<Foot> feet = walkFeet;
     private final FootGaitCoordinator footGait = new FootGaitCoordinator();
+    private final Vec3d pivotOffsetFromRoot = new Vec3d();
 
     // 主线程每刻至多预约一次。只有物理线程访问协调器和地形探针，跨线程只传不可变快照。
     private @Nullable UUID footprintViewer;
@@ -601,6 +603,10 @@ public final class LocomotionAssembly {
                 frame.walkVelocity.z, frame.yawRate, frame.yaw, frame.steeringSpeed);
         plan.rhythm(frame.walkCycle(), walkCycles().get("walk"), Float.NaN, frame.walkRate(),
                 frame.walkPathScale, frame.travelling, frame.running, frame.dt);
+        if (plan.turnAhead(frame.dt) != 0f) {
+            motion.centerOffset(frame.root, pivotOffsetFromRoot);
+            plan.pivotOffset(pivotOffsetFromRoot.x, pivotOffsetFromRoot.z);
+        }
         footGait.prepare(walkInputs, frame.dt);
         var schedule = footGait.scheduler;
         if (frame.presenter != null && frame.walkCycle() != null && schedule.enabled()) {

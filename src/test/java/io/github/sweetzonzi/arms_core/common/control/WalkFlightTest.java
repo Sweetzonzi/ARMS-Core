@@ -119,6 +119,51 @@ class WalkFlightTest {
     }
 
     @Test
+    void leavingAnInsideSupportStartsExactlyWhereTheFootWasPlanted() {
+        var feet = List.of(in);
+        for (int i = 0; i <= 10; i++) {
+            frame(i * 0.01f);
+            // 身体已转过支点。按新横轴投影，旧支点不足原站宽的一半。
+            in.restOffsetX = -0.25f;
+            in.restX = in.hipX = in.animX = 0.25;
+            if (i == 10) gait.state(0).targetX = 0.1;
+            gait.advance(feet, 0.01f, 0);
+        }
+        var st = gait.state(0);
+        assertEquals(SWINGING, st.mode);
+        assertEquals(0.1, st.startX, 1e-6);
+        assertEquals(st.startX, st.targetX, 1e-6);
+        assertEquals(st.startZ, st.targetZ, 1e-6);
+        assertTrue(st.contactBlend > 0);
+    }
+
+    @Test
+    void changedVelocityAtContactDoesNotRestartTheLandingCurve() {
+        var feet = List.of(in);
+        for (int i = 0; i < 70; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+        }
+        var st = gait.state(0);
+        assertEquals(SWINGING, st.mode);
+        assertTrue(st.entrySpan > 0);
+        st.progress = Math.nextDown(1f);
+        frame(0.7f);
+        // 这一刻按新速度重算会得到完整锁定，已承诺的落地曲线仍有余程。
+        gait.plan.motion(0, in.hipZ, 0, 0, 1, 0, 0, 0);
+        gait.plan.rhythm(cycle, null, 0.9f, 1, 1, true, true, 0.01f);
+        double height = st.entryLift(in, 0);
+        double x = st.startX + (st.endX - st.startX) * st.alongPath(1);
+        double z = st.startZ + (st.endZ - st.startZ) * st.alongPath(1);
+        gait.advance(feet, 0.01f, 0);
+        assertEquals(PLANTED, st.mode);
+        assertTrue(height > 0);
+        assertEquals(height, st.targetTipY, 1e-5);
+        assertEquals(x, st.targetX, 1e-5);
+        assertEquals(z, st.targetZ, 1e-5);
+    }
+
+    @Test
     void releasesUnreachableSupportAtAnEdgeAndOnlyReplansOntoAValidSurface() {
         var feet = List.of(in);
         in.landingSampler = (x, z, remaining, yaw) -> Float.NaN;
