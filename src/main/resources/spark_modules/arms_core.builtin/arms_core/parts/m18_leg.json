@@ -14,9 +14,9 @@
       ],
       "locomotion": {
         "push_off": {
-          "horizontal_impulse": 420,
-          "vertical_impulse": 182.5,
-          "boost_force": 250
+          "horizontal_impulse": 950,
+          "vertical_impulse": 300,
+          "boost_force": 700
         },
         "supports": {
           "sole": {
@@ -182,9 +182,9 @@
       ],
       "locomotion": {
         "push_off": {
-          "horizontal_impulse": 420,
-          "vertical_impulse": 182.5,
-          "boost_force": 250
+          "horizontal_impulse": 950,
+          "vertical_impulse": 300,
+          "boost_force": 700
         },
         "supports": {
           "sole": {
