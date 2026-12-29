@@ -208,6 +208,22 @@ class WalkTrajectoryTest {
     }
 
     @Test
+    void brakingForecastFindsEdgeTimeOnTheActualPathAndStopsExtendingAtRest() {
+        begin(new double[]{0, 1, 0}, false, 0, 1, 0);
+        float stop = path.brakingTime(4);
+        assertTrue(stop > 0);
+        path.sample(stop);
+        float distance = path.offsetZ;
+        assertTrue(distance > 0 && distance < 4);
+        float halfway = path.brakingTime(distance / 2);
+        assertTrue(halfway < stop / 2);
+        path.sample(halfway);
+        assertEquals(distance / 2, path.offsetZ, 1e-5f);
+        path.reset();
+        assertEquals(0, path.brakingTime(4));
+    }
+
+    @Test
     void brakingStopsAndReversalAccumulatesAbsoluteTravel() {
         begin(new double[]{0, 0, 1}, false, 0, 1, 0);
         path.sample(1f);

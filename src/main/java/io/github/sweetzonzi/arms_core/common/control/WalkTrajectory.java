@@ -74,6 +74,25 @@ final class WalkTrajectory {
 
     boolean started() { return started; }
 
+    /** 收步时调度器已停止行走时钟，驱动预测仍可提供制动位移。 */
+    private boolean braking() { return started && !legs.isEmpty() && !moving; }
+
+    /**
+     * 从当前物理步开始沿制动轨迹走完给定水平距离所需的时间。
+     * 到达停止位置或耗尽积分预算就截断，不把最后的残速无限外推。
+     */
+    float brakingTime(float horizontalDistance) {
+        if (!braking() || !(horizontalDistance > 0)) return 0;
+        float goal = horizontalDistance * slope;
+        for (int i = 1; i <= MAX_STEPS; i++) {
+            if (i > count) advance();
+            float travel = path[i] - path[i - 1];
+            if (!(travel > 0)) return (i - 1) * dt;
+            if (path[i] >= goal) return (i - 1 + (goal - path[i - 1]) / travel) * dt;
+        }
+        return MAX_STEPS * dt;
+    }
+
     /** 用实测世界速度起算。实速方向变化率只影响路径，机体偏航另用于旋转站位。 */
     void start(float speedX, float speedZ, float rate, float pathScale, float playbackPerSecond) {
         count = 0;

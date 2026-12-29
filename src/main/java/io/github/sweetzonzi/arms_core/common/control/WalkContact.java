@@ -141,8 +141,7 @@ final class WalkContact {
                 exitX = st.path.x * rate;
                 exitZ = st.path.z * rate;
             }
-            float height = (float) Math.max(0, in.animY - st.targetGroundY - in.tipAboveSole);
-            lift = clearanceHeight(peakLift * (float) Math.sin(Math.PI * tail), (1 - weight) * height);
+            lift = clearanceHeight(peakLift * (float) Math.sin(Math.PI * tail), (1 - weight) * in.animationLift());
         }
         st.targetTipY = st.targetGroundY + in.tipAboveSole + lift;
         constrain(in, st, x, z);

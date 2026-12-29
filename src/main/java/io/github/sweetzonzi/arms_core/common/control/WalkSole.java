@@ -17,6 +17,7 @@ final class WalkSole {
     final float halfHeight;
     final float halfWidth, halfDepth;
     final float rimClearance;
+    private final float rimRadius;
     String hip;
     private final Quaternion leveled = new Quaternion();
     final Quaternion rotation = new Quaternion();
@@ -57,7 +58,8 @@ final class WalkSole {
             shape = new SphereCollisionShape(radius);
             halfDepth = halfWidth = halfHeight = radius;
         }
-        rimClearance = GroundProbe.rimClearance(radius > 0 ? radius : shape.getMargin());
+        rimRadius = radius > 0 ? radius : shape.getMargin();
+        rimClearance = GroundProbe.rimClearance(rimRadius);
     }
 
     void orient(float yaw) {
@@ -125,11 +127,19 @@ final class WalkSole {
                                 projected.yaw, -dx * fraction, -dz * fraction, edge);
                 float distance = rise > 0 ? hit : at - hit;
                 boolean isolated = hit <= at && (rise > 0 || hit > GroundProbe.EPSILON);
-                if (isolated && rise < 0 && hit < distance) {
-                    // 从远端反扫可能先撞到下一条棱。若两端之间已经进入低侧踏面，优先检查近半段。
-                    float mid = frame.probe.sole(frame.space, this, (x + tx) * .5f, (z + tz) * .5f,
+                // 上行扫到第一道立面，下行反扫却先碰到最后一道。到棱的高侧再探一次，
+                // 跨过形状圆角再量踏面。存在中间层就缩短线段重扫，不能把远端高度配给近棱。
+                float inside = distance + Math.copySign(rimRadius + GroundProbe.EPSILON, rise);
+                if (isolated && inside > near + GroundProbe.EPSILON && inside < at - GroundProbe.EPSILON) {
+                    float t = inside / dist;
+                    float mid = frame.probe.sole(frame.space, this, x + dx * t, z + dz * t,
                             projected.yaw, tread, length, length, null);
-                    isolated = Math.abs(mid - tread) <= Math.abs(mid - y);
+                    if (mid > Math.min(tread, y) + GroundProbe.EPSILON
+                            && mid < Math.max(tread, y) - GroundProbe.EPSILON) {
+                        far = at;
+                        at = inside;
+                        continue;
+                    }
                 }
                 if (isolated) {
                     crossingY = y;

@@ -227,10 +227,23 @@ final class WalkSupport {
 
     void forecast(WalkStepPlan plan) {
         float speed = (float) Math.hypot(plan.vx, plan.vz);
-        if (!continuous || !powered || !plan.travelling() || !(speed > 0 && maxRise > 0)) return;
-        float seconds = maxRise / (speed * MechaCharacter.MAX_WALK_SLOPE_GRADE);
+        if (!continuous || !powered || !(speed > 0 && maxRise > 0)) return;
+        // 松键只停止开新步。地形仍按同一条驱动轨迹推到刹停点，不把站定或原地转向当成前进。
+        float distance = maxRise / MechaCharacter.MAX_WALK_SLOPE_GRADE;
+        var path = plan.trajectory();
+        float seconds = plan.travelling() ? distance / speed : path.brakingTime(distance);
+        if (!(seconds > 0)) return;
         plan.projectInto(projected, seconds);
-        for (int i = 0; i < feet.size(); i++) feet.get(i).forecast(frame, projected, seconds);
+        for (int i = 0; i < feet.size(); i++) {
+            var foot = feet.get(i);
+            foot.forecast(frame, projected, seconds);
+            if (!plan.travelling() && Float.isFinite(foot.crossingTime)) {
+                // 足印扫掠给出路程比例。制动不匀速，需在积分轨迹上反查越棱时间。
+                float fraction = foot.crossingTime / seconds;
+                float travel = (float) Math.hypot(projected.rootX - plan.rootX, projected.rootZ - plan.rootZ);
+                foot.crossingTime = path.brakingTime(fraction * travel);
+            }
+        }
     }
 
     /** 只用本步采样的髋偏移和既有水平预测。试算不写回姿态，也不推进动画。 */

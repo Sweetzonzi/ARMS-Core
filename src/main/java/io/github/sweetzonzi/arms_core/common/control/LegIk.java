@@ -43,6 +43,7 @@ final class LegIk {
         boolean plant, walking, travelling, acceptHeight, running;
         float steeringSpeed;
         float terrainDelta;
+        float poseRootHeight;
 
         void begin(SubPart reference, PhysicsSpace space, GroundProbe probe, LocomotionMode mode,
                    float dt, float ground, float range, boolean plant, boolean walking,
@@ -109,13 +110,11 @@ final class LegIk {
     private final LocomotionAssembly.SupportShape shape;
     final WalkSole sole;
     private final float radius;
-    private float previousX, previousZ, previousFloor = Float.NaN;
-    private final com.jme3.math.Vector3f swingNormal = new com.jme3.math.Vector3f();
     private final Vector3f ankle = new Vector3f();
     private final LegHeight.Contact contact = new LegHeight.Contact();
     private final FootGaitCoordinator.LandingSampler landingSampler = this::samplePredictedWalkSurface;
     private final FootGaitCoordinator.SurfaceSampler surfaceSampler = this::sampleWalkSurface;
-    private final FootGaitCoordinator.FloorSampler floorSampler = this::sampleSwingFloor;
+    private final FootGaitCoordinator.SurfaceSampler floorSampler = this::sampleSwingFloor;
     private final Matrix4f endWorldRotation = new Matrix4f();
     private final Vector3f animated = new Vector3f();
     private final Vector3f solved = new Vector3f();
@@ -278,7 +277,6 @@ final class LegIk {
     }
 
     private void release() {
-        previousFloor = Float.NaN;
         if (!sole.passive) sole.fixed = false;
         animatedStep = -1;
         weight = 0f;
@@ -308,21 +306,8 @@ final class LegIk {
         return sole.reachable(frame, (float) x, y, (float) z, yaw) ? y : Float.NaN;
     }
 
-    private float sampleSwingFloor(double footX, double footZ) {
-        float length = chain.length();
-        float yaw = Float.isFinite(supportYaw) ? supportYaw : frame.rootYaw;
-        float x = (float) footX, z = (float) footZ;
-        float under = frame.probe.sole(frame.space, sole, x, z, yaw, frame.ground, length, length, null);
-        if (!Float.isFinite(previousFloor)) return under;
-        float dx = x - previousX, dz = z - previousZ;
-        float d = frame.probe.sweepSole(frame.space, sole, previousX, previousFloor + GroundProbe.EPSILON,
-                previousZ, yaw, dx, dz, swingNormal);
-        if (!Float.isFinite(d)) return under;
-        float f = Math.min(1f, (d + GroundProbe.EPSILON) / (float) Math.hypot(dx, dz));
-        float edge = frame.probe.sole(frame.space, sole, previousX + dx * f, previousZ + dz * f,
-                yaw, frame.ground, length, length, null);
-        if (!Float.isFinite(edge)) return under;
-        return Float.isFinite(under) ? Math.max(under, edge) : edge;
+    private float sampleSwingFloor(double x, double z) {
+        return frame.probe.footSurface(frame.space, (float) x, (float) z, frame.ground, chain.length());
     }
 
     void requestPose(Frame frame, boolean enabled) {
@@ -431,7 +416,6 @@ final class LegIk {
         frame.rotation.transform(animated);
         frame.rotation.transform(chain.origin(), pivot);
         endWorldRotation.rotation(frame.rotation).mul(baseEnd);
-        float gap = radius > 0f ? radius : Math.max(0f, animated.y - shape.lowestY(endWorldRotation));
         if (articulatedSole) {
             endWorldRotation.getUnnormalizedRotation(animatedSole).normalize();
             int last = binding.getEffector().getNode();
@@ -446,7 +430,8 @@ final class LegIk {
             out.proximalReach = chain.length() - ankle.length();
         }
         // 独立脚掌以平放时的支撑面规划。摆动中脚尖/后跟低于挂点的部分在确定朝向后补回。
-        float tipAboveSole = articulatedSole ? soleGap(flatSole) : gap;
+        float tipAboveSole = articulatedSole ? soleGap(flatSole)
+                : radius > 0 ? radius : Math.max(0f, animated.y - shape.lowestY(endWorldRotation));
         lastTipAboveSole = tipAboveSole;
 
         out.available = true;
@@ -455,8 +440,10 @@ final class LegIk {
         out.hipY = frame.root.y + pivot.y;
         out.hipZ = frame.root.z + pivot.z;
         out.rootY = frame.root.y;
+        out.animGroundY = frame.root.y - frame.poseRootHeight;
         out.animX = frame.root.x + animated.x;
-        out.animY = frame.root.y + animated.y + (tipAboveSole - gap);
+        // 摆动时只追踪原片足端。脚尖转动由姿态表达，不额外移动整条腿。
+        out.animY = frame.root.y + animated.y;
         out.animZ = frame.root.z + animated.z;
         if (hasRestOffset) {
             float sin = (float) Math.sin(frame.rootYaw), cos = (float) Math.cos(frame.rootYaw);
@@ -504,7 +491,6 @@ final class LegIk {
                 // 原地转步没有行进片提供足尖滚转。
                 orientation.rotationY((float) Math.PI - heading).mul(flatSole);
             }
-            targetY += soleGap(orientation) - lastTipAboveSole;
             orientation.mul(soleFrame);
         } else if (grounded) {
             groundFrame(orientation, surface.normal, st.heading(), forward);
@@ -517,9 +503,6 @@ final class LegIk {
         }
         goalDx = (float) (st.targetX - frame.root.x);
         goalDz = (float) (st.targetZ - frame.root.z);
-        previousX = (float) st.targetX;
-        previousZ = (float) st.targetZ;
-        previousFloor = (float) (st.targetTipY - lastTipAboveSole);
         target.set(goalDx, (float) (targetY - frame.root.y) - (grounded ? frame.terrainDelta : 0f), goalDz);
         if (weight < 1f || !evaluate) contact.clear();
         frame.rotation.transformInverse(target);

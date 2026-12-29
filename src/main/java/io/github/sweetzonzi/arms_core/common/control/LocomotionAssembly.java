@@ -49,6 +49,7 @@ public final class LocomotionAssembly {
         final SubPart subPart;
         final Matrix4f pose = new Matrix4f();
         final GravityLoad gravity = new GravityLoad();
+        float branchMass;
         final @Nullable JointDriverSubsystem gravityDriver;
         Node parent;
         JointGraph.Edge incoming;
@@ -183,7 +184,7 @@ public final class LocomotionAssembly {
         return feet.stream().map(foot -> foot.ik.sample()).toList();
     }
 
-    private record Foot(Support support, LegIk ik) {}
+    private record Foot(Node legRoot, Support support, LegIk ik) {}
     private record FrameGaitData(Map<String, WalkCycle> cycles, WalkCycleLoader.IdleStand idleStand) {
         static final FrameGaitData EMPTY = new FrameGaitData(Map.of(), WalkCycleLoader.IdleStand.EMPTY);
     }
@@ -568,7 +569,7 @@ public final class LocomotionAssembly {
             LegIk.levelSole(up, shape);
             up.transformInverse(tip.set(0, -face.radius, 0)).add(center.x, center.y, center.z);
         }
-        return new Foot(lowest, new LegIk(hip, end, tip, shape, lowest.shape));
+        return new Foot(legRoot, lowest, new LegIk(hip, end, tip, shape, lowest.shape));
     }
 
     boolean hasFeet() { return !walkFeet.isEmpty() || !driveFeet.isEmpty(); }
@@ -617,8 +618,12 @@ public final class LocomotionAssembly {
         if (walkInputs.size() > feet.size()) walkInputs.subList(feet.size(), walkInputs.size()).clear();
         boolean requested = false;
         for (int i = 0; i < feet.size(); i++) {
-            feet.get(i).ik.prepareStepInput(walkInputs.get(i));
-            requested |= walkInputs.get(i).available;
+            var foot = feet.get(i);
+            var input = walkInputs.get(i);
+            foot.ik.prepareStepInput(input);
+            input.massFraction = motion.mass() > 0 ? foot.legRoot.branchMass / motion.mass() : 0;
+            input.gravity = motion.verticalGravity();
+            requested |= input.available;
         }
         if (!requested) {
             if (frame.presenter != null) frame.presenter.releaseWalk();
@@ -696,7 +701,7 @@ public final class LocomotionAssembly {
                         && node.incoming.joint() != null;
                 node.powered = node.connected && (node == root || node.parent.powered) && !node.subPart.isDestroyed();
             }
-            if (node.connected) motion.add(node.subPart.body, node.gravity.weight);
+            node.branchMass = node.connected ? motion.add(node.subPart.body, node.gravity.weight) : 0;
             if (!node.powered) continue;
             var child = node.subPart;
             if (child.part instanceof BodyPart body && child == body.rootSubPart) {
@@ -712,6 +717,13 @@ public final class LocomotionAssembly {
                     hoverParts.add(new HoverPart(body, hover));
                     hoverAttrs.add(hover);
                 }
+            }
+        }
+        // 复用已连通的负载树。自由轮和挂件也随腿运动，不依赖骨骼名、链长或关节数量。
+        if (!walkFeet.isEmpty()) {
+            for (int i = loadCount - 1; i > 0; i--) {
+                var node = loadOrder[i];
+                if (node.connected) node.parent.branchMass += node.branchMass;
             }
         }
         // 所有下游节点的供能状态就绪后再筛腿。接地、悬挂行程与收放动画都不改变可选档位。

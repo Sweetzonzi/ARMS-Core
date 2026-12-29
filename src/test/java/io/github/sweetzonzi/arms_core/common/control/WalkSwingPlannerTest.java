@@ -1,16 +1,10 @@
 package io.github.sweetzonzi.arms_core.common.control;
 
-import io.github.sweetzonzi.arms_core.util.control.GaitAnalysis.Stance;
 import org.junit.jupiter.api.Test;
-
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class WalkSwingPlannerTest {
-    private static final WalkCycle.Foot FOOT = new WalkCycle.Foot(
-            "right_hip", new Stance(0.50f, 0.90f, 1.5f), List.of(new WalkCycle.Sample(0, -0.6f, 0)));
-    private static final WalkCycle CYCLE = new WalkCycle(1f, 1.5f, List.of(FOOT));
     private static final float CHAIN = 0.70f;
 
     @Test
@@ -33,16 +27,14 @@ class WalkSwingPlannerTest {
     @Test
     void ignoresFlatGroundWithoutObstacle() {
         var planner = new WalkSwingPlanner();
-        planner.onStance(CYCLE, 10.0f);
-        assertFalse(planner.update(CYCLE, 0.4f, 0.01f, 10.0f, 10.01f, 10.0f,
-                10.04, 0f, 0.0, 10.65, 0.0, CHAIN));
-        assertFalse(planner.isActive());
+        assertEquals(10.15f, planner.plan(10, 10, 10, .4f, .5f, .01f,
+                .15f, 0, 0, 10.7, 0, CHAIN), 1e-5f);
     }
 
     @Test
-    void stepUpLiftsEarlyToClearRiserAndLandsOnUpperTread() {
+    void stepUpClearsAMidpointRiserAndLandsOnUpperTread() {
         float start = WalkSwingPlanner.evaluateSoleHeight(0f, 0.5f, 0.5f, 0f, 0f);
-        float mid = WalkSwingPlanner.evaluateSoleHeight(0f, 0.5f, 0.5f, 0.45f, 0f);
+        float mid = WalkSwingPlanner.evaluateSoleHeight(0f, 0.5f, 0.5f, 0.5f, 0f);
         float end = WalkSwingPlanner.evaluateSoleHeight(0f, 0.5f, 0.5f, 1f, 0f);
         assertEquals(0f, start, 1e-5f);
         assertTrue(mid > 0.55f, "上阶过立面时应提前抬高越过 0.5 m 半砖并留净空，实际=" + mid);
@@ -66,35 +58,57 @@ class WalkSwingPlannerTest {
     }
 
     @Test
-    void hysteresisConfirmsTreadChangeSmoothlyAndLocksNearLanding() {
-        var planner = new WalkSwingPlanner();
-        planner.onStance(CYCLE, 10.0f);
-
-        // 起摆首帧预测 10.5 m，立即初始化为上阶规划
-        assertTrue(planner.update(CYCLE, 0.10f, 0.01f, 10.1f, 10.5f, 10.5f,
-                10.15, 0f, 0.0, 10.85, 0.0, CHAIN));
-        assertEquals(10.5f, planner.targetGroundY(), 1e-5f);
-
-        // 单步或两步毛刺预测 10.0 m 不得切换目标踏面
-        assertTrue(planner.update(CYCLE, 0.20f, 0.01f, 10.1f, 10.0f, 10.5f,
-                10.15, 0f, 0.0, 10.85, 0.0, CHAIN));
-        assertTrue(planner.update(CYCLE, 0.25f, 0.01f, 10.1f, 10.0f, 10.5f,
-                10.15, 0f, 0.0, 10.85, 0.0, CHAIN));
-        assertEquals(10.5f, planner.targetGroundY(), 1e-5f);
-
-        // 连续第 3 步确认后才开始按 TREAD_SPEED 平滑过渡（不单步瞬移到 10.0）
-        assertTrue(planner.update(CYCLE, 0.30f, 0.01f, 10.1f, 10.0f, 10.5f,
-                10.15, 0f, 0.0, 10.85, 0.0, CHAIN));
-        assertEquals(10.5f - WalkSwingPlanner.TREAD_SPEED * 0.01f, planner.targetGroundY(), 1e-5f);
-
-        // 进入摆动末段（u >= COMMIT_PROGRESS）后锁层，连续多次外部跳变不再改踏面
-        float committedBeforeLock = planner.targetGroundY();
-        for (int i = 0; i < 6; i++) {
-            planner.update(CYCLE, 0.82f + i * 0.02f, 0.01f, 10.1f, 10.5f, 10.5f,
-                    10.15, 0f, 0.0, 10.85, 0.0, CHAIN);
+    void changedTreadContinuesTheCurrentVelocityAndStillReachesTheNewHeight() {
+        for (float scale : new float[]{1, 3}) {
+            for (float step : new float[]{.5f, -.5f}) {
+                var planner = new WalkSwingPlanner();
+                float dt = .01f;
+                float before = planner.plan(0, 0, 0, .38f, 1, dt, .19f * scale, 0, 0, scale, 0, 2 * scale);
+                float at = planner.plan(0, 0, 0, .39f, 1, dt, .2f * scale, 0, 0, scale, 0, 2 * scale);
+                float next = planner.plan(0, step * scale, 0, .4f, 1, dt, .21f * scale,
+                        0, 0, scale, 0, 2 * scale);
+                assertEquals(at - before, next - at, .001f * scale);
+                assertEquals(step * scale, planner.plan(0, step * scale, 0, 1, 1, dt, 0,
+                        0, 0, scale, 0, 2 * scale), 1e-5f);
+            }
         }
-        // 已锁在 10.0 方向上，平滑向 10.0 收敛而不会被 10.5 抢回去
-        assertTrue(planner.targetGroundY() < committedBeforeLock);
+    }
+
+    @Test
+    void changingLevelDependsOnTotalSwingingMassAndTimeLeftInEitherDirection() {
+        // 半格、三分之一整机质量，三次接续在剩余 1/√g 秒时达到整机重量。
+        for (double h : new double[]{.5, -.5}) {
+            assertTrue(WalkSwingPlanner.canChangeLevel(h, .4f, 1f / 3, 10));
+            assertFalse(WalkSwingPlanner.canChangeLevel(h, .2f, 1f / 3, 10));
+            assertTrue(WalkSwingPlanner.canChangeLevel(h, .2f, .1f, 10));
+            assertFalse(WalkSwingPlanner.canChangeLevel(h, .2f, .1f + .1f, 10));
+            assertTrue(WalkSwingPlanner.canChangeLevel(h, .2f, 1f / 3, 0));
+        }
+    }
+
+    @Test
+    void coastingDoesNotAddASecondLiftAndNewSwingsDoNotInheritIt() {
+        var planner = new WalkSwingPlanner();
+        planner.plan(0, 0, 0, .5f, .6f, .01f, .4f, 0, 0, 1, 0, 2);
+        planner.handoff(true);
+        float previous = .4f;
+        for (int i = 1; i <= 30; i++) {
+            float y = planner.plan(0, 0, 0, i / 30f, .3f, .01f, .4f, 0, 0, 1, 0, 2);
+            assertTrue(y <= previous);
+            previous = y;
+        }
+        assertEquals(0, previous, 1e-5f);
+        planner.clear();
+        assertEquals(.4f, planner.plan(0, 0, 0, .5f, .6f, .01f, .4f, 0, 0, 1, 0, 2), 1e-5f);
+    }
+
+    @Test
+    void newObstacleIsBlendedIntoTheSwingInsteadOfLiftingTheFootInOneStep() {
+        var planner = new WalkSwingPlanner();
+        float y = planner.plan(0, 0, 0, .3f, .6f, .01f, .1f, 0, 0, 1.5, 0, 2);
+        float next = planner.plan(0, 0, .5f, .32f, .6f, .01f, .1f, 0, 0, 1.5, 0, 2);
+        assertTrue(next > y && next - y < .01f);
+        assertEquals(0, planner.plan(0, 0, .5f, 1, .6f, .01f, 0, 0, 0, 1.5, 0, 2), 1e-5f);
     }
 
     @Test
@@ -109,25 +123,21 @@ class WalkSwingPlannerTest {
     }
 
     @Test
-    void multiStepClimbTransitionsTowardSlopeChordAndRespectsUnderFootEnvelope() {
-        // 奔跑一步跨越 3 级 0.5 m 台阶（delta = 1.5 m，腿长 L = 1.0 m）：
-        // 相比单级前凸（u=0.45 已接近 1.5 m），跨多级基线向斜坡弦线过渡，避免前半程提前顶髋，
-        // 同时叠加当前脚下局部地形 currentFloorY = 0.75 m，保证越过中间台阶棱角。
-        float singleStepRatio = WalkSwingPlanner.evaluateSoleHeight(0f, 0.5f, 0.5f, Float.NaN, 0.45f, 0f, 1.0f) / 0.5f;
-        float multiAtMid = WalkSwingPlanner.evaluateSoleHeight(0f, 1.5f, 1.5f, 0.75f, 0.45f, 0f, 1.0f);
-        float multiAtEnd = WalkSwingPlanner.evaluateSoleHeight(0f, 1.5f, 1.5f, 1.5f, 1.0f, 0f, 1.0f);
-        assertTrue(singleStepRatio > 1.1f);
-        assertTrue(multiAtMid < 1.35f, "跨多级前半程不应提前拉满至 3 级终点高度，实际=" + multiAtMid);
-        assertTrue(multiAtMid >= 0.75f + WalkSwingPlanner.STEP_CLEARANCE * 0.9f,
-                "跨多级中段应高于当前脚下中间台阶棱角，实际=" + multiAtMid);
-        assertEquals(1.5f, multiAtEnd, 1e-5f);
+    void climbUsesTheSampledMidpointInsteadOfAssumingTheTopTreadIsAlreadyUnderTheFoot() {
+        // 起落点完全相同，只改变两点之间的实际踏面。没有提前撞到立面时应使用完整步时。
+        float slope = WalkSwingPlanner.evaluateSoleHeight(0, 1.5f, .75f, .5f, 0, 1);
+        float earlyRiser = WalkSwingPlanner.evaluateSoleHeight(0, 1.5f, 1.5f, .5f, 0, 1);
+        assertEquals(.75f + WalkSwingPlanner.STEP_CLEARANCE, slope, 1e-5f);
+        assertEquals(1.5f + WalkSwingPlanner.STEP_CLEARANCE, earlyRiser, 1e-5f);
+        assertEquals(1.5f, WalkSwingPlanner.evaluateSoleHeight(0, 1.5f, .75f, 1, 0, 1), 1e-5f);
+        assertEquals(.75f + .25f, WalkSwingPlanner.evaluateSoleHeight(0, 1.5f, .75f, .5f, .25f, 1), 1e-5f);
     }
 
     @Test
-    void scalesClearanceTreadSpeedAndHipLimitForLargeMecha() {
+    void scalesClearanceAndHipLimitForLargeMecha() {
         float largeLeg = 3.5f;
         // 大机体跨越 1.5 m（0.43 L，等同常规腿跨单级台阶），净空按腿长等比例放大
-        float midLarge = WalkSwingPlanner.evaluateSoleHeight(0f, 1.5f, 1.5f, 0.75f, 0.45f, 0f, largeLeg);
+        float midLarge = WalkSwingPlanner.evaluateSoleHeight(0f, 1.5f, 1.5f, 0.5f, 0f, largeLeg);
         assertTrue(midLarge > 1.5f + WalkSwingPlanner.STEP_CLEARANCE * largeLeg * 0.8f,
                 "大机体单步跨多级 0.5 m 梯时抬脚净空应随腿长比例放大，实际=" + midLarge);
 
@@ -135,16 +145,6 @@ class WalkSwingPlannerTest {
         float hipClamped = WalkSwingPlanner.clampReach(15.0f, 0.0, 14.0, 0.0, largeLeg);
         assertEquals(14.0f - WalkSwingPlanner.MIN_HIP_CLEARANCE * largeLeg, hipClamped, 1e-4f);
 
-        // 大机体换层限速按腿长等比例放大
-        var planner = new WalkSwingPlanner();
-        planner.onStance(CYCLE, 10.0f);
-        assertTrue(planner.update(CYCLE, 0.10f, 0.01f, 10.0f, 12.0f, 11.0f, 10.5f,
-                10.2, 0f, 0.0, 13.4, 0.0, largeLeg));
-        for (int i = 0; i < WalkSwingPlanner.CONFIRM_STEPS; i++) {
-            planner.update(CYCLE, 0.20f + i * 0.05f, 0.01f, 10.0f, 10.0f, 11.0f, 10.5f,
-                    10.2, 0f, 0.0, 13.4, 0.0, largeLeg);
-        }
-        assertEquals(12.0f - WalkSwingPlanner.TREAD_SPEED * largeLeg * 0.01f, planner.targetGroundY(), 1e-4f);
     }
 
     @Test

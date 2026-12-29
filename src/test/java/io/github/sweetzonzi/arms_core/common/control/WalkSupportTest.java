@@ -5,11 +5,14 @@ import com.jme3.bullet.PhysicsSpace;
 import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Vector3f;
+import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import org.joml.Quaternionf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -191,6 +194,50 @@ class WalkSupportTest {
     }
 
     @Test
+    void brakingSeesOnlyEdgesReachedBeforeRestWithoutStartingTheGaitClock() {
+        var foot = plate();
+        box(0, 0, 0, 4, .5f, 4);
+        box(0, .5f, 1, 2, .25f, 1);
+        frame.root.z = -.6;
+        sample(false, 0, foot);
+        var plan = new WalkStepPlan();
+        var legs = List.of(new LegDriveAttr(900, 900, 2, 4, 8, 1, 500, 0));
+        for (float speed : new float[]{3f, .1f}) {
+            sample(true, 0, foot);
+            plan.trajectory().drive(legs, new double[]{0, 1, 0}, -1, false, 0, 0, 1, 1,
+                    frame.dt, 100, 1, 981, 9.81f, 0, 0, 0, 0);
+            plan.motion(0, frame.root.z, 0, 0, speed, 0, 0, 0);
+            plan.rhythm(null, null, Float.NaN, 1, 1, false, false, frame.dt);
+            support.forecast(plan);
+            support.resolve();
+            assertFalse(plan.travelling());
+            assertEquals(0, support.ground, GroundProbe.EPSILON);
+            assertEquals(speed > 1, Float.isFinite(foot.crossingTime));
+            if (speed > 1) {
+                plan.trajectory().sample(foot.crossingTime);
+                assertEquals(.2f, plan.trajectory().offsetZ, GroundProbe.EPSILON);
+                assertTrue(support.terrain > 0);
+            } else assertEquals(support.ground, support.terrain);
+        }
+    }
+
+    @Test
+    void withdrawingPreviewBrakesInBothDirectionsBeforeReturningToTheTread() {
+        for (float sign : new float[]{-1, 1}) {
+            float gap = sign * .4f, previous = -sign * .01f;
+            for (int i = 0; i < 100; i++) {
+                float delta = SupportHeight.settleDelta(gap, previous, 10f, .01f);
+                assertTrue(Math.abs(delta - previous) <= .001001f);
+                if (i == 0) assertTrue(delta * previous > 0);
+                gap -= delta;
+                previous = delta;
+            }
+            assertEquals(0, gap, 1e-5f);
+            assertEquals(0, previous, 1e-5f);
+        }
+    }
+
+    @Test
     void previewFindsFirstTreadWhenEndpointIsTwoRisersAway() {
         var foot = sole(0, .1f, 0);
         frame.root.z = -.25;
@@ -204,6 +251,31 @@ class WalkSupportTest {
         assertEquals(.5f, foot.crossingY, GroundProbe.EPSILON);
         assertTrue(foot.preview > 0 && foot.preview < .5f);
         assertEquals(0, foot.tread, GroundProbe.EPSILON);
+    }
+
+    @Test
+    void twoLegalRisersInsideOneForecastUseTheFirstEdgeInBothDirections() {
+        var foot = plate();
+        frame.range = 1.2f;
+        box(0, 0, 0, 4, .5f, 4);
+        box(0, .5f, .25f, 1, .25f, .25f);
+        box(0, 1, 1.5f, 1, .5f, 1);
+        var future = new WalkStepPlan();
+        frame.root.z = -.6;
+        sample(false, 0, foot);
+        future.rootZ = .3;
+        foot.forecast(frame, future, .9f);
+        assertEquals(.5f, foot.crossingY, GroundProbe.EPSILON);
+        assertEquals(.2f, foot.crossingTime, GroundProbe.EPSILON);
+        assertEquals(.25f, foot.preview, GroundProbe.EPSILON);
+
+        frame.root.z = .3;
+        sample(false, 1, foot);
+        future.rootZ = -.6;
+        foot.forecast(frame, future, .9f);
+        assertEquals(.5f, foot.crossingY, GroundProbe.EPSILON);
+        assertEquals(.2f, foot.crossingTime, GroundProbe.EPSILON);
+        assertEquals(.75f, foot.preview, GroundProbe.EPSILON);
     }
 
     @Test

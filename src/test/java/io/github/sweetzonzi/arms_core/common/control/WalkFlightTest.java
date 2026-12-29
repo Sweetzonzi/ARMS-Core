@@ -211,6 +211,57 @@ class WalkFlightTest {
     }
 
     @Test
+    void brakingBeforeAnEdgeReplansTheTreadAsSoonAsTheSwingChangesPath() {
+        var feet = List.of(in);
+        for (int i = 0; i <= 40; i++) {
+            frame(i * .01f);
+            in.surfaceSampler = (x, z) -> z > 2 ? -.5f : 0;
+            gait.advance(feet, .01f, 0);
+        }
+        var st = gait.state(0);
+        assertEquals(SWINGING, st.mode);
+        assertEquals(-.5, st.endGroundY, 1e-5);
+        double z = st.targetZ, y = st.targetTipY;
+        gait.plan.motion(0, in.hipZ, 0, 0, 0, 0, 0, 0);
+        gait.plan.rhythm(null, cycle, Float.NaN, 1, 1, false, false, 0);
+        gait.advance(feet, 0, 0);
+        assertEquals(0, st.endGroundY, 1e-5);
+        assertEquals(in.restZ, st.endZ, 1e-5);
+        assertEquals(z, st.targetZ, 1e-5);
+        assertEquals(y, st.targetTipY, 1e-5);
+    }
+
+    @Test
+    void risingBodyDoesNotAddTheStepHeightToTheAuthoredLift() {
+        var feet = List.of(in);
+        boolean swung = false;
+        for (int i = 0; i <= 85; i++) {
+            frame(i * .01f);
+            gait.advance(feet, .01f, 0);
+            if (swung && gait.state(0).mode == PLANTED) break;
+            swung |= gait.state(0).mode == SWINGING;
+        }
+        var st = gait.state(0);
+        assertTrue(swung);
+        assertEquals(PLANTED, st.mode);
+        // 同一片段、同一踏面。只移动原片的地面参考，进出承重区时抬脚量都应相同。
+        double start = gait.scheduler.clock();
+        for (double time : new double[]{start + .01, start + .39}) {
+            in.animGroundY = 0;
+            in.animY = .08;
+            st.support.apply(gait.plan, in, st, time);
+            assertTrue(st.support.weight > 0 && st.support.weight < 1);
+            double y = st.targetTipY;
+            for (double change : new double[]{.5, -.5}) {
+                in.animGroundY = change;
+                in.animY = change + .08;
+                st.support.apply(gait.plan, in, st, time);
+                assertEquals(y, st.targetTipY, 1e-5);
+            }
+        }
+    }
+
+    @Test
     void changedVelocityAtContactDoesNotRestartTheLandingCurve() {
         var feet = List.of(in);
         for (int i = 0; i < 70; i++) {
@@ -225,7 +276,7 @@ class WalkFlightTest {
         // 这一刻按新速度重算会得到完整锁定，已承诺的落地曲线仍有余程。
         gait.plan.motion(0, in.hipZ, 0, 0, 1, 0, 0, 0);
         gait.plan.rhythm(cycle, null, 0.9f, 1, 1, true, true, 0.01f);
-        double height = st.entryLift(in, 0);
+        double height = st.entryLift(in);
         double x = 0, z = swingZ(0.9);
         gait.advance(feet, 0.01f, 0);
         assertEquals(PLANTED, st.mode);
