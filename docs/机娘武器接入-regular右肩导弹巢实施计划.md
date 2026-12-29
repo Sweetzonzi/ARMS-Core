@@ -13,7 +13,7 @@
 | 依赖 | 本站消费的结果 |
 | --- | --- |
 | [MM 射击调度实施计划](../../Machine-Max/docs/plan/进行中/武器系统-武器控制器与发射器射击调度实施计划.md)第 1.1、2 至 4、6 节 | W1 提供按站选档与快切框架。W2 提供翻译键模式表、默认档、共享模式菜单和 `PRESS` 单发。W3 提供有限齐射、轮射与逐发额度。W4 提供准备、可靠动作、`RELEASE` 与中止。W5 联调。右肩按单管额定射速工作 |
-| [MM 多目标锁定与自主制导实施计划](../../Machine-Max/docs/plan/计划中/武器系统-多目标锁定与自主制导实施计划.md)第 2 至 6 节 | T1、T2 支持单发自主弹，T3、T4 提供站级准备名单、逐发装订和操作端反馈。MM 执行候选复核、弹药扣取、制导和命中 |
+| [MM 多目标锁定与自主制导实施计划](../../Machine-Max/docs/plan/进行中/武器系统-多目标锁定与自主制导实施计划.md)第 2 至 6 节 | T1、T2 支持单发自主弹，T3、T4 提供站级准备名单、逐发装订和操作端反馈。MM 执行候选复核、弹药扣取、制导和命中 |
 | ARMS | 固定肩站的模型与内容、机体输入和失权处理、提供宿主观察源与选敌许可、操作提示、两构型验收。ARMS 不另存每管库存、轮射游标、跟踪目标或飞行状态 |
 
 本文源码短路径以 `src/main/java/io/github/sweetzonzi/arms_core/` 为根，内容短路径以 `src/main/resources/spark_modules/arms_core.builtin/arms_core/` 为根。JSON 的 `#` 后是可检索的字段或骨骼名。
@@ -59,7 +59,7 @@
 | `subsystems/weapons/right_pod_loader.json` | 共用 `machine_max:ammo_loader`，`can_supply_multiple=true`，逐管并行装填，每管 2 秒，通过同一发现频道点名肩巢弹药架 |
 | `subsystems/weapons/right_pod_rack.json` | 独立 `machine_max:regen_ammo_rack`，安装侧 `belt_definition` 每份一枚。容量 32 枚，耗尽后延迟 1.5 秒，按 480 枚/分钟整批再生 4 秒。满载合计 32 枚在管、32 枚备弹 |
 | `projectiles/regular_pod_marker.json`、`particles/regular_pod_trail.particle.json` | A1 的 `arms_core:regular_pod_marker` 每发一枚，口径 16 mm、初速 24 格/秒、寿命 1.8 秒。无重力、无制导、无战斗部，穿深、基础伤害、方块伤害系数均为零。橙色曳光配短烟迹 |
-| `projectiles/regular_pod_missile.json` | A2 计划使用 `arms_core:regular_pod_missile`，`ballistic` 弹种，每整发一枚。采用 MM 的 `machine_max:autonomous` 导引头和 `machine_max:pure_pursuit` 制导律，飞行、碰撞、寿命、尾迹及效果由弹种声明 |
+| `projectiles/regular_pod_missile.json` | A2 计划使用 `arms_core:regular_pod_missile`，`ballistic` 弹种，每整发一枚。采用 MM 的理想导引头 `machine_max:ideal` 和 `machine_max:pure_pursuit` 制导律，飞行、碰撞、寿命、尾迹及效果由弹种声明 |
 | `lang/zh_cn.json`、`lang/en_us.json` | A1 提供肩站、各管、装弹机和弹仓名称。A3 提供第 3 节两个 `arms_core` 专用模式的译文。通用单发键由 MM 的 `Machine-Max_Builtin` 包提供 |
 
 安装侧按 `parts/regular_arm.json#ammo_discovery_targets` 的结构，以明确子系统名连成「各管 → 共享装弹机 → 肩巢弹药架」。独立频道、标签和弹链避免与 `ammo_shotgun` 互取。核对命名空间、型号引用、语言键、图标和音效。首期不为肩巢增加独立零件、持握状态或损伤体系。
