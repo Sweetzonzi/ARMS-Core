@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>闪避改向与动量预算 · ARMS-Core</title>
+  <style>
+    :root {
+      color-scheme:light dark;
+      --foreground:#172735; --muted:#506374; --background:#fff;
+      --paper:#f0f4f7; --border:#ccd6dc; --viz-series-1:#a14412; --viz-series-2:#00746f;
+    }
+    @media(prefers-color-scheme:dark) {
+      :root {
+        --foreground:#ecf3fb; --muted:#adbfcf; --background:#151e26;
+        --paper:#10161c; --border:#374654; --viz-series-1:#ffac76; --viz-series-2:#6fdbd5;
+      }
+    }
+    * { box-sizing:border-box }
+    body { margin:0; font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif; background:var(--paper); color:var(--foreground) }
+    main { max-width:980px; margin:4vh auto; display:grid; gap:18px; background:var(--background); padding:clamp(14px,3vw,36px); border:1px solid var(--border); border-radius:12px }
+    h1 { margin:0; font-size:clamp(21px,3.5vw,28px) }
+    button { cursor:pointer; font:inherit; padding:6px 12px; border:1px solid var(--border); color:inherit; border-radius:6px; background:var(--background) }
+    button[aria-pressed="true"] { color:var(--background); background:var(--foreground); border-color:var(--foreground) }
+    button:hover { border-color:var(--foreground) }
+    .viz-row { display:flex; flex-wrap:wrap; gap:8px }
+    .viz-controls { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr)); gap:18px }
+    .tabular-nums { font-variant-numeric:tabular-nums }
+    .form-label output { float:right; color:var(--viz-series-2); font-weight:600 }
+    .form-range { width:100%; display:block; accent-color:var(--viz-series-2); margin:9px 0 0 }
+    .text-muted { color:var(--muted) }
+    .text-small { font-size:14px }
+    strong { color:var(--ink) }
+    hr { width:100%; margin:0; border:0; border-top:1px solid var(--border) }
+    #arms-dodge-momentum .dm-intro { display:grid; gap:5px; }
+    #arms-dodge-momentum .dm-field { display:grid; gap:4px; min-width:0 }
+    #arms-dodge-momentum .dm-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
+    #arms-dodge-momentum .dm-head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:3px 6px; align-items:baseline }
+    #arms-dodge-momentum .dm-a { --ink:var(--viz-series-1) }
+    #arms-dodge-momentum .dm-b { --ink:var(--viz-series-2) }
+    #arms-dodge-momentum .dm-map { width:100%; display:block; overflow:hidden }
+    #arms-dodge-momentum .dm-axis { stroke:color-mix(in srgb,var(--foreground) 28%,transparent) }
+    #arms-dodge-momentum .dm-line { stroke:color-mix(in srgb,var(--foreground) 11%,transparent) }
+    #arms-dodge-momentum .dm-track { fill:none; stroke:var(--ink); stroke-width:2.5; stroke-linejoin:round; stroke-linecap:round }
+    #arms-dodge-momentum .dm-note { display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center }
+    #arms-dodge-momentum .dm-mark { display:inline-block; width:10px; height:10px; margin-right:6px; background:var(--ink); border-radius:50% }
+    #arms-dodge-momentum .dm-b .dm-mark { border-radius:1px }
+    #arms-dodge-momentum output { white-space:nowrap }
+    @media(max-width:690px) {
+      #arms-dodge-momentum .dm-pair { grid-template-columns:minmax(0,1fr); gap:12px }
+    }
+  </style>
+</head>
+<body>
+<main id="arms-dodge-momentum">
+  <div class="dm-intro">
+    <h1>闪避后 0.4 秒的俯视轨迹</h1>
+    <div class="text-small text-muted">入场方向 →　主推进总冲量 840 N·s　无地面力、阻力或碰撞</div>
+  </div>
+  <div class="viz-row" role="group" aria-label="闪避方向">
+    <button type="button" class="btn" data-angle="0" aria-pressed="false">前闪 →</button>
+    <button type="button" class="btn" data-angle="90" aria-pressed="true">横闪 ↑</button>
+    <button type="button" class="btn" data-angle="135" aria-pressed="false">斜后 ↖</button>
+    <button type="button" class="btn" data-angle="180" aria-pressed="false">后闪 ←</button>
+    <button type="button" class="btn btn-ghost" id="dm-replay">¼ 速回放</button>
+  </div>
+  <div class="dm-pair tabular-nums" aria-live="polite">
+    <div class="dm-field dm-a">
+      <div class="dm-head"><strong><span class="dm-mark"></span>瞬时投影</strong><span id="dm-ax"></span></div>
+      <svg class="dm-map" role="img" id="dm-map-a"></svg>
+      <div class="dm-head text-small"><span>起步 840 N·s</span><span id="dm-ac"></span></div>
+    </div>
+    <div class="dm-field dm-b">
+      <div class="dm-head"><strong><span class="dm-mark"></span>两段推进 · 有限改向</strong><span id="dm-bx"></span></div>
+      <svg class="dm-map" role="img" id="dm-map-b"></svg>
+      <div class="dm-head text-small"><span id="dm-tail"></span><span id="dm-bc"></span></div>
+    </div>
+  </div>
+  <div class="dm-note text-muted text-small">
+    <span id="dm-grid"></span><span>空心圈为起点</span><span>每 0.05 s 一个点</span><span>菱形为 0.20 s</span>
+  </div>
+  <hr>
+  <div class="viz-controls tabular-nums">
+    <label class="form-label">入场速度　<output for="dm-speed"></output>
+      <input id="dm-speed" type="range" class="form-range" min="0" max="24" step="1" value="10">
+    </label>
+    <label class="form-label">整机质量　<output for="dm-mass"></output>
+      <input id="dm-mass" type="range" class="form-range" min="50" max="300" step="10" value="100">
+    </label>
+  </div>
+  <div class="viz-controls tabular-nums">
+    <label class="form-label">起步冲量　<output for="dm-kick"></output>
+      <input id="dm-kick" type="range" class="form-range" min="0" max="840" step="60" value="600">
+    </label>
+    <label class="form-label">改向力上限　<output for="dm-correct"></output>
+      <input id="dm-correct" type="range" class="form-range" min="0" max="8000" step="250" value="4000">
+    </label>
+  </div>
+  <div class="text-muted text-small">
+    两组都沿目标方向投入 840 N·s，改向消耗单独显示。瞬时投影直接消去侧向和反向速度。
+    有限改向把主推进拆成起步和 0.20 s 续推，在续推窗口内按改向力上限制动。两组都是简化模型，未模拟腿部蹬地。
+  </div>
+  <script>
+    (function(){
+      const root=document.getElementById('arms-dodge-momentum');
+      const el=id=>root.querySelector('#dm-'+id);
+      const dirs=Array.from(root.querySelectorAll('[data-angle]'));
+      const controls=['speed','mass','kick','correct'];
+      const units=['m/s','kg','N·s','N'];
+      const maps=[el('map-a'),el('map-b')];
+      const total=840, burn=0.2, dt=0.001, steps=400;
+      let angle=90, playback=0, plots=[];
+      function read(){
+        const state={angle};
+        controls.forEach((name,i)=>{
+          const item=el(name);
+          state[name]=item.valueAsNumber;
+          item.parentElement.querySelector('output').textContent=item.value+' '+units[i];
+        });
+        dirs.forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.angle===angle)));
+        return state;
+      }
+      function calc(s,modern){
+        const radians=s.angle*Math.PI/180;
+        const dx=Math.abs(Math.cos(radians))<1e-9?0:Math.cos(radians);
+        const dy=Math.abs(Math.sin(radians))<1e-9?0:Math.sin(radians);
+        const along=Math.max(0,s.speed*dx);
+        let vx=modern?s.speed+dx*s.kick/s.mass:dx*(along+total/s.mass);
+        let vy=modern?dy*s.kick/s.mass:dy*(along+total/s.mass);
+        let correction=modern?0:s.mass*Math.hypot(s.speed-dx*along,dy*along);
+        const tail=(total-s.kick)/burn;
+        let x=0,y=0;
+        const path=[[0,0]];
+        for(let j=1;j<=steps;j++){
+          const oldX=vx,oldY=vy;
+          if(modern && j<=200){
+            vx+=dx*tail*dt/s.mass;
+            vy+=dy*tail*dt/s.mass;
+            const keep=Math.max(0,vx*dx+vy*dy);
+            const rx=vx-keep*dx,ry=vy-keep*dy;
+            const mag=Math.hypot(rx,ry);
+            if(mag>1e-10){
+              const impulse=Math.min(mag*s.mass,s.correct*dt);
+              vx-=rx*impulse/(mag*s.mass);
+              vy-=ry*impulse/(mag*s.mass);
+              correction+=impulse;
+            }
+          }
+          x+=(vx+oldX)*0.5*dt;
+          y+=(vy+oldY)*0.5*dt;
+          path.push([x,y]);
+        }
+        return {path,correction,tail,axial:x*dx+y*dy};
+      }
+      function svg(name,attrs,parent){
+        const node=document.createElementNS('http://www.w3.org/2000/svg',name);
+        for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));
+        parent.appendChild(node);
+        return node;
+      }
+      function show(t){
+        for(const plot of plots){
+          const [x,y]=plot.points[t];
+          plot.cursor.setAttribute('transform','translate('+x+' '+y+')');
+          plot.cursor.setAttribute('opacity',t===steps?'0':'1');
+        }
+      }
+      function draw(){
+        cancelAnimationFrame(playback);
+        const s=read(), results=[calc(s,false),calc(s,true)];
+        const width=maps[0].getBoundingClientRect().width;
+        if(width<30)return;
+        const all=results.flatMap(r=>r.path);
+        const xs=all.map(q=>q[0]),ys=all.map(q=>q[1]);
+        const l=Math.min(...xs),r=Math.max(...xs),b=Math.min(...ys),t=Math.max(...ys);
+        const height=t-b<0.03?104:Math.min(212,Math.round(width*0.59));
+        const scale=Math.min((width-44)/Math.max(2,r-l),(height-38)/Math.max(1,t-b));
+        const ox=width/2-(r+l)*scale/2,oy=height/2+(t+b)*scale/2;
+        const pitch=[0.25,0.5,1,2,4,8].find(n=>n*scale>=24)||8;
+        el('grid').textContent='同一比例尺 · 每格 '+pitch+' m';
+        el('tail').textContent='续推 '+Math.round(results[1].tail)+' N × 0.20 s';
+        plots=maps.map((panel,i)=>{
+          const result=results[i],prefix=i?'b':'a';
+          const axial=Math.abs(result.axial)<0.005?0:result.axial;
+          el(prefix+'x').textContent='沿闪避方向 '+axial.toFixed(2)+' m';
+          el(prefix+'c').textContent='改向 '+Math.round(result.correction)+' N·s';
+          panel.replaceChildren();
+          panel.setAttribute('viewBox','0 0 '+width+' '+height);
+          panel.setAttribute('height',height);
+          const end=result.path[steps];
+          panel.setAttribute('aria-label',(i?'两段推进':'瞬时投影')+'，向右位移 '+end[0].toFixed(2)+' 米，向上位移 '+end[1].toFixed(2)+' 米');
+          const grid=pitch*scale;
+          for(let k=Math.ceil(-ox/grid);k*grid+ox<=width;k++){
+            const x=ox+k*grid;
+            svg('line',{x1:x,x2:x,y1:0,y2:height,class:k===0?'dm-axis':'dm-line'},panel);
+          }
+          for(let k=Math.ceil(-oy/grid);k*grid+oy<=height;k++){
+            const y=oy+k*grid;
+            svg('line',{x1:0,x2:width,y1:y,y2:y,class:k===0?'dm-axis':'dm-line'},panel);
+          }
+          const points=result.path.map(([x,y])=>[ox+x*scale,oy-y*scale]);
+          const ink='var(--ink)';
+          svg('polyline',{points:points.map(p=>p.join(',')).join(' '),class:'dm-track'},panel);
+          for(let j=50;j<=steps;j+=50){
+            const [x,y]=points[j];
+            if(j===200){
+              svg('path',{d:'M0 -5L5 0L0 5L-5 0Z',transform:'translate('+x+' '+y+')',fill:ink},panel);
+            } else if(j===steps && i){
+              svg('rect',{x:x-4,y:y-4,width:8,height:8,fill:ink},panel);
+            } else svg('circle',{cx:x,cy:y,r:j===steps?4.4:2.8,fill:ink},panel);
+          }
+          svg('circle',{cx:ox,cy:oy,r:4.6,fill:'var(--background)',stroke:'var(--foreground)','stroke-width':1.6},panel);
+          const cursor=svg('g',{opacity:0},panel);
+          svg('circle',{cx:0,cy:0,r:11,fill:ink,opacity:0.25},cursor);
+          svg('circle',{cx:0,cy:0,r:5,fill:'var(--foreground)'},cursor);
+          return {cursor,points};
+        });
+      }
+      for(const name of controls) el(name).addEventListener('input',draw);
+      dirs.forEach(b=>b.addEventListener('click',()=>{angle=+b.dataset.angle;draw()}));
+      el('replay').addEventListener('click',()=>{
+        cancelAnimationFrame(playback);
+        const start=performance.now();
+        function tick(time){
+          const at=Math.max(0,Math.min(steps,Math.round((time-start)/4)));
+          show(at);
+          if(at<steps)playback=requestAnimationFrame(tick);
+        }
+        playback=requestAnimationFrame(tick);
+      });
+      draw();
+      new ResizeObserver(draw).observe(maps[0]);
+    })();
+  </script>
+</main>
+</body>
+</html>
