@@ -95,11 +95,19 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         ).apply(instance, Camera::new));
     }
 
-    /** 眼位定位器必须属于核心部件中可整块隐藏的子部件。 */
-    public record Eye(String subPart, String locator) {
+    /**
+     * 眼位定位器属于核心部件的指定子部件。
+     * @param hideSubPart 第一人称绘制时隐藏该子部件。眼位在开放式驾驶舱上时可关闭。
+     */
+    public record Eye(String subPart, String locator, boolean hideSubPart) {
+        public Eye(String subPart, String locator) {
+            this(subPart, locator, true);
+        }
+
         public static final Codec<Eye> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 NAME.fieldOf("sub_part").forGetter(Eye::subPart),
-                NAME.fieldOf("locator").forGetter(Eye::locator)
+                NAME.fieldOf("locator").forGetter(Eye::locator),
+                Codec.BOOL.optionalFieldOf("hide_sub_part", true).forGetter(Eye::hideSubPart)
         ).apply(instance, Eye::new));
     }
 

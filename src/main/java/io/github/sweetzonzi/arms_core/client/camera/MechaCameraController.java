@@ -327,7 +327,7 @@ public final class MechaCameraController {
         if (eye != null) {
             var sub = core.getCorePart().subParts.get(eye.subPart());
             if (sub != null && sub.hasLocator(eye.locator())) {
-                // 头部局部 -Z 向前。只绕水平视向摆放眼位，俯仰和关节振动不带动镜头。
+                // 眼位子部件局部 -Z 向前。只绕水平视向摆放眼位，俯仰和关节振动不带动镜头。
                 var local = sub.getLocatorLocalPos(eye.locator());
                 var horizontal = new Vec3(-local.x, 0, -local.z).yRot(-event.getCamera().getYRot() * Mth.DEG_TO_RAD);
                 position = position.add(horizontal.scale(clip(mc, position, horizontal)));

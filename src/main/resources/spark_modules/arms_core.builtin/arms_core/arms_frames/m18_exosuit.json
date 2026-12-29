@@ -2,7 +2,8 @@
   "core": "core",
   "camera": {
     "first_person_offset_y": 0.45,
-    "third_person_offset_y": -0.35
+    "third_person_offset_y": -0.35,
+    "eye": { "sub_part": "core", "locator": "viewpoint", "hide_sub_part": false }
   },
   "locomotion": {
     "walk": {

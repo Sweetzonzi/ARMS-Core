@@ -31,7 +31,8 @@ public final class MechaPlayerRenderer {
         if (camera != mc.gameRenderer.getMainCamera()) return;
         var core = MechaCameraController.firstPersonCore(mc);
         if (core == null) return;
-        var hidden = core.getCorePart().subParts.get(core.getCameraSettings().eye().orElseThrow().subPart());
+        var eye = core.getCameraSettings().eye().orElseThrow();
+        var hidden = eye.hideSubPart() ? core.getCorePart().subParts.get(eye.subPart()) : null;
         ArmsBodyRenderer.renderBodyParts(event.getPoseStack(), mc.renderBuffers().bufferSource(), mc.level,
                 core, camera.getPosition(), camera.getPartialTickTime(), hidden);
     }

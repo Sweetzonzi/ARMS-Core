@@ -5,6 +5,10 @@ import com.mojang.serialization.JsonOps;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 素体解码约束：允许闭环、拒绝占点冲突与不可达成员、旧字段剥离与度/弧度换算。 */
@@ -18,10 +22,25 @@ class ArmsFrameTest {
         assertEquals(0f, camera.firstPersonOffsetY());
         assertEquals(0f, camera.thirdPersonOffsetY());
         assertEquals(new ArmsFrame.Eye("head", "viewpoint"), camera.eye().orElseThrow());
+        assertTrue(camera.eye().orElseThrow().hideSubPart());
         for (String field : new String[]{"sub_part", "locator"}) {
             var invalid = json.deepCopy();
             invalid.getAsJsonObject("eye").addProperty(field, " ");
             assertTrue(ArmsFrame.Camera.CODEC.parse(JsonOps.INSTANCE, invalid).isError());
+        }
+    }
+
+    @Test
+    void openCockpitKeepsThePartThatCarriesItsViewpoint() throws IOException {
+        String path = "/spark_modules/arms_core.builtin/arms_core/arms_frames/m18_exosuit.json";
+        try (var stream = ArmsFrameTest.class.getResourceAsStream(path)) {
+            assertNotNull(stream, path);
+            var json = JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
+            var frame = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
+            var eye = frame.camera().eye().orElseThrow();
+            assertEquals(new ArmsFrame.Eye("core", "viewpoint", false), eye);
+            var encoded = ArmsFrame.Camera.CODEC.encodeStart(JsonOps.INSTANCE, frame.camera()).getOrThrow();
+            assertEquals(frame.camera(), ArmsFrame.Camera.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow());
         }
     }
 
