@@ -324,7 +324,7 @@ public final class MechaTelemetry {
                     core.getAssemblyId(), "foot_post", foot.name(),
                     new Vector3f(foot.physicalX(), foot.physicalY(), foot.physicalZ()), null, null, null,
                     Boolean.toString(foot.locked()), format(foot.radius()), "", "", "physics_step=" + step
-                            + " prefix=" + foot.prefix() + "/" + foot.groups()
+                            + " grounded=" + foot.grounded() + " prefix=" + foot.prefix() + "/" + foot.groups()
                             + " linear=" + foot.linearError() + " tangent=" + foot.tangentError() + " angular=" + foot.angularError()
                             + " physical_bottom=" + foot.physicalBottom() + " solved_bottom=" + foot.solvedBottom());
         }

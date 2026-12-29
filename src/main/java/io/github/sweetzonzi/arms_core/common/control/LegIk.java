@@ -136,7 +136,7 @@ final class LegIk {
     private boolean hasRestOffset;
     private float restOffsetX, restOffsetZ;
     private float weight, targetY, foldLimit, goalDx, goalDz, lastTipAboveSole;
-    private boolean evaluate, plantedContact, walkRequested;
+    private boolean evaluate, plantedContact, locked, walkRequested;
     private float jointWeight;
     private IKStatus result;
 
@@ -170,7 +170,7 @@ final class LegIk {
                 valid ? (float) (frame.root.y + solved.y) : Float.NaN,
                 valid ? (float) (frame.root.z + solved.z) : Float.NaN,
                 physical.x, physical.y, physical.z, shape.wheelAxis() != null,
-                prefix, groups, linearError, angularError, tangentError, collisionShape.lowestY(actual), solvedBottom, radius, plantedContact);
+                prefix, groups, linearError, angularError, tangentError, collisionShape.lowestY(actual), solvedBottom, radius, plantedContact, locked);
     }
 
     private final LocomotionAssembly.SupportShape collisionShape;
@@ -242,7 +242,7 @@ final class LegIk {
 
     private void release() {
         weight = 0f;
-        plantedContact = false;
+        plantedContact = locked = false;
         contact.clear();
         if (chain != null) chain.clearHistory();
     }
@@ -284,7 +284,7 @@ final class LegIk {
         prefix = groups = 0;
         solvedBottom = linearError = angularError = tangentError = Float.NaN;
         jointWeight = 0f;
-        plantedContact = false;
+        plantedContact = locked = false;
         walkRequested = false;
         if (mode != frame.mode || (chain != null && !chain.isValid())) {
             release();
@@ -434,9 +434,10 @@ final class LegIk {
         boolean planted = st.mode == FootGaitCoordinator.Mode.PLANTED;
         if (planted && (surface.x != st.targetX || surface.z != st.targetZ || surface.y != st.targetGroundY))
             sampleWalkSurface(st.targetX, st.targetZ);
-        boolean grounded = planted && surface.valid()
+        boolean grounded = planted && st.support.lift == 0f && surface.valid()
                 && Math.abs(surface.y - st.targetGroundY) <= GroundProbe.EPSILON;
         plantedContact = grounded;
+        locked = grounded && st.support.weight == 1f && !st.support.limited;
         weight = blend(weight, true, frame.dt, planted ? FADE : WalkSwingPlanner.FADE_IN);
         targetY = (float) st.targetTipY;
         // 原地转步没有行进片提供足尖滚转。全程用足底最低点定义抬脚高度，

@@ -28,21 +28,21 @@ final class WalkScheduler {
         Reason reason;
 
         /** 以同一条腿的在途进度进入新片段，落地窗选择最接近已承诺触地时间的一个。 */
-        void mapSwing(WalkStepPlan plan, FootInput in, FootState st, double expected) {
+        void mapSwing(WalkStepPlan plan, FootState st, double expected) {
             int closest = 0;
             double best = Double.POSITIVE_INFINITY;
             for (int w = 0; w < foot.contacts().size(); w++) {
-                double distance = Math.abs(Math.IEEEremainder(plan.landingPhase(in, foot, w) - expected, 1));
+                double distance = Math.abs(Math.IEEEremainder(foot.contacts().get(w).landingPhase() - expected, 1));
                 if (distance < best) {
                     best = distance;
                     closest = w;
                 }
             }
-            // 离开跑姿时轨迹从当前脚位重新计进度，保留这一刻的摆动剩余比例，连续换片只折算一次。
+            // 离开原片时轨迹从当前脚位重新计进度，保留这一刻的摆动剩余比例，连续换片只折算一次。
             if (st.track != null) mappedScale = st.leavingPose(plan) ? 1f - st.progress : 1f;
             mappedSequence = st.sequence;
-            mappedEnd = plan.landingPhase(in, foot, closest);
-            mappedSpan = plan.swingSpan(in, foot, closest) * mappedScale;
+            mappedEnd = foot.contacts().get(closest).landingPhase();
+            mappedSpan = plan.swingSpan(foot, closest) * mappedScale;
             source = plan.cycle().liftGroup(foot, closest);
         }
 
@@ -52,24 +52,23 @@ final class WalkScheduler {
         }
 
         /** 按离目标最近的下一次触地初始化，跨零窗口保留展开后的顺序。 */
-        void align(WalkStepPlan plan, FootInput in, double clock) {
+        void align(double clock) {
             double best = Double.POSITIVE_INFINITY;
             for (int w = 0; w < foot.contacts().size(); w++) {
                 double at = foot.contacts().get(w).landingPhase();
-                double shifted = at + plan.landingShift(in, foot, w);
-                double turn = Math.floor(clock - shifted + 1e-6) + 1;
-                if (shifted + turn < best) {
-                    best = shifted + turn;
+                double turn = Math.floor(clock - at + 1e-6) + 1;
+                if (at + turn < best) {
+                    best = at + turn;
                     landing = at + turn;
                     window = w;
                 }
             }
         }
 
-        void update(WalkStepPlan plan, FootInput in, double clock) {
+        void update(WalkStepPlan plan, double clock) {
             for (int k = 0; k <= foot.contacts().size(); k++) {
-                span = plan.swingSpan(in, foot, window);
-                gap = (float) (landing - clock) + plan.landingShift(in, foot, window);
+                span = plan.swingSpan(foot, window);
+                gap = (float) (landing - clock);
                 if (gap > 1e-6f && gap + 1e-6f >= span * MIN_SWING_FRACTION) break;
                 next();
             }
@@ -165,20 +164,20 @@ final class WalkScheduler {
                 boolean anchored = s.source != null;
                 s.source = null;
                 s.anchor = Double.NaN;
-                s.align(plan, in, clock);
+                s.align(clock);
                 // 换片不重新触发已有的摆动。同腿的接替窗由摆动剩余时长确定。
                 if (st.mode == Mode.SWINGING) {
                     double free = clock + plan.phaseAdvance(st.remaining());
                     if (anchored && st.travel && st.clip != null && st.remaining() > 0f) {
-                        s.mapSwing(plan, in, st, free);
+                        s.mapSwing(plan, st, free);
                     }
                     double cutoff = free + plan.tickPhase(dt);
                     s.landing += Math.max(0, Math.floor(cutoff - s.landing));
                     for (int w = 0; w < foot.contacts().size()
-                            && s.landing + plan.landingShift(in, foot, s.window) <= cutoff; w++) s.next();
+                            && s.landing <= cutoff; w++) s.next();
                 }
             }
-            s.update(plan, in, clock);
+            s.update(plan, clock);
             float horizon = Float.NaN;
             boolean swing = st.mode == Mode.SWINGING && st.travel;
             if (swing && st.clip != null && s.mappedSequence == st.sequence && s.mappedSequence != 0) {
@@ -250,7 +249,7 @@ final class WalkScheduler {
             if (!in.available || foot == null || gait.state(i).mode == Mode.SWINGING) continue;
             for (int w = 0; w < foot.contacts().size(); w++) {
                 var group = clip.liftGroup(foot, w);
-                float span = p.swingSpan(in, foot, w);
+                float span = p.swingSpan(foot, w);
                 float handoff = p.seconds(Math.min(span, clip.landingInterval(foot, w)));
                 float minimum = Math.max(MIN_SWING_SECONDS, p.seconds(span * MIN_SWING_FRACTION));
                 float hold = Float.POSITIVE_INFINITY;
@@ -283,13 +282,12 @@ final class WalkScheduler {
         if (chosen < 0) return 0;
         var in = feet.get(chosen);
         var foot = p.track(in);
-        float span = p.swingSpan(in, foot, bestWindow);
+        float span = p.swingSpan(foot, bestWindow);
         // 从静立开始时缺少上一个后蹬，第一步最多占一段交接时间。
         float gap = Math.min(span, clip.landingInterval(foot, bestWindow));
         if (bestMargin < 0f) gap = Math.max(span * MIN_SWING_FRACTION,
                 p.phaseAdvance(Math.max(0f, p.seconds(gap) + bestMargin)));
-        return WalkCycle.wrap(foot.contacts().get(bestWindow).landingPhase()
-                + p.landingShift(in, foot, bestWindow) - gap);
+        return WalkCycle.wrap(foot.contacts().get(bestWindow).landingPhase() - gap);
     }
 
     private static boolean contains(WalkCycle.EventGroup group, String hip) {
@@ -319,7 +317,7 @@ final class WalkScheduler {
             float gap = p.phaseAdvance(first);
             double best = Double.POSITIVE_INFINITY;
             for (int w = 0; w < track.contacts().size(); w++) {
-                double at = track.contacts().get(w).landingPhase() + p.landingShift(in, track, w) - gap;
+                double at = track.contacts().get(w).landingPhase() - gap;
                 double delta = Math.IEEEremainder(at - clock, 1);
                 if (Math.abs(delta) < best) {
                     best = Math.abs(delta);

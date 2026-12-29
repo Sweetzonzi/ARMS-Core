@@ -124,14 +124,17 @@ public final class WalkCycleGameTest {
                         motion.setMotion(speed * 0.75f, 0);
                         presenter.progress(dt);
                         layer.physicsTick(1f);
-                        if (before <= 0 || anim.getSpeed() != 0.75f
-                                || Math.abs(anim.getTime() - before - 0.75f * dt) > 1e-5f) {
-                            throw new AssertionError("同档调速应从原相位按新倍率推进");
+                        // 没有驱动预测时按原片自然速度同时分配步频、步幅，各承担速度比的平方根。
+                        float expectedRate = (float) Math.sqrt(0.75);
+                        if (before <= 0 || Math.abs(anim.getSpeed() - expectedRate) > 1e-5f
+                                || Math.abs(anim.getTime() - before - expectedRate * dt) > 1e-5f) {
+                            throw new AssertionError("同档调速应从原相位按新倍率推进 before=" + before
+                                    + " after=" + anim.getTime() + " rate=" + anim.getSpeed());
                         }
                         motion.setWorldVelocity(1, 0, 0, 0);
                         motion.setMotion(cycles.get("walk_left").naturalSpeed() * 0.5f, 0);
                         presenter.progress(dt);
-                        if (presenter.getWalkRate() != 0.5f) throw new AssertionError("侧移应使用侧移原片的自然速度");
+                        if (Math.abs(presenter.getWalkRate() - Math.sqrt(0.5)) > 1e-5) throw new AssertionError("侧移应使用侧移原片的自然速度");
                         vars.set(MechaStateVariableKeys.LOCOMOTION_MODE, LocomotionMode.DRIVE);
                         presenter.progress(dt);
                         if (presenter.getWalkRate() != 1f) throw new AssertionError("行驶不继承步行倍率");
@@ -284,7 +287,7 @@ public final class WalkCycleGameTest {
                     for (var foot : feet) {
                         if (foot.locked() && foot.weight() == 1f) {
                             lockedSteps++;
-                        } else if (!foot.locked() && foot.weight() > 0.5f
+                        } else if (!foot.grounded() && foot.weight() > 0.5f
                                 && Float.isFinite(foot.targetY()) && Float.isFinite(foot.baseY())) {
                             float targetLift = foot.targetY() - foot.baseY();
                             float physicalLift = foot.physicalY() - foot.baseY();
@@ -422,7 +425,7 @@ public final class WalkCycleGameTest {
                     int sinceStop = step - stopStep;
                     if (sinceStop >= 15 && sinceStop <= 80) {
                         long lockedCount = feet.stream().filter(f -> f.locked() && f.weight() > 0.5f).count();
-                        long swingCount = feet.stream().filter(f -> !f.locked() && f.weight() > 0.5f).count();
+                        long swingCount = feet.stream().filter(f -> !f.grounded() && f.weight() > 0.5f).count();
                         if (swingCount >= 1) settlingSwings++;
                         if (lockedCount == 0 && swingCount >= 2) doubleFloating++;
                     }
@@ -566,7 +569,7 @@ public final class WalkCycleGameTest {
                             }
                             currentRun[i] = 0;
                             // 规划摆动全程保留 IK。按实际鞋底参考点或轮底离地判断摆腿。
-                            if (!foot.locked() && foot.physicalY() - foot.radius() > start.getY() + 0.02f) swingSteps[i]++;
+                            if (!foot.grounded() && foot.physicalY() - foot.radius() > start.getY() + 0.02f) swingSteps[i]++;
                         }
                     }
                 } else if (step >= 480 && body.getPlantedLegCount() == 2) {
@@ -980,7 +983,7 @@ public final class WalkCycleGameTest {
                     lastYaw = yaw;
                     var f0 = feet.get(0);
                     var f1 = feet.get(1);
-                    if (!f0.locked() && !f1.locked()) bothAirSteps++;
+                    if (!f0.grounded() && !f1.grounded()) bothAirSteps++;
                     if (Float.isFinite(f0.solvedX()) && Float.isFinite(f1.solvedX())) {
                         float inter = (float) Math.hypot(f0.solvedX() - f1.solvedX(), f0.solvedZ() - f1.solvedZ());
                         minInterFootXZ = Math.min(minInterFootXZ, inter);

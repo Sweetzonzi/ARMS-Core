@@ -73,21 +73,28 @@ class WalkFlightTest {
     }
 
     @Test
-    void boundsStanceAroundItsOriginalCenterAndKeepsTheSwingInPoseSpace() {
+    void onlyShortensTheLockAndKeepsTheOriginalSwingAndTouchEvents() {
         frame(0);
-        assertEquals(0.8, gait.plan.swingSpan(in, track), 1e-5);
-        assertEquals(0.8, gait.plan.untilLanding(in, track), 1e-5);
+        assertEquals(0.6, gait.plan.swingSpan(track), 1e-5);
+        assertEquals(0.7, gait.plan.untilLanding(track), 1e-5);
         assertEquals(0.4, track.stance().fraction(), 1e-5);
         var feet = List.of(in);
         gait.advance(feet, 0.01f, 0);
         var st = gait.state(0);
+        assertEquals(PLANTED, st.mode);
+        for (int i = 1; i <= 10; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+        }
         assertEquals(SWINGING, st.mode);
         assertEquals(0, st.targetZ, 1e-5);
-        assertEquals(0.1f / 0.8f, st.contactBlend, 1e-5);
-        assertEquals(st.contactBlend, st.releaseBlend, 1e-5);
+        // 接触窗共 0.4 周，等速通过 0.6 m 只需 0.2 周。两端各有 0.1 周可继续摆动。
+        assertEquals(0.1f, st.entrySpan, 1e-5);
+        assertEquals(0.1f, st.contactBlend * st.span, 1e-5);
+        assertEquals(0.2f, st.releaseBlend * st.span, 1e-5);
         double mark = st.endZ;
         assertEquals(2.7, mark, 1e-5);
-        for (int i = 1; i <= 85; i++) {
+        for (int i = 11; i <= 85; i++) {
             frame(i * 0.01f);
             gait.advance(feet, 0.01f, 0);
             if (i == 40) {
@@ -95,9 +102,18 @@ class WalkFlightTest {
                 assertEquals(in.animZ, st.targetZ, 1e-5);
                 assertEquals(in.animY, st.targetTipY, 1e-5);
             }
-            if (i > 80) {
+            if (i == 75) {
+                assertEquals(PLANTED, st.mode);
+                assertTrue(st.support.weight > 0 && st.support.weight < 1);
+                assertTrue(st.support.lift > 0);
+            }
+            if (i > 81) {
+                assertEquals(1f, st.support.weight);
+                assertEquals(0, st.support.lift);
                 assertEquals(PLANTED, st.mode);
                 assertEquals(mark, st.targetZ, 1e-5);
+                assertEquals(0.1f, st.support.remainingRelease(gait.scheduler.clock(), 0.2f), 1e-5);
+                assertEquals(0f, st.support.remainingRelease(gait.scheduler.clock() + 0.4f, 0.2f), 1e-5);
             }
         }
     }
@@ -124,13 +140,18 @@ class WalkFlightTest {
     @Test
     void missingProbeKeepsValidGoalAndDoesNotDiscardTheRestOfThePose() {
         var feet = List.of(in);
-        frame(0);
+        for (int i = 0; i < 10; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+        }
+        frame(0.10f);
         in.landingSampler = (x, z, remaining, yaw) -> z < 2 ? 0f : Float.NaN;
         gait.advance(feet, 0.01f, 0);
         var st = gait.state(0);
+        assertEquals(SWINGING, st.mode);
         assertTrue(st.endZ < 2);
         in.landingSampler = null;
-        for (int i = 1; i <= 40; i++) {
+        for (int i = 11; i <= 40; i++) {
             frame(i * 0.01f);
             gait.advance(feet, 0.01f, 0);
         }
@@ -188,7 +209,7 @@ class WalkFlightTest {
         assertEquals(z, st.targetZ, 1e-5);
         assertEquals(y, st.targetTipY, 1e-5);
         assertEquals(SWINGING, st.mode);
-        assertEquals(0.4, st.duration, 1e-5);
+        assertEquals(0.3, st.duration, 1e-5);
     }
 
     @Test
@@ -196,8 +217,8 @@ class WalkFlightTest {
         frame(0);
         gait.plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
         gait.plan.rhythm(cycle, null, 0.2f, 1, 1, true, true, 0.01f);
-        assertEquals(0.6, gait.plan.swingSpan(in, track), 1e-5);
-        assertEquals(0.7, gait.plan.untilLanding(in, track), 1e-5);
+        assertEquals(0.6, gait.plan.swingSpan(track), 1e-5);
+        assertEquals(0.7, gait.plan.untilLanding(track), 1e-5);
         var feet = List.of(in);
         for (int i = 0; i <= 40; i++) {
             frame(i * 0.01f);

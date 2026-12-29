@@ -270,7 +270,7 @@ class WalkPredictionTest {
         st.travel = true;
         st.clip = p.cycle();
         st.track = p.track(feet.getFirst());
-        float span = p.untilLanding(feet.getFirst(), st.track);
+        float span = p.untilLanding(st.track);
         float seconds = p.seconds(span);
         assertEquals(0.25f, seconds, 1e-6f);
         assertEquals(1f, p.strideScale(span, seconds), 1e-6f);

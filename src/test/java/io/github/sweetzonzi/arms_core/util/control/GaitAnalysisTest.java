@@ -8,6 +8,21 @@ class GaitAnalysisTest {
     private static final float[] ALONG = {0, -1, -2, -1, 0, 1, 2, 1};
 
     @Test
+    void onlyUniformRetractionMatchesTheFullGroundTravel() {
+        assertEquals(3, GaitAnalysis.matchedTravel(new float[]{1, 0, 3, 2}, new float[4], 2, 3));
+        assertEquals(1, GaitAnalysis.matchedTravel(new float[]{3, 3, 0, 0}, new float[4], 0, 3));
+        assertEquals(2, GaitAnalysis.matchedTravel(new float[]{3, 2, 4, 0}, new float[4], 0, 3));
+        assertEquals(0, GaitAnalysis.matchedTravel(new float[]{1, 2}, new float[2], 0, 1));
+    }
+
+    @Test
+    void equalHorizontalMotionRetainsLessLockWhenTheSoleIsAlreadyRising() {
+        float[] along = {1, 0, 3, 2};
+        assertEquals(2, GaitAnalysis.matchedTravel(along, new float[]{-1, 0, 0, -1}, 2, 3));
+        assertEquals(3, GaitAnalysis.matchedTravel(along, new float[]{-1, -1, -1, -1}, 2, 3));
+    }
+
+    @Test
     void joinsAcrossZeroAndMeasuresElapsedIntervals() {
         var stance = GaitAnalysis.findStance(ALONG, new float[8], 2f);
         assertNotNull(stance);

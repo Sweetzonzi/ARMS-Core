@@ -305,7 +305,7 @@ final class WalkCycleLoader {
 
         var feet = new ArrayList<WalkCycle.Foot>();
         float speed = 0f;
-        float[] along = new float[COUNT];
+        float[] along = new float[COUNT], soleY = new float[COUNT];
         for (int j = 0; j < legs.size(); j++) {
             if (!usable[j]) continue;
             float maxLength2 = 0f;
@@ -314,6 +314,7 @@ final class WalkCycleLoader {
                 var p = samples[j][i];
                 samples[j][i] = new WalkCycle.Sample(p.x(), p.y(), p.z(), soleClearance[j][i], p.soleY());
                 along[i] = along(name, p.x(), p.z());
+                soleY[i] = p.soleY();
             }
             var contacts = GaitAnalysis.findStances(along, soleClearance[j], period);
             var stance = GaitAnalysis.longest(contacts);
@@ -324,7 +325,7 @@ final class WalkCycleLoader {
             for (var contact : contacts) {
                 int start = Math.round(contact.landingPhase() * COUNT) % COUNT;
                 int end = Math.round(contact.liftOffPhase() * COUNT) % COUNT;
-                // 可腾空时可缩短锁定时间。按支撑期间实际髋高、横向站距占用的平均平方长度，
+                // 按支撑期间实际髋高、横向站距占用的平均平方长度，
                 // 估算能围绕原站位保持的前后行程，避免用离地瞬间屈腿的余量代表整段。
                 double remaining = 0;
                 int span = (end - start + COUNT) % COUNT;
@@ -334,7 +335,10 @@ final class WalkCycleLoader {
                     remaining += maxLength2 - length2[j][index] + u * u;
                 }
                 double center = 0.5 * (axial[j][start] + axial[j][end]);
-                supportTravel.add((float) (2 * Math.max(0, Math.sqrt(remaining / (span + 1)) - Math.abs(center))));
+                double chord = 2 * Math.max(0, Math.sqrt(remaining / (span + 1)) - Math.abs(center));
+                // 匀速地面与原片在每个采样间隔共同走过的长度。回撤越不均匀，须让给滚入、滚出的时间越多。
+                double retraction = GaitAnalysis.matchedTravel(along, soleY, start, span);
+                supportTravel.add((float) Math.min(chord, retraction));
                 float extra = Math.min(extension(maxLength2, length2[j][start], axial[j][start]),
                         extension(maxLength2, length2[j][end], -axial[j][end]));
                 scale = Math.min(scale, 1f + 2f * extra / (along[start] - along[end]));

@@ -58,8 +58,9 @@
 
 - `common/control/WalkTrajectory.java#timing` 从支撑面相对实速起算。请求档位、驱动力、响应时间、坡度和墙面法线决定未来可实现的速度。每个时刻都用往后一个原片平均步时的路程除以步时。步时等于原片周期除以触地组数，同组多腿只计一次。折返时按路程累计节奏，落点仍用有方向的位移。位移与相位独立缓存，共用同一条预测轨迹。
 - `common/control/WalkCycle.java#playbackRate` 对慢走、常跑、冲刺统一以预测速率与自然速度之比的平方根分配步频和步幅。步幅触限时由步频承担余量。保留主动踏步下限 0.35 倍、播放上限 2 倍和步幅上限 1.5 倍。没有驱动数据时，表现层以平滑实速给出基础倍率。松键后在途脚按制动轨迹收步。
-- `common/control/WalkCycleLoader.java` 由每条腿的接触端点推导可放大的步幅。可腾空时按该窗内各采样点剩余纵向伸展量的均方根估计可锁定行程，围绕原片支撑中心缩短接触窗。这个估计不保证整个窗口都可达，仍逐步复核。
-- `common/control/WalkStepPlan.java#observeSupport` 在连续步行时按实际髋高和站宽计算可达球沿运动方向的截线。首次触地暂用该截线长度，之后将本次前伸余量和承重过程中的后伸余量换算成整周期行程上限，离地时一次提交。后伸受限时优先借用前伸空间。停止、换片或丢失该腿时清除测量。控制器速度不接受步态反馈。
+- `common/control/WalkCycleLoader.java` 从原片接触端点推导可放大的步幅。锁定行程按腿、按接触窗独立计算。上一支撑段的伸展不足不再提高下一步全身步频，控制器速度也不接受步态反馈。
+- `util/control/GaitAnalysis.java#matchedTravel` 用接触窗两端的回撤距离除以采样间隔数，求出匀速回撤时每个间隔的距离。每段只累计实际回撤和匀速回撤中较小的正行程，乘以该段两端足底在本窗高低范围内的平均下探比例。平底取满值，极小起伏按已有的触地容差归一化。总和与按髋高和横向站距推算的可达弦长取小，得到本窗可锁定行程。原片中停顿或集中回撤较多的腿会获得更长的过渡时间。
+- `common/control/WalkStepPlan.java#lockSpan` 用驱动预测轨迹估计接触期间的站位路程，计入偏航带来的内外脚行程差异。锁定相位长度取原片接触长度、调度接触长度和“调度接触长度 × 可锁定行程 ÷ 预计路程”的最小值。路程为零时只用前两项。同组触地的腿可有不同的锁定时间。播放提速会缩短实际秒数，预计路程超过可锁定行程时还会缩短锁定相位。
 - `common/control/presentation/MechaAnimPresenter.java#sampleWalk` 用 `common/control/WalkPoseClock.java#finish` 算出的展开相位驱动共享轨道，同周期的各腿独占轨道按腿取时。同步组等权，证据冲突时减小纠偏，躯干和附属件从同一时刻采样。常驻层、观察、闪避和 DRIVE 各自独立计时。
 - `common/ArmsCore.java#DATA_WALK_RATE` 是同步到客户端的浮点播放倍率。倍率随 `common/control/presentation/PoseMotionBuffer.java#advance` 的位姿样本交给客户端。服务端有活动取时表时，`network/payload/ArmsAssemblySyncPayload.java#phases` 同时交付共享轨道和每条腿的归一化相位。客户端按对应位姿插值，空表时按倍率播放。协议和验证见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §9.6。
 - `common/ArmsCore.java#DATA_MOVE_INTENT` 传递控制器接收的世界水平移动方向。动画通过 `common/ArmsCore.java#getPresentedMotion` 读取与呈现位姿对齐的移动意图和速度。零方向允许保留惯性速度。验证见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §9.5。
@@ -81,7 +82,8 @@
 | `walk_pose_<髋挂点名>` | 积分前髋、IK 前、IK 后末端的三组世界 XYZ。未执行 IK 时末组三项可为 NaN |
 | `walk_event_<髋挂点名>` | 本腿的步序号、接触状态、触地窗号、裁决原因、原片采样相位、估计剩余支撑秒数。斜杠分隔，后两项无数据为 −1。PENDING 表示目标已到期且仍在等可达条件 |
 | `walk_clock` | 当前片段的调度展开相位、共享展开相位、相位一致度、有效组数，斜杠分隔。前两项单位为周。起步和换片按新片段重新定位，一致度范围 [0, 1]，无有效组时为零 |
-| `walk_contact_<髋挂点名>` | 本物理步摆动确认触地的步序号。可与同一步开始的下一次摆动区分。分装配、调度生命周期、挂点和步序统计 |
+| `walk_contact_<髋挂点名>` | 本物理步进入候选接触窗的步序号。按装配、调度生命周期、挂点和步序统计。该事件不代表物理碰撞 |
+| `walk_lock_<髋挂点名>` | 接触期的水平锁定权重、是否因可达性或踏面退让（1 或 0）、世界锚点 X/Z 和目标 X/Z。`foot_post` 的 `grounded` 表示目标贴地，`locked` 还要求权重为 1 且未退让。物理脚滑移需另从积分后的位置统计 |
 | `walk_rate` | WALK 共享轨道的播放倍率，包括混入、提前交接和相位纠偏 |
 | `walk_phase` | 该片段归一化步相，范围 [0, 1) |
 | `walk_mark_<序号>` | 按到达时间排列的类型、髋挂点名、剩余秒数、世界 X、Y、Z、偏航弧度，以斜杠分隔。`SUPPORT` 为支点，`ACTIVE` 为在途目标，`FORECAST` 为试算落点 |
@@ -111,9 +113,9 @@
 
 `common/control/LocomotionAssembly.java#submitFootTargets` 汇总各条腿的世界髋位、静立偏移、动画末端和地形采样入口。`common/control/FootGaitCoordinator.java#advance` 维护 `INACTIVE`、`PLANTED` 和 `SWINGING`，在每步复核支点、推进摆动并提交通过检查的腿组。
 
-- **支撑与起摆**　锁定世界 XZ 与脚掌朝向，逐步核对踏面高度。`common/control/WalkScheduler.java#begin` 在采样前按事件组、支撑可达期限和开步方向选腿。`common/control/FootGaitCoordinator.java#commitGroup` 在本步采样后逐脚验证落点。原地转向由 `common/control/FootGaitCoordinator.java#pickAdjustment` 按位置、偏航偏差和转向意图选择。收步保留在途脚的连续性。
+- **支撑与起摆**　`PLANTED` 表示接触候选期。`common/control/WalkContact.java#apply` 分别记录世界锚点与当步目标。中段锁定世界 XZ，进出两端平滑交接。每步用真实髋位与链长复核，带足掌的链还要考虑踝点偏移。伸展越界时只在同一踏面内退让。承重区间由运动学估计，不能代替接触力测量。`common/control/WalkScheduler.java#begin` 在采样前按事件组、支撑可达期限和开步方向选腿。`common/control/FootGaitCoordinator.java#commitGroup` 在本步采样后逐脚验证落点。原地转向由 `common/control/FootGaitCoordinator.java#pickAdjustment` 按位置、偏航偏差和转向意图选择。收步保留在途脚的连续性。
 - **姿态与几何**　`common/control/LegIk.java#prepareWalkInput` 读取本步动画姿态与足底高度偏移。普通足按最低接触点补偿，轮足采用轮半径。`common/control/LegIk.java#applyWalkState` 在摆动段同样可以提交满权重 IK。判断是否摆腿需结合锁定状态和实际足底高度。
-- **腾空**　`common/control/WalkStepPlan.java#swingSpan` 在步行时限制相邻脚的摆动衔接。常跑与冲刺允许保留原片腾空，行程过长时围绕原支撑中心缩短锁脚窗口。支点因扭转或伸展超限提前解锁时，`common/control/FootGaitCoordinator.java#prepareStep` 按本次触地事件的剩余相位分配摆动时间。`common/control/FootGaitCoordinator.java#evaluateSwing` 在满足跟片条件时使用 IK 前摆姿，纵向相对髋缩放，起摆和落地分别以相邻两段计划支撑时长的一半衔接世界锚点，起摆时还会留出追赶原片的时间，每端过渡最多占摆动的一半。
+- **腾空**　`common/control/WalkStepPlan.java#swingSpan` 在步行时限制相邻腿的摆动衔接。允许腾空且原片存在全腿离地证据时，水平减速从摆动末段延续到锁定开始，竖直净空可保留至候选接触之后。摆动和接触过渡共用 `common/control/WalkStepPlan.java#strideAdjustment` 缩放原片沿行进方向的分量。地形净空和可达性优先。锁定权重只在服务端使用，不随位姿发送。
 - **站高边界**　只有脚已锁定、当前没有行进预测、允许站高评估且关节权重完整时，才进入 `common/control/LegIk.java#evaluate` 的站高检查。解算状态和水平残差合格后才汇总高度信息。
 
 **历史锁脚测量。** 对应实现快照为 `src/main/java/io/github/sweetzonzi/arms_core/common/control/WalkFootLock.java:74 @ 946a9bf`。普通腿和轮足平地慢走 3.6 s 后停步，支撑期内物理足底前后跨度由未锁脚实验的约 13.78 cm 分别收敛至约 **1.77 cm** 与 **0.68 cm**，物理竖直贴地误差分别低于 1.7 cm 与 0.8 cm。这些读数不能代替当前实现的复测。常驻用例见 `common/gametest/WalkCycleGameTest.java#walkLocksStanceFootOnFlatGround`、`common/gametest/WalkCycleGameTest.java#wheelWalkLocksStanceFootOnFlatGround` 和 `common/control/WalkFootLockTest.java#keepsWorldSupportAcrossBlendAndStopEvenWhenClipHasContactGaps`。

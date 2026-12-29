@@ -54,15 +54,13 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
             in.surfaceSampler = source.surfaceSampler;
             plantAt(copy, mark.x, mark.y, mark.z, in.tipAboveSole, mark.yaw);
             copy.needsSettle = st.needsSettle;
-            copy.rearReach = st.rearReach;
-            copy.frontReach = st.frontReach;
             var track = motion.track(in);
             if (motion.travelling() && track != null) {
                 var s = live.scheduler.slot(i);
                 if (s.foot == null) continue;
                 windows[i] = s.window;
                 landings[i] = s.landing - live.scheduler.clock();
-                next[i] = nextLift(motion, in, track, s.window, landings[i], motion.phaseAdvance(time));
+                next[i] = nextLift(motion, track, s.window, landings[i], motion.phaseAdvance(time));
             }
         }
 
@@ -111,7 +109,7 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
             var track = motion.track(in);
             boolean valid = motion.travelling()
                     ? preview.prepareStep(in, st, (float) st.targetGroundY, windows[leg],
-                    (float) landings[leg] + motion.landingShift(in, track, windows[leg]) - groupStart)
+                    (float) landings[leg] - groupStart)
                     : preview.prepareStep(in, st, (float) st.targetGroundY);
             if (!valid) {
                 if (!motion.travelling()) break;
@@ -124,7 +122,7 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
             if (motion.travelling()) {
                 landings[leg] += track.interval(windows[leg]);
                 windows[leg] = track.next(windows[leg]);
-                next[leg] = nextLift(motion, in, track, windows[leg], landings[leg], motion.phaseAdvance(arrival));
+                next[leg] = nextLift(motion, track, windows[leg], landings[leg], motion.phaseAdvance(arrival));
             } else {
                 previous = leg;
                 ready = arrival;
@@ -135,9 +133,9 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
         return List.copyOf(marks);
     }
 
-    private static float nextLift(WalkStepPlan plan, FootInput in, WalkCycle.Foot foot,
+    private static float nextLift(WalkStepPlan plan, WalkCycle.Foot foot,
                                   int window, double landing, float free) {
-        float start = (float) landing + plan.landingShift(in, foot, window) - plan.swingSpan(in, foot, window);
+        float start = (float) landing - plan.swingSpan(foot, window);
         return Math.max(free, start);
     }
 

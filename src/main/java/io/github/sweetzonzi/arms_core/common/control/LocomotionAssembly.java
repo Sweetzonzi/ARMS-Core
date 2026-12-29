@@ -163,7 +163,11 @@ public final class LocomotionAssembly {
         }
     }
 
-    /** 物理线程按需采集。基础、目标、解算和物理末端均为世界坐标，轮足使用轮心。 */
+    /**
+     * 物理线程按需采集。基础、目标、解算和物理末端均为世界坐标，轮足使用轮心。
+     * @param grounded 足端目标贴合有效踏面，包含接触两端的过渡
+     * @param locked 世界锚点完全生效且未因可达性或踏面退让，物理端仍有跟随误差
+     */
     public record FootSample(String name, float weight, float jointWeight,
                              IKStatus status,
                              float baseY, float targetY,
@@ -171,7 +175,7 @@ public final class LocomotionAssembly {
                              float physicalX, float physicalY, float physicalZ,
                              boolean wheel, int prefix, int groups, float linearError, float angularError, float tangentError,
                              float physicalBottom, float solvedBottom,
-                             float radius, boolean locked) {}
+                             float radius, boolean grounded, boolean locked) {}
 
     public List<FootSample> footSamples() {
         return feet.stream().map(foot -> foot.ik.sample()).toList();
@@ -298,6 +302,12 @@ public final class LocomotionAssembly {
                         .append(slot.openingTime).append('/').append(slot.openingMinimum).append('/').append(slot.openingSide);
             }
             if (st.contact != 0) out.append("|walk_contact_").append(in.hip).append('=').append(st.contact);
+            if (st.mode == FootGaitCoordinator.Mode.PLANTED) {
+                var support = st.support;
+                out.append("|walk_lock_").append(in.hip).append('=').append(support.weight).append('/')
+                        .append(support.limited ? 1 : 0).append('/').append(support.anchorX).append('/')
+                        .append(support.anchorZ).append('/').append(st.targetX).append('/').append(st.targetZ);
+            }
             out.append("|walk_pose_").append(in.hip).append('=')
                     .append(in.hipX).append('/').append(in.hipY).append('/').append(in.hipZ).append('/')
                     .append(in.animX).append('/').append(in.animY).append('/').append(in.animZ).append('/')

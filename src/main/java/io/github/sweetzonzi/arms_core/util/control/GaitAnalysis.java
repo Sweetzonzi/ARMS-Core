@@ -137,6 +137,37 @@ public final class GaitAnalysis {
         return List.copyOf(result);
     }
 
+    /**
+     * 估算低位匀速回撤的等效行程。每段仅累计原片和匀速地面共同走过的距离，乘以足底在本窗
+     * 高低范围内的相对下探深度。平底匀速段保留全长，脚已抬起但仍向后运动的部分留给过渡。
+     * @param along 等间隔的周期采样，沿行进方向为正，单位 m
+     * @param soleY 同一时刻的足底最低点相对根的高度，单位 m。腾空时保留所有脚共同的上升量
+     * @param start 接触窗的起点下标
+     * @param span 从起点到终点的采样间隔数，允许跨越循环零点
+     * @return 可用的低位回撤行程，单位 m
+     */
+    public static double matchedTravel(float[] along, float[] soleY, int start, int span) {
+        if (span <= 0) return 0;
+        double step = (along[start] - along[(start + span) % along.length]) / (double) span;
+        if (!(step > 0)) return 0;
+        double low = soleY[start], high = low;
+        for (int i = start + 1; i <= start + span; i++) {
+            float y = soleY[i % along.length];
+            low = Math.min(low, y);
+            high = Math.max(high, y);
+        }
+        // 使用已有的触地分辨率，避免近乎平底的片段把亚毫米噪声放大成完整的升降。
+        double range = Math.max(MAX_STANCE_CLEARANCE, high - low);
+        double sum = 0;
+        for (int i = start; i < start + span; i++) {
+            int a = i % along.length, b = (i + 1) % along.length;
+            double distance = along[a] - along[b];
+            double height = ((soleY[a] - low) + (soleY[b] - low)) * 0.5;
+            sum += Math.clamp(distance, 0, step) * (1 - height / range);
+        }
+        return sum;
+    }
+
     private static boolean isCandidate(float[] along, float[] soleClearance, int i) {
         return soleClearance[i] <= MAX_STANCE_CLEARANCE && retracting(along, i);
     }

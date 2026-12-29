@@ -111,36 +111,101 @@ class WalkFootLockTest {
     }
 
     @Test
-    void supportUsesBothEndsOfTheReachableChordAndCommitsOnlyAtRelease() {
-        var clip = cycle(0.5f, 0.5f);
+    void shortReachReleasesOnlyThisLegAndNeverRetimesTheClock() {
+        var stance = new Stance(0.85f, 0.35f, 1f);
+        var track = new WalkCycle.Foot("a", stance, List.of(new WalkCycle.Sample(0, -1, 0)),
+                List.of(stance), 1, 1, List.of(0.3f));
+        var clip = new WalkCycle(1, 1, List.of(track));
         var plan = gait.plan;
         var foot = feet.getFirst();
         var st = gait.state(0);
         plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
         plan.rhythm(clip, null, 0, 1, 1, true, false, DT);
         st.clip = clip;
-        st.track = clip.foot(foot.hip);
+        st.track = track;
         st.centerX = foot.restOffsetX;
-        st.contact = 1;
-        st.plantedPhase = 0;
+        FootGaitCoordinator.plantAt(st, foot.restX, 0, 0.25, 0, 0);
+        var contact = st.support;
+        st.endX = st.targetX;
+        st.endZ = st.targetZ;
+        contact.begin(plan, foot, st, 0.85);
+        assertEquals(0.5, contact.lockWeight(0.90), 1e-5);
+        assertEquals(1, contact.lockWeight(1.00));
+        assertEquals(0.5, contact.lockWeight(1.30), 1e-5);
+        assertEquals(0, contact.lockWeight(2.00));
+        foot.animZ += 0.2;
+        contact.apply(plan, foot, st, 1.0);
+        assertEquals(0.25, st.targetZ, 1e-6);
         double reach = foot.chainLength * WalkSwingPlanner.MAX_REACH_RATIO;
-        foot.hipY = Math.sqrt(reach * reach - 0.30 * 0.30);
-        plan.observeSupport(foot, st, 0);
-        assertEquals(0.3, st.frontReach, 1e-6);
-        assertEquals(1.2, st.measuredScale, 1e-6);
-        st.contact = 0;
         foot.hipY = Math.sqrt(reach * reach - 0.15 * 0.15);
-        plan.observeSupport(foot, st, 0.49);
-        assertEquals(1.2, st.measuredScale, 1e-6);
+        contact.apply(plan, foot, st, 1.10);
+        assertTrue(contact.limited);
+        assertEquals(0.15, st.targetZ, 1e-6);
+        assertEquals(0.25, contact.anchorZ, 1e-6);
         assertEquals(1, plan.rate());
-        plan.finishSupport(foot, st, 0);
-        assertEquals(0.9, st.measuredScale, 1e-6);
-        assertEquals(0.15, st.rearReach, 1e-6);
-        assertTrue(Double.isNaN(st.plantedPhase));
+        assertEquals(1, plan.vz);
         plan.rhythm(null, clip, 0, 1, 1, false, false, DT);
-        gait.prepare(feet, DT);
-        assertTrue(Float.isInfinite(st.measuredScale));
-        assertTrue(Double.isInfinite(st.rearReach));
+        contact.apply(plan, foot, st, 1.20);
+        assertEquals(0.15, st.targetZ, 1e-6);
+    }
+
+    @Test
+    void eachWindowUsesItsOwnTravelAndInnerAndOuterArcsWithoutRetime() {
+        var first = new Stance(0.1f, 0.3f, 1f);
+        var second = new Stance(0.9f, 0.05f, 1f);
+        var track = new WalkCycle.Foot("a", first, List.of(new WalkCycle.Sample(0, -1, 0)),
+                List.of(first, second), 1, 1, List.of(0.1f, 0.05f));
+        var clip = new WalkCycle(1, 1, List.of(track));
+        var plan = gait.plan;
+        var st = gait.state(0);
+        st.track = track;
+        plan.motion(0, 0, 0, 0, 1, 0, 0, 1);
+        plan.rhythm(clip, null, 0, 1, 1, true, true, DT);
+        assertEquals(0.1, plan.lockSpan(st, plan.support(track, 0)), 1e-6);
+        st.window = 1;
+        assertEquals(0.05, plan.lockSpan(st, plan.support(track, 1)), 1e-6);
+        plan.motion(0, 0, 0, 0, 2, 0, 0, 1);
+        plan.rhythm(clip, null, 0, 1, 1, true, true, DT);
+        assertEquals(0.025, plan.lockSpan(st, plan.support(track, 1)), 1e-6);
+        plan.motion(0, 0, 0, 0, 2, 1, 1, 1);
+        st.centerX = 0.5f;
+        float inside = plan.lockSpan(st, plan.support(track, 1));
+        st.centerX = -0.5f;
+        float outside = plan.lockSpan(st, plan.support(track, 1));
+        assertTrue(outside < 0.025 && inside > 0.025);
+        assertEquals(1, plan.rate());
+        assertEquals(2, plan.vz);
+    }
+
+    @Test
+    void releaseDoesNotDragFootOverMissingTreadOrAcrossAStairEdge() {
+        var stance = new Stance(0, 0.5f, 1f);
+        var track = new WalkCycle.Foot("a", stance, List.of(new WalkCycle.Sample(0, -1, 0)),
+                List.of(stance), 1, 1, List.of(0.2f));
+        var clip = new WalkCycle(1, 1, List.of(track));
+        var plan = gait.plan;
+        var st = gait.state(0);
+        var foot = feet.getFirst();
+        st.track = track;
+        st.clip = clip;
+        plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
+        plan.rhythm(clip, null, 0, 1, 1, true, false, DT);
+        FootGaitCoordinator.plantAt(st, foot.restX, 0, 0, 0, 0);
+        st.endX = st.targetX;
+        st.support.begin(plan, foot, st, 0);
+        st.support.apply(plan, foot, st, 0.25);
+        foot.animZ = 0.1;
+        for (float surface : new float[]{Float.NaN, -0.5f, 0.5f}) {
+            foot.surfaceSampler = (x, z) -> z > 0 ? surface : 0;
+            st.support.apply(plan, foot, st, 0.45);
+            assertTrue(st.support.limited);
+            assertEquals(0, st.targetZ);
+            assertEquals(0, st.targetGroundY);
+        }
+        foot.surfaceSampler = (x, z) -> 0;
+        st.support.apply(plan, foot, st, 0.45);
+        assertFalse(st.support.limited);
+        assertTrue(st.targetZ > 0 && st.targetZ < 0.1);
     }
 
     @Test

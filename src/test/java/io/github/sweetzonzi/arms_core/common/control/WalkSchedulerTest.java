@@ -125,6 +125,35 @@ class WalkSchedulerTest {
     }
 
     @Test
+    void changingOneFootsLockTravelPreservesBothTripodsAndSharedSampling() {
+        var original = clip(0.6f, 0, 0.5f, 0, 0.5f, 0, 0.5f);
+        var tracks = new ArrayList<WalkCycle.Foot>();
+        for (int i = 0; i < legs.size(); i++) {
+            var src = original.feet().get(i);
+            var sample = new WalkCycle.Sample(legs.get(i).restOffsetX, -1.25f, 0f);
+            tracks.add(new WalkCycle.Foot(src.hip(), src.stance(), List.of(sample, sample, sample, sample),
+                    src.contacts(), 1, 2, List.of(i == 0 ? 0.2f : 0.5f)));
+        }
+        var clip = new WalkCycle(1, 1, tracks);
+        int shortLocks = 0, longLocks = 0;
+        for (int tick = 0; tick < 300; tick++) {
+            move(clip, tick * DT, 0);
+            var a = gait.state(0);
+            var b = gait.state(2);
+            assertEquals(a.mode, b.mode);
+            assertEquals(a.sequence, b.sequence);
+            assertEquals(gait.scheduler.samples()[0], gait.scheduler.samples()[2]);
+            assertEquals(1, gait.plan.rate());
+            assertTrue(a.mode == Mode.PLANTED || gait.state(1).mode == Mode.PLANTED);
+            if (tick < 100 || a.mode != Mode.PLANTED) continue;
+            if (a.support.weight == 1) shortLocks++;
+            if (b.support.weight == 1) longLocks++;
+        }
+        assertTrue(shortLocks > 0);
+        assertTrue(shortLocks < longLocks);
+    }
+
+    @Test
     void threeAndFourBeatWalkRetainsOverlappingSwingsAndSupport() {
         for (float[] phases : List.of(new float[]{0f, 0.34f, 0.68f}, new float[]{0f, 0.25f, 0.5f, 0.75f})) {
             gait.clear();
@@ -308,8 +337,8 @@ class WalkSchedulerTest {
             assertEquals(Mode.SWINGING, st.mode);
             assertEquals(sequence, st.sequence);
             var in = legs.get(first);
-            float end = gait.plan.landingPhase(in, track, 0);
-            float span = gait.plan.swingSpan(in, track, 0);
+            float end = track.contacts().getFirst().landingPhase();
+            float span = gait.plan.swingSpan(track, 0);
             assertEquals(WalkCycle.wrap(end - span * (1f - st.progress)), gait.scheduler.samples()[first], 1e-5);
             assertEquals(1, gait.scheduler.pose.count());
         }
@@ -342,8 +371,8 @@ class WalkSchedulerTest {
             assertNull(st.track);
             assertTrue(st.progress > 0f && st.progress < 0.1f);
             var foot = target.feet().get(first);
-            float span = gait.plan.swingSpan(legs.get(first), foot, 0);
-            float end = gait.plan.landingPhase(legs.get(first), foot, 0);
+            float span = gait.plan.swingSpan(foot, 0);
+            float end = foot.contacts().getFirst().landingPhase();
             assertEquals(WalkCycle.wrap(end - fraction * (1f - st.progress) * span),
                     gait.scheduler.samples()[first], 1e-5);
         }
