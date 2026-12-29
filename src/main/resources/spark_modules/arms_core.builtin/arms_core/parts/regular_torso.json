@@ -131,6 +131,286 @@
             "type": "machine_max:joint_driver",
             "definition": "arms_core:regular_shoulder_driver",
             "connector": "right_shoulder_socket"
+          },
+          "subsystem.arms_core.right_pod_controller": {
+            "type": "machine_max:weapon_controller",
+            "definition": "arms_core:right_pod_controller",
+            "control_outputs": {
+              "weapon.missile.right_pod": [
+                "subsystem.arms_core.right_pod_launcher_01",
+                "subsystem.arms_core.right_pod_launcher_02",
+                "subsystem.arms_core.right_pod_launcher_03",
+                "subsystem.arms_core.right_pod_launcher_04",
+                "subsystem.arms_core.right_pod_launcher_05",
+                "subsystem.arms_core.right_pod_launcher_06",
+                "subsystem.arms_core.right_pod_launcher_07",
+                "subsystem.arms_core.right_pod_launcher_08",
+                "subsystem.arms_core.right_pod_launcher_09",
+                "subsystem.arms_core.right_pod_launcher_10",
+                "subsystem.arms_core.right_pod_launcher_11",
+                "subsystem.arms_core.right_pod_launcher_12",
+                "subsystem.arms_core.right_pod_launcher_13",
+                "subsystem.arms_core.right_pod_launcher_14",
+                "subsystem.arms_core.right_pod_launcher_15",
+                "subsystem.arms_core.right_pod_launcher_16",
+                "subsystem.arms_core.right_pod_launcher_17",
+                "subsystem.arms_core.right_pod_launcher_18",
+                "subsystem.arms_core.right_pod_launcher_19",
+                "subsystem.arms_core.right_pod_launcher_20",
+                "subsystem.arms_core.right_pod_launcher_21",
+                "subsystem.arms_core.right_pod_launcher_22",
+                "subsystem.arms_core.right_pod_launcher_23",
+                "subsystem.arms_core.right_pod_launcher_24",
+                "subsystem.arms_core.right_pod_launcher_25",
+                "subsystem.arms_core.right_pod_launcher_26",
+                "subsystem.arms_core.right_pod_launcher_27",
+                "subsystem.arms_core.right_pod_launcher_28",
+                "subsystem.arms_core.right_pod_launcher_29",
+                "subsystem.arms_core.right_pod_launcher_30",
+                "subsystem.arms_core.right_pod_launcher_31",
+                "subsystem.arms_core.right_pod_launcher_32"
+              ]
+            }
+          },
+          "subsystem.arms_core.right_pod_launcher_01": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_01",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_02": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_02",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_03": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_03",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_04": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_04",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_05": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_05",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_06": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_06",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_07": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_07",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_08": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_08",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_09": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_09",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_10": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_10",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_11": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_11",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_12": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_12",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_13": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_13",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_14": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_14",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_15": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_15",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_16": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_16",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_17": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_17",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_18": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_18",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_19": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_19",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_20": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_20",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_21": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_21",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_22": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_22",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_23": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_23",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_24": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_24",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_25": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_25",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_26": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_26",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_27": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_27",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_28": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_28",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_29": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_29",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_30": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_30",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_31": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_31",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_launcher_32": {
+            "type": "machine_max:launcher",
+            "definition": "arms_core:right_pod_launcher",
+            "locator": "right_pod_muzzle_32",
+            "fire_animation": "",
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_loader"] }
+          },
+          "subsystem.arms_core.right_pod_loader": {
+            "type": "machine_max:ammo_loader",
+            "definition": "arms_core:right_pod_loader",
+            "ammo_discovery_inputs": ["ammo_right_pod"],
+            "ammo_discovery_targets": { "ammo_right_pod": ["subsystem.arms_core.right_pod_rack"] }
+          },
+          "subsystem.arms_core.right_pod_rack": {
+            "type": "machine_max:regen_ammo_rack",
+            "definition": "arms_core:right_pod_rack",
+            "belt_definition": {
+              "label": "POD-T",
+              "pattern": [{ "ammo": "arms_core:regular_pod_marker", "count": 1 }],
+              "length": 1
+            },
+            "ammo_discovery_inputs": ["ammo_right_pod"]
           }
         }
       },

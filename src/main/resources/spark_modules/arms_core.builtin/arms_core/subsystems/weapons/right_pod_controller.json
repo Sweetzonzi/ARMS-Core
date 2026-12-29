@@ -1,0 +1,15 @@
+{
+  "type": "machine_max:weapon_controller",
+  "basic_durability": 20,
+  "pass_damage": false,
+  "control_inputs": ["right_shoulder_weapon_control"],
+  "track_locked_target": true,
+  "aim_tolerance_deg": 115,
+  "fire_modes": {
+    "fire_mode.machine_max.single": {
+      "trigger_mode": "PRESS",
+      "fire_pattern": "RIPPLE",
+      "ripple_interval": 0.1
+    }
+  }
+}

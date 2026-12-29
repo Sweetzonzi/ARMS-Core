@@ -1,0 +1,21 @@
+{
+  "type": "machine_max:launcher",
+  "basic_durability": 10,
+  "pass_damage": false,
+  "control_inputs": ["weapon.missile.right_pod"],
+  "single_round_loading": true,
+  "fire_direction": "local",
+  "fire_correction_max_angle": 0,
+  "barrel": {
+    "recoil_multiplier": 0
+  },
+  "breech": {
+    "fire_rate": 30,
+    "required_tags": ["arms_core:cartridge/regular_pod"]
+  },
+  "sounds": {
+    "fire": {
+      "0.0": { "sound_id": "minecraft:entity.firework_rocket.launch", "range": 48 }
+    }
+  }
+}

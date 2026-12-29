@@ -63,6 +63,7 @@ public class MechaShotgunGameTest {
         AmmoLoaderSubsystem loader = null;
         RegenAmmoRackSubsystem rack = null;
         for (var subsystem : core.getSubsystemController().getAllSubsystems()) {
+            if (!subsystem.getName().startsWith("subsystem.arms_core.right_shotgun_")) continue;
             if (subsystem instanceof WeaponControllerSubsystem wc) controller = wc;
             else if (subsystem instanceof LauncherSubsystem l) launcher = l;
             else if (subsystem instanceof AmmoLoaderSubsystem l) loader = l;
@@ -468,8 +469,9 @@ public class MechaShotgunGameTest {
 
     private static LauncherSubsystem launcherOf(ArmsCore core) {
         for (var subsystem : core.getSubsystemController().getAllSubsystems()) {
-            if (subsystem instanceof LauncherSubsystem launcher) return launcher;
+            if (subsystem instanceof LauncherSubsystem launcher
+                    && "subsystem.arms_core.right_shotgun_launcher".equals(launcher.getName())) return launcher;
         }
-        throw new IllegalStateException("未找到发射器");
+        throw new IllegalStateException("未找到右臂霰弹发射器");
     }
 }

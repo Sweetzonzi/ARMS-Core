@@ -1,0 +1,27 @@
+{
+  "type": "ballistic",
+  "tags": ["arms_core:cartridge/regular_pod"],
+  "max_lifetime": 1.8,
+  "bullet_num": 1,
+  "external": {
+    "mass": 0.15,
+    "gravity_factor": 0,
+    "drag_factor": 0,
+    "caliber": 16,
+    "base_velocity": 24,
+    "base_accuracy_mil": 0
+  },
+  "terminal": {
+    "base_penetration": 0,
+    "base_damage": 0,
+    "block_damage_factor": 0
+  },
+  "visual": {
+    "tracer_color": [255, 184, 72],
+    "tracer_alpha": 255,
+    "tracer_light_intensity": 6,
+    "tracer_light_near_radius": 0.3,
+    "muzzle_flash": { "intensity": 6 },
+    "trail_particles": ["arms_core:regular_pod_trail"]
+  }
+}

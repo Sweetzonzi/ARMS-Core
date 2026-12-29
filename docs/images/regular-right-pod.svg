@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 640" width="1080" height="640" role="img" aria-labelledby="title desc">
+<title id="title">regular 右肩导弹巢管号与离架路径</title>
+<desc id="desc">从管口看，奇数在机体外侧，偶数靠近头部。后视图按低姿采样展示胸部坐标中向右外倾二十度的首米直线。</desc>
+<rect width="1080" height="640" rx="12" fill="#f8fafb"/>
+<g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<text x="36" y="50" font-size="28" fill="#172e43" text-anchor="start" font-weight="700">右肩导弹巢</text>
+<text x="1044" y="48" font-size="17" fill="#465d70" text-anchor="end" font-weight="600">REGULAR   /   REGULAR_WHEEL</text>
+<path d="M36 72H1044 M526 96V566 M36 582H1044" fill="none" stroke="#c7d3dc" stroke-width="1" />
+<text x="36" y="113" font-size="20" fill="#172e43" text-anchor="start" font-weight="700">沿管轴俯视</text>
+<text x="488" y="111" font-size="16" fill="#465d70" text-anchor="end" font-weight="500">前方  ↑</text>
+<text x="560" y="113" font-size="20" fill="#172e43" text-anchor="start" font-weight="700">低姿后视</text>
+<text x="1044" y="111" font-size="16" fill="#465d70" text-anchor="end" font-weight="500">胸部坐标</text>
+<text x="132" y="156" font-size="16" fill="#ac4c0a" text-anchor="middle" font-weight="600">内侧 · 偶数</text>
+<rect x="40" y="175" width="184" height="366" rx="15" fill="#fff" stroke="#c7d3dc" stroke-width="1.5"/>
+<text x="396" y="156" font-size="16" fill="#007870" text-anchor="middle" font-weight="600">外侧 · 奇数</text>
+<rect x="304" y="175" width="184" height="366" rx="15" fill="#fff" stroke="#c7d3dc" stroke-width="1.5"/>
+<circle cx="395.9" cy="208" r="20" fill="#007870"/>
+<text x="395.9" y="214" font-size="17" fill="white" text-anchor="middle" font-weight="600">01</text>
+<circle cx="132" cy="208" r="20" fill="#ac4c0a"/>
+<text x="132" y="214" font-size="17" fill="white" text-anchor="middle" font-weight="600">02</text>
+<circle cx="441.1" cy="232" r="20" fill="#007870"/>
+<text x="441.1" y="238" font-size="17" fill="white" text-anchor="middle" font-weight="600">03</text>
+<circle cx="177.2" cy="232" r="20" fill="#ac4c0a"/>
+<text x="177.2" y="238" font-size="17" fill="white" text-anchor="middle" font-weight="600">04</text>
+<circle cx="350.8" cy="232" r="20" fill="#007870"/>
+<text x="350.8" y="238" font-size="17" fill="white" text-anchor="middle" font-weight="600">05</text>
+<circle cx="86.9" cy="232" r="20" fill="#ac4c0a"/>
+<text x="86.9" y="238" font-size="17" fill="white" text-anchor="middle" font-weight="600">06</text>
+<circle cx="395.9" cy="268" r="20" fill="#007870"/>
+<text x="395.9" y="274" font-size="17" fill="white" text-anchor="middle" font-weight="600">07</text>
+<circle cx="132" cy="268" r="20" fill="#ac4c0a"/>
+<text x="132" y="274" font-size="17" fill="white" text-anchor="middle" font-weight="600">08</text>
+<circle cx="441.1" cy="296" r="20" fill="#007870"/>
+<text x="441.1" y="302" font-size="17" fill="white" text-anchor="middle" font-weight="600">09</text>
+<circle cx="177.2" cy="296" r="20" fill="#ac4c0a"/>
+<text x="177.2" y="302" font-size="17" fill="white" text-anchor="middle" font-weight="600">10</text>
+<circle cx="350.8" cy="296" r="20" fill="#007870"/>
+<text x="350.8" y="302" font-size="17" fill="white" text-anchor="middle" font-weight="600">11</text>
+<circle cx="86.9" cy="296" r="20" fill="#ac4c0a"/>
+<text x="86.9" y="302" font-size="17" fill="white" text-anchor="middle" font-weight="600">12</text>
+<circle cx="395.9" cy="328" r="20" fill="#007870"/>
+<text x="395.9" y="334" font-size="17" fill="white" text-anchor="middle" font-weight="600">13</text>
+<circle cx="132" cy="328" r="20" fill="#ac4c0a"/>
+<text x="132" y="334" font-size="17" fill="white" text-anchor="middle" font-weight="600">14</text>
+<circle cx="441.1" cy="352" r="20" fill="#007870"/>
+<text x="441.1" y="358" font-size="17" fill="white" text-anchor="middle" font-weight="600">15</text>
+<circle cx="177.2" cy="352" r="20" fill="#ac4c0a"/>
+<text x="177.2" y="358" font-size="17" fill="white" text-anchor="middle" font-weight="600">16</text>
+<circle cx="350.8" cy="352" r="20" fill="#007870"/>
+<text x="350.8" y="358" font-size="17" fill="white" text-anchor="middle" font-weight="600">17</text>
+<circle cx="86.9" cy="352" r="20" fill="#ac4c0a"/>
+<text x="86.9" y="358" font-size="17" fill="white" text-anchor="middle" font-weight="600">18</text>
+<circle cx="395.9" cy="388" r="20" fill="#007870"/>
+<text x="395.9" y="394" font-size="17" fill="white" text-anchor="middle" font-weight="600">19</text>
+<circle cx="132" cy="388" r="20" fill="#ac4c0a"/>
+<text x="132" y="394" font-size="17" fill="white" text-anchor="middle" font-weight="600">20</text>
+<circle cx="441.1" cy="412" r="20" fill="#007870"/>
+<text x="441.1" y="418" font-size="17" fill="white" text-anchor="middle" font-weight="600">21</text>
+<circle cx="177.2" cy="412" r="20" fill="#ac4c0a"/>
+<text x="177.2" y="418" font-size="17" fill="white" text-anchor="middle" font-weight="600">22</text>
+<circle cx="350.8" cy="412" r="20" fill="#007870"/>
+<text x="350.8" y="418" font-size="17" fill="white" text-anchor="middle" font-weight="600">23</text>
+<circle cx="86.9" cy="412" r="20" fill="#ac4c0a"/>
+<text x="86.9" y="418" font-size="17" fill="white" text-anchor="middle" font-weight="600">24</text>
+<circle cx="395.9" cy="448" r="20" fill="#007870"/>
+<text x="395.9" y="454" font-size="17" fill="white" text-anchor="middle" font-weight="600">25</text>
+<circle cx="132" cy="448" r="20" fill="#ac4c0a"/>
+<text x="132" y="454" font-size="17" fill="white" text-anchor="middle" font-weight="600">26</text>
+<circle cx="441.1" cy="476" r="20" fill="#007870"/>
+<text x="441.1" y="482" font-size="17" fill="white" text-anchor="middle" font-weight="600">27</text>
+<circle cx="177.2" cy="476" r="20" fill="#ac4c0a"/>
+<text x="177.2" y="482" font-size="17" fill="white" text-anchor="middle" font-weight="600">28</text>
+<circle cx="350.8" cy="476" r="20" fill="#007870"/>
+<text x="350.8" y="482" font-size="17" fill="white" text-anchor="middle" font-weight="600">29</text>
+<circle cx="86.9" cy="476" r="20" fill="#ac4c0a"/>
+<text x="86.9" y="482" font-size="17" fill="white" text-anchor="middle" font-weight="600">30</text>
+<circle cx="395.9" cy="508" r="20" fill="#007870"/>
+<text x="395.9" y="514" font-size="17" fill="white" text-anchor="middle" font-weight="600">31</text>
+<circle cx="132" cy="508" r="20" fill="#ac4c0a"/>
+<text x="132" y="514" font-size="17" fill="white" text-anchor="middle" font-weight="600">32</text>
+<text x="263" y="353" font-size="19" fill="#172e43" text-anchor="middle" font-weight="700">32 管</text>
+<text x="263" y="382" font-size="15" fill="#465d70" text-anchor="middle" font-weight="500">由前向后</text>
+<polygon points="706.9,405.4 681.4,423.7 684.5,428.8 695.8,446.8 710,469 719.3,483.2 720.4,483.4 736.7,473 747.1,465.5 722.9,410.2 722.9,410.2 716.6,400.5 716.6,400.5 712.3,402.5" fill="#e4eaf0" stroke="#9daebf" stroke-width="1.4"/>
+<polygon points="754.7,557.9 789.1,535.9 782.4,520.6 769.6,497.4 756.8,477.3 750,470.1 742.1,462.7 738.4,460.6 725.1,455 709.1,465.2 707.7,484.6 711.5,494.8 715,504.1 727.8,524.1 743.7,545.3" fill="#e4eaf0" stroke="#9daebf" stroke-width="1.4"/>
+<polygon points="702.5,411.6 676.7,428.1 685.7,442.5 690.5,450 749.2,538.2 753.9,543.8 755.4,544.3 760.9,541.2 771.1,534.7 776.3,531 776.5,529.4 773.3,522.8 771.7,520.2 729.1,452.9 726,448.1" fill="#b1c4d3" stroke="#738da1" stroke-width="1.4"/>
+<polygon points="718.7,420.4 720.6,385.3 720.1,350.1 719.6,337.7 706,330.8 671.5,321.6 658,323.5 624.4,332.8 616.7,360.1 615.6,372.7 623.2,416.6 624.3,422.7 629.4,426.4 656.2,443.5 656.3,443.5 667.1,444.2 683.6,443.8 693.3,442.6 693.4,442.6 696.1,441.1" fill="#e4eaf0" stroke="#9daebf" stroke-width="1.4"/>
+<polygon points="698.9,329.7 691.8,352.6 691.8,352.6 699.2,361.6 700.8,363.7 710,364.9 741.5,330.7 742.1,323.5 735.1,322.5 722.9,324.9" fill="#f2c079" stroke="#ac4c0a" stroke-width="1.4"/>
+<polygon points="694.4,414 694.4,428.3 746.3,428.3 746.3,421.2 745.4,414" fill="#6a7e8f" stroke="#41576b" stroke-width="1.4"/>
+<polygon points="742.4,428.4 752,431.9 755.4,429 759,419.2 769.1,387.1 779.3,353.5 772,350.8 758.2,383.1 747.4,412.7" fill="#6a7e8f" stroke="#41576b" stroke-width="1.4"/>
+<polygon points="814.3,351 812.2,338.4 756.5,318.1 746.8,326.4 744.2,330.6 742.3,335.9 716.3,408.6 712.1,421.5 716.2,428.7 771.9,449 779.7,446.1 784.8,433.5 811.6,361.1 813.5,355.9" fill="#365368" stroke="#112c40" stroke-width="1.4"/>
+<path d="M797,343.3L872.9,134.7" fill="none" stroke="#007870" stroke-width="2.3" />
+<circle cx="797" cy="343.3" r="2.6" fill="#007870"/>
+<path d="M765,331.7L840.9,123.1" fill="none" stroke="#ac4c0a" stroke-width="2.3" />
+<circle cx="765" cy="331.7" r="2.6" fill="#ac4c0a"/>
+<path d="M802.4,345.3L878.4,136.7" fill="none" stroke="#007870" stroke-width="2.3" />
+<circle cx="802.4" cy="345.3" r="2.6" fill="#007870"/>
+<path d="M770.4,333.7L846.4,125.1" fill="none" stroke="#ac4c0a" stroke-width="2.3" />
+<circle cx="770.4" cy="333.7" r="2.6" fill="#ac4c0a"/>
+<path d="M791.5,341.3L867.4,132.7" fill="none" stroke="#007870" stroke-width="2.3" />
+<circle cx="791.5" cy="341.3" r="2.6" fill="#007870"/>
+<path d="M759.5,329.7L835.4,121.1" fill="none" stroke="#ac4c0a" stroke-width="2.3" />
+<circle cx="759.5" cy="329.7" r="2.6" fill="#ac4c0a"/>
+<path d="M759.5 329.7v-156" fill="none" stroke="#465d70" stroke-width="1.2" stroke-dasharray="5 5"/>
+<path d="M759.5 213.7a116 116 0 0 1 39.7 7" fill="none" stroke="#172e43" stroke-width="1.5" />
+<text x="780.5" y="201.7" font-size="17" fill="#172e43" text-anchor="middle" font-weight="700">20°</text>
+<text x="649" y="382" font-size="16" fill="#465d70" text-anchor="middle" font-weight="500">头部</text>
+<path d="M721 334L698 282H650" fill="none" stroke="#ac4c0a" stroke-width="1.5" />
+<text x="642" y="287" font-size="16" fill="#ac4c0a" text-anchor="end" font-weight="500">右头饰</text>
+<text x="1033" y="213" font-size="16" fill="#172e43" text-anchor="end" font-weight="500">首米轨迹</text>
+<path d="M953 208H912L876 225" fill="none" stroke="#465d70" stroke-width="1.5" />
+<text x="1033" y="380" font-size="16" fill="#172e43" text-anchor="end" font-weight="500">右肩巢</text>
+<path d="M967 375H849L785 386" fill="none" stroke="#465d70" stroke-width="1.5" />
+<text x="1033" y="507" font-size="16" fill="#172e43" text-anchor="end" font-weight="500">前臂与霰弹枪</text>
+<path d="M916 502H823L747 483" fill="none" stroke="#465d70" stroke-width="1.5" />
+<text x="36" y="617" font-size="16" fill="#465d70" text-anchor="start" font-weight="500">序号对应 right_pod_muzzle_01 至 32</text>
+<text x="560" y="617" font-size="16" fill="#465d70" text-anchor="start" font-weight="500">同列轨迹在后视图中重叠，轮廓按模型投影简化</text>
+</g>
+</svg>
