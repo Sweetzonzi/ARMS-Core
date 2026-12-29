@@ -9,14 +9,20 @@
     "walk": {
       "steering_torque": 700.0,
       "steering_speed": 60.0,
-      "step_height": 0.7
+      "step_height": 0.7,
+      "transitions": [
+        { "drive": "event.sprint" }
+      ]
     },
     "drive": {
       "steering_torque": 180.0,
       "steering_speed": 120.0,
       "max_lateral_g": 2.0,
       "lateral_assist": 0.5,
-      "step_height": 1.2
+      "step_height": 1.2,
+      "transitions": [
+        { "walk": "event.dodge" }
+      ]
     }
   },
   "parts": {

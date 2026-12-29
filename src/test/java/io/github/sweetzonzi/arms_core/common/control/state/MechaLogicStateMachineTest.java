@@ -1,16 +1,74 @@
 package io.github.sweetzonzi.arms_core.common.control.state;
 
 import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import org.junit.jupiter.api.Test;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
+
+    private void configureModes(String json) {
+        machine.stop();
+        var config = ArmsFrame.Locomotion.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString(json)).getOrThrow();
+        machine = new MechaLogicStateMachine(variables, tags, config);
+        machine.start();
+    }
+
+    @Test
+    void automaticEdgesReadCurrentPhysicsStepAndCannotChainOrGrantCapabilities() {
+        configureModes("""
+                {"walk":{"transitions":[{"drive":"event.test"},{"hover":"q.is_in_water"},
+                                        {"skim":"q.is_posture('water') && q.ground_speed > 1"}]},
+                 "skim":{"transitions":[{"drive":"event.test"},{"walk":"!q.is_in_water"}]}}
+                """);
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.SKIM.bit() | LocomotionMode.DRIVE.bit());
+        setEnvironment(true, true, false);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        setMovement(false, false, false, 2);
+        machine.broadcastEvent("test");
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        setEnvironment(true, false, false);
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+    }
+
+    @Test
+    void manualChoiceAndForcedFallbackWinAndIgnoredDodgeCannotSwitch() {
+        configureModes("""
+                {"walk":{"transitions":[{"skim":"event.sprint"}]},
+                 "drive":{"transitions":[{"skim":"event.dodge"}]}}
+                """);
+        int both = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
+        variables.set(LOCOMOTION_MODES, both | LocomotionMode.SKIM.bit());
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        machine.broadcastEvent("sprint");
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+        variables.set(EVENT_TOGGLE_DRIVE, false);
+        machine.broadcastEvent("stun");
+        machine.broadcastEvent("dodge");
+        machine.progress(TEST_DT);
+        assertEquals(Gait.STUN, variables.get(GAIT));
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+        progress(20);
+        assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.SKIM.bit());
+        machine.broadcastEvent("dodge");
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+    }
 
     @Test
     void airborneSwitchUsesOnlyTheTargetModeGearSetAndPreservesJumpState() {

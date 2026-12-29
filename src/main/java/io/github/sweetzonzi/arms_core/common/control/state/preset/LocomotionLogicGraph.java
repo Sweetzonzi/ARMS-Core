@@ -1,5 +1,6 @@
 package io.github.sweetzonzi.arms_core.common.control.state.preset;
 
+import cn.solarmoon.spark_core.state_machine.graph.StateCondition;
 import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph;
 import cn.solarmoon.spark_core.state_machine.graph.StateNode;
 import cn.solarmoon.spark_core.state_machine.graph.StateTransition;
@@ -8,7 +9,9 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -21,13 +24,24 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.MechaSta
 public final class LocomotionLogicGraph {
     private LocomotionLogicGraph() {}
 
-    public static final StateMachineGraph GRAPH = new StateMachineGraph(ground(WALK),
-            List.of(ground(DRIVE), ground(SKIM), new StateNode(HOVER.molangName(),
-                    List.of(land(WALK), land(DRIVE), land(SKIM)), List.of(writeVar(LOCOMOTION_MODE, HOVER)),
-                    List.of(), Map.of())));
+    public static final StateMachineGraph GRAPH = build(ArmsFrame.Locomotion.DEFAULT);
 
-    private static StateNode ground(LocomotionMode mode) {
-        var transitions = new java.util.ArrayList<StateTransition>();
+    public static StateMachineGraph forFrame(ArmsFrame.Locomotion config) {
+        return config.walk().transitions().isEmpty() && config.drive().transitions().isEmpty()
+                && config.skim().isEmpty() && config.hover().isEmpty() ? GRAPH : build(config);
+    }
+
+    private static StateMachineGraph build(ArmsFrame.Locomotion config) {
+        var hover = new ArrayList<>(List.of(land(WALK), land(DRIVE), land(SKIM)));
+        appendConfigured(hover, config.hover());
+        return new StateMachineGraph(ground(WALK, config.walk().transitions()),
+                List.of(ground(DRIVE, config.drive().transitions()), ground(SKIM, config.skim()),
+                        new StateNode(HOVER.molangName(), List.copyOf(hover),
+                                List.of(writeVar(LOCOMOTION_MODE, HOVER)), List.of(), Map.of())));
+    }
+
+    private static StateNode ground(LocomotionMode mode, List<StateTransition> configured) {
+        var transitions = new ArrayList<StateTransition>();
         transitions.add(edge(HOVER, v -> v.get(EVENT_TOGGLE_FLY) && HOVER.availableIn(v.get(LOCOMOTION_MODES))
                 && canSwitch(v)));
         for (var other : GROUND_MODES) {
@@ -40,8 +54,25 @@ public final class LocomotionLogicGraph {
                         && mode.nextGroundMode(available) == other;
             }));
         }
+        appendConfigured(transitions, configured);
         return new StateNode(mode.molangName(), List.copyOf(transitions),
                 List.of(writeVar(LOCOMOTION_MODE, mode), writeVar(RETURN_MODE, mode)), List.of(), Map.of());
+    }
+
+    /** 内置回退和手动切换优先。每次判定都取本步连通的驱动源。 */
+    private static void appendConfigured(List<StateTransition> edges, List<StateTransition> configured) {
+        for (var edge : configured) {
+            var target = java.util.Objects.requireNonNull(LocomotionMode.fromMolangName(edge.getTarget()));
+            var allowed = new SimpleVariableCondition(v -> {
+                if (!target.availableIn(v.get(LOCOMOTION_MODES))) return false;
+                // 仅获准进入闪避的这一次事件可以联动换形，持续闪避期间锁住其余主动切换。
+                if ("dodge".equals(edge.getEvent())) return v.get(GAIT) == Gait.DODGE;
+                if ("sprint".equals(edge.getEvent()) && target == DRIVE && v.get(DRIVE_STEERING_ONLY)) return false;
+                return canSwitch(v);
+            });
+            edges.add(new StateTransition(edge.getEvent(), edge.getTarget(),
+                    new StateCondition.All(List.of(allowed, edge.getCondition()))));
+        }
     }
 
     /** 主动关闭即刻撤力。被动失效和落地退出不受操作硬直阻塞。 */

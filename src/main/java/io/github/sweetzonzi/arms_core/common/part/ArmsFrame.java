@@ -1,9 +1,13 @@
 package io.github.sweetzonzi.arms_core.common.part;
 
+import cn.solarmoon.spark_core.animation.state.origin.OTransitionTrigger;
 import cn.solarmoon.spark_core.pack.diagnostic.PackContentException;
+import cn.solarmoon.spark_core.state_machine.graph.StateTransition;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
+import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.mech.subsystem.MechaControllerSubsystemAttr;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
 import io.github.sweetzonzi.machine_max.common.mech.part.regular.RegularPartType;
@@ -37,7 +41,8 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
     }
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "名称不能为空") : DataResult.success(name));
-    public static final Codec<ArmsFrame> CODEC = RecordCodecBuilder.<ArmsFrame>create(instance -> instance.group(
+    // 各子配置可以先于素体单独解码。它们引用 NAME 时，自己的 CODEC 可能还在初始化。
+    public static final Codec<ArmsFrame> CODEC = Codec.lazyInitialized(() -> RecordCodecBuilder.<ArmsFrame>create(instance -> instance.group(
             NAME.fieldOf("core").forGetter(ArmsFrame::core),
             Codec.unboundedMap(NAME, Member.CODEC).fieldOf("parts").forGetter(ArmsFrame::parts),
             Connection.CODEC.listOf().fieldOf("connections").forGetter(ArmsFrame::connections),
@@ -45,7 +50,7 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
             Locomotion.CODEC.optionalFieldOf("locomotion", Locomotion.DEFAULT).forGetter(ArmsFrame::locomotion),
             AimArm.CODEC.optionalFieldOf("aim_arm").forGetter(ArmsFrame::aimArm),
             Camera.CODEC.optionalFieldOf("camera", Camera.DEFAULT).forGetter(ArmsFrame::camera)
-    ).apply(instance, ArmsFrame::new)).validate(ArmsFrame::validateTopology);
+    ).apply(instance, ArmsFrame::new)).validate(ArmsFrame::validateTopology));
 
     public ArmsFrame {
         parts = Collections.unmodifiableMap(new LinkedHashMap<>(parts));
@@ -126,35 +131,66 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         ).apply(instance, AimArm::new));
     }
 
-    /** 按模式组织行动控制参数，便于不同移动方式独立调校。 */
-    public record Locomotion(Mode walk, DriveMode drive) {
+    /** 同一目标可有多条边。飞行与地效的动力参数由部件提供，素体只配置出边。 */
+    private static final class TransitionCodec {
+        static MapCodec<List<StateTransition>> forMode(LocomotionMode source) {
+            return OTransitionTrigger.Companion.getCompiledCodec().validate(edges -> {
+                for (var edge : edges) {
+                    var target = LocomotionMode.fromMolangName(edge.getTarget());
+                    if (target == null || target == source) {
+                        return DataResult.error(() -> "无效运动模式转移 " + source.molangName() + " -> " + edge.getTarget());
+                    }
+                }
+                return DataResult.success(List.copyOf(edges));
+            }).optionalFieldOf("transitions", List.of());
+        }
+    }
+
+    /** 按模式组织行动控制参数和可选出边。配置转移不会授予部件能力。 */
+    public record Locomotion(Mode walk, DriveMode drive, List<StateTransition> skim, List<StateTransition> hover) {
         public static final Locomotion DEFAULT = new Locomotion(Mode.DEFAULT, DriveMode.DEFAULT);
         public static final Codec<Locomotion> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 Mode.CODEC.optionalFieldOf("walk", Mode.DEFAULT).forGetter(Locomotion::walk),
-                DriveMode.CODEC.optionalFieldOf("drive", DriveMode.DEFAULT).forGetter(Locomotion::drive)
+                DriveMode.CODEC.optionalFieldOf("drive", DriveMode.DEFAULT).forGetter(Locomotion::drive),
+                TransitionCodec.forMode(LocomotionMode.SKIM).codec().optionalFieldOf("skim", List.of()).forGetter(Locomotion::skim),
+                TransitionCodec.forMode(LocomotionMode.HOVER).codec().optionalFieldOf("hover", List.of()).forGetter(Locomotion::hover)
         ).apply(instance, Locomotion::new));
+
+        public Locomotion(Mode walk, DriveMode drive) {
+            this(walk, drive, List.of(), List.of());
+        }
 
         public Locomotion(Mode walk, Mode drive) {
             this(walk, new DriveMode(drive.steeringTorque(), drive.steeringSpeed(),
-                    DriveMode.DEFAULT.maxLateralG(), DriveMode.DEFAULT.lateralAssist()));
+                    DriveMode.DEFAULT.maxLateralG(), DriveMode.DEFAULT.lateralAssist(),
+                    DriveMode.DEFAULT.stepHeight(), drive.transitions()));
         }
 
         public Locomotion {
             java.util.Objects.requireNonNull(walk, "walk");
             java.util.Objects.requireNonNull(drive, "drive");
+            skim = List.copyOf(skim);
+            hover = List.copyOf(hover);
         }
     }
 
     /** 单种行动模式的转向伺服参数。力矩单位为 N·m，角速度在运行时以 rad/s 表示。 */
-    public record Mode(float steeringTorque, float steeringSpeed, float stepHeight) {
+    public record Mode(float steeringTorque, float steeringSpeed, float stepHeight, List<StateTransition> transitions) {
         public static final Mode DEFAULT = new Mode(500f, (float) Math.toRadians(360f), 0.6f);
+        public Mode {
+            transitions = List.copyOf(transitions);
+        }
+        public Mode(float steeringTorque, float steeringSpeed, float stepHeight) {
+            this(steeringTorque, steeringSpeed, stepHeight, List.of());
+        }
         public Mode(float steeringTorque, float steeringSpeed) {
             this(steeringTorque, steeringSpeed, DEFAULT.stepHeight);
         }
         public static final Codec<Mode> CODEC = RecordCodecBuilder.<Mode>create(instance -> instance.group(
                 Codec.FLOAT.optionalFieldOf("steering_torque", DEFAULT.steeringTorque).forGetter(Mode::steeringTorque),
                 AngularRateCodec.RADIANS_PER_SECOND.optionalFieldOf("steering_speed", DEFAULT.steeringSpeed).forGetter(Mode::steeringSpeed),
-                Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("step_height", DEFAULT.stepHeight).forGetter(Mode::stepHeight)
+                Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("step_height", DEFAULT.stepHeight).forGetter(Mode::stepHeight),
+                TransitionCodec.forMode(LocomotionMode.WALK).forGetter(Mode::transitions)
         ).apply(instance, Mode::new)).validate(value -> value.validate());
 
         private DataResult<Mode> validate() {
@@ -173,8 +209,14 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
 
     /** 轮履转向辅助，最大侧向过载按 g 倍数配置，侧向辅助按所需向心力比例配置。 */
     public record DriveMode(float steeringTorque, float steeringSpeed, float maxLateralG, float lateralAssist,
-                            float stepHeight) {
+                            float stepHeight, List<StateTransition> transitions) {
         public static final DriveMode DEFAULT = new DriveMode(500f, (float) Math.toRadians(360f), 2f, 0.5f, 1.2f);
+        public DriveMode {
+            transitions = List.copyOf(transitions);
+        }
+        public DriveMode(float steeringTorque, float steeringSpeed, float maxLateralG, float lateralAssist, float stepHeight) {
+            this(steeringTorque, steeringSpeed, maxLateralG, lateralAssist, stepHeight, List.of());
+        }
         public DriveMode(float steeringTorque, float steeringSpeed, float maxLateralG, float lateralAssist) {
             this(steeringTorque, steeringSpeed, maxLateralG, lateralAssist, DEFAULT.stepHeight);
         }
@@ -186,7 +228,8 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
                 Codec.floatRange(0f, 1f).optionalFieldOf("lateral_assist", DEFAULT.lateralAssist)
                         .forGetter(DriveMode::lateralAssist),
                 Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("step_height", DEFAULT.stepHeight)
-                        .forGetter(DriveMode::stepHeight)
+                        .forGetter(DriveMode::stepHeight),
+                TransitionCodec.forMode(LocomotionMode.DRIVE).forGetter(DriveMode::transitions)
         ).apply(instance, DriveMode::new)).validate(value -> value.validate());
 
         private DataResult<DriveMode> validate() {

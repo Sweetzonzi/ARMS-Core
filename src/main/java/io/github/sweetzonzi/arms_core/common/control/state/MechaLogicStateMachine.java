@@ -13,7 +13,9 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.PostureLogicGraphs;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.VerticalSubGraphs;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -24,6 +26,7 @@ public final class MechaLogicStateMachine {
     private final StateVariableContainer variables;
     private final StateGraphController postureGraph;
     private final StateGraphController locomotion;
+    private final ArrayList<String> locomotionEvents = new ArrayList<>();
     private final Map<String, StateGraphController> childMachines;
 
     /**
@@ -37,6 +40,11 @@ public final class MechaLogicStateMachine {
      * @param tags      共享标签容器
      */
     public MechaLogicStateMachine(StateVariableContainer variables, GameplayTagContainer tags) {
+        this(variables, tags, ArmsFrame.Locomotion.DEFAULT);
+    }
+
+    public MechaLogicStateMachine(StateVariableContainer variables, GameplayTagContainer tags,
+                                  ArmsFrame.Locomotion config) {
         this.variables = variables;
         childMachines = Map.of(
                 "stand_gait",  new TracedGraph("logic.stand_gait", GaitSubGraphs.STAND, variables, tags),
@@ -48,7 +56,7 @@ public final class MechaLogicStateMachine {
                 "prone_gait",  new TracedGraph("logic.prone_gait", GaitSubGraphs.PRONE, variables, tags)
         );
         postureGraph = new TracedGraph("logic.posture", PostureLogicGraphs.GRAPH, childMachines, variables, tags);
-        locomotion = new TracedGraph("logic.locomotion", LocomotionLogicGraph.GRAPH, variables, tags);
+        locomotion = new TracedGraph("logic.locomotion", LocomotionLogicGraph.forFrame(config), variables, tags);
     }
 
     public StateVariableContainer getVariables() { return variables; }
@@ -60,6 +68,7 @@ public final class MechaLogicStateMachine {
     }
 
     public void stop() {
+        locomotionEvents.clear();
         locomotion.stop();
         postureGraph.stop();
     }
@@ -70,7 +79,11 @@ public final class MechaLogicStateMachine {
     }
 
     public void broadcastEvent(String event) {
+        boolean dodging = variables.get(GAIT) == Gait.DODGE;
         postureGraph.broadcastEvent(event);
+        // 闪避方向和冲量只在步态图首次接受请求时生效。拒绝和重复请求不能单独触发换形。
+        if ("dodge".equals(event) && (dodging || variables.get(GAIT) != Gait.DODGE)) return;
+        if (locomotion.getCurrentNode().getEventTransitions().containsKey(event)) locomotionEvents.add(event);
     }
 
     /** 当前逻辑树各控制器的节点名，停用的子图显式返回 inactive。 */
@@ -95,6 +108,13 @@ public final class MechaLogicStateMachine {
         postureGraph.progress(dt);
         var previousMode = variables.get(LOCOMOTION_MODE);
         locomotion.progress(dt);
+        // 先处理失效、手动操作和自动边。只向原模式交付本步事件，首次成功后丢弃其余事件。
+        if (previousMode == variables.get(LOCOMOTION_MODE)) {
+            for (int i = 0; i < locomotionEvents.size(); i++) {
+                if (locomotion.triggerEvent(locomotionEvents.get(i)).getTargetNode() != null) break;
+            }
+        }
+        locomotionEvents.clear();
         if (previousMode != variables.get(LOCOMOTION_MODE)) {
             // 模式选择依赖本步姿态。切换后只重判活跃步态的自动边，不能再累计一次动作时长。
             var gait = childMachines.get(variables.get(POSTURE).molangName() + "_gait");
@@ -144,6 +164,13 @@ public final class MechaLogicStateMachine {
 
     private static final class TracedGraph extends StateGraphController {
         private final MechaStateTrace.TransitionHook traceHook;
+        private LogicMolangContext context;
+
+        @Override
+        public LogicMolangContext getMolangContext() {
+            if (context == null) context = new LogicMolangContext(getVariables());
+            return context;
+        }
 
         private TracedGraph(String name, StateMachineGraph graph,
                             StateVariableContainer variables, GameplayTagContainer tags) {

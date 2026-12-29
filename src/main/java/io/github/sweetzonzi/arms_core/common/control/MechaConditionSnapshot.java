@@ -11,9 +11,7 @@ import lombok.Builder;
  * 从 {@link MechaCharacter} 直接采集，与快照一同汇入 StateVariableContainer。
  * <p>
  * 线程模型：不可变 record。装配体在主线程（或物理线程）采集后，通过
- * {@link MechaControl#applyConditionSnapshot(MechaConditionSnapshot)} 发布；
- * MechaControl 以 volatile 引用持有，物理线程帧首读取。final 字段 + volatile
- * 引用保证安全发布，不会出现字段撕裂。
+ * {@link MechaControl#applyConditionSnapshot(MechaConditionSnapshot)} 连同请求边沿原子发布，物理线程帧首读取。
  * <p>
  * 连续状态（世界方向、按键按住与否）放在快照里；离散边沿
  * （跳跃松开、TOGGLE_*、DODGE 等）由 {@link MechaEvent} 单独 latch，

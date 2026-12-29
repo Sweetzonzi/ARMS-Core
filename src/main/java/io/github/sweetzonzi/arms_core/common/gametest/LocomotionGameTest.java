@@ -211,11 +211,15 @@ public final class LocomotionGameTest {
         var jog = MechaConditionSnapshot.builder().moveWorld(forward).build();
         var sprint = MechaConditionSnapshot.builder().moveWorld(forward).trySprint(true).build();
         class Trace {
-            void check(LocomotionMode mode, Gait gait) {
-                boolean drive = mode == LocomotionMode.DRIVE;
+            void checkState(LocomotionMode mode, Gait gait) {
                 if (control.getCurrentLocomotionMode() != mode || control.getCurrentGait() != gait) {
                     throw new AssertionError("预期 " + mode + "/" + gait + "，实际 " + control.snapshotLogicState());
                 }
+            }
+
+            void check(LocomotionMode mode, Gait gait) {
+                checkState(mode, gait);
+                boolean drive = mode == LocomotionMode.DRIVE;
                 var feet = control.getLocomotion().footSamples();
                 if (ankles.size() != 2 || feet.size() != 2 || feet.stream().anyMatch(foot ->
                         foot.wheel() != drive || foot.status() == null || foot.jointWeight() != 1f)) {
@@ -260,16 +264,23 @@ public final class LocomotionGameTest {
                         trace.check(LocomotionMode.WALK, Gait.JOG);
                         core.writeConditionSnapshot(sprint);
                     });
+                    trace.at(111, () -> trace.checkState(LocomotionMode.DRIVE, Gait.SPRINT));
                     trace.at(130, () -> {
-                        trace.check(LocomotionMode.WALK, Gait.JOG);
+                        trace.checkState(LocomotionMode.DRIVE, Gait.SPRINT);
                         core.writeConditionSnapshot(idle);
-                        control.postEvent(MechaEvent.TOGGLE_DRIVE);
                     });
                     trace.at(230, () -> {
                         trace.check(LocomotionMode.DRIVE, Gait.IDLE);
-                        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+                        control.postDodge(forward);
                     });
-                    trace.at(330, () -> {
+                    trace.at(231, () -> {
+                        trace.checkState(LocomotionMode.WALK, Gait.DODGE);
+                        var states = control.getPresentation().snapshotStates();
+                        if (!"dash_F".equals(states.get("presentation.dodge"))) {
+                            throw new AssertionError("M18 闪避当步未选中步行前闪 " + states);
+                        }
+                    });
+                    trace.at(380, () -> {
                         trace.check(LocomotionMode.WALK, Gait.IDLE);
                         done.complete(null);
                     });

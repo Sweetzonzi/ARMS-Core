@@ -6,6 +6,8 @@ import com.jme3.bullet.PhysicsSpace;
 import com.jme3.bullet.collision.PhysicsCollisionObject;
 import com.jme3.bullet.collision.shapes.CollisionShape;
 import com.jme3.math.Vector3f;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
@@ -15,6 +17,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
+import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.machine_max.common.mech.part.SubPart;
 import lombok.Getter;
 import net.minecraft.world.phys.Vec3;
@@ -24,6 +27,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -173,6 +179,91 @@ class MechaControlTest {
         control.frameLogic(DT);
         assertSame(driving, control.snapshotLogicStateIfChanged(driving));
         available = 1;
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+    }
+
+    @Test
+    void m18SprintAndDodgeHandOffOnceAndPublishTheCorrectGaitAndDirection() throws IOException {
+        try (var stream = getClass().getResourceAsStream("/spark_modules/arms_core.builtin/arms_core/arms_frames/m18_exosuit.json")) {
+            var json = JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
+            var frame = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
+            available = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
+            control = new MechaControl(MechaControlAttr.forCharacter(frame.locomotion()), kcc, () -> available);
+        }
+        control.getVariables().set(MechaStateVariableKeys.WALK_GEARS, Gait.CREEP.bit() | Gait.JOG.bit());
+        var sprint = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).trySprint(true).build();
+        control.applyConditionSnapshot(sprint);
+        control.applyConditionSnapshot(sprint);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        assertEquals(Gait.SPRINT, control.getCurrentGait());
+
+        control.postDodge(new WorldDirection(1, 0));
+        control.frameLogic(DT);
+        var dodge = control.snapshotLogicState();
+        assertEquals(LocomotionMode.WALK, dodge.locomotionMode());
+        assertEquals(Gait.DODGE, dodge.gait());
+        assertEquals(DodgeDirection.LEFT, dodge.dodgeDirection());
+        control.postDodge(new WorldDirection(-1, 0));
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        for (int i = 0; i < 12; i++) {
+            control.applyConditionSnapshot(sprint);
+            control.frameLogic(DT);
+            assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+        }
+        assertEquals(1, kcc.dodgeImpulses);
+        assertEquals(Gait.JOG, control.getCurrentGait());
+
+        // 两个输入包落在同一物理步内，新的请求仍可切换。持续冲刺不能夺回手动选择。
+        control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
+        control.applyConditionSnapshot(sprint);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.frameLogic(DT);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+    }
+
+    @Test
+    void walkRequestChoosesFirstAvailableTargetEvenWhenBothModesCanCreep() {
+        var config = ArmsFrame.Locomotion.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString("""
+                {"walk":{"transitions":[{"skim":"event.walk"},{"drive":"event.walk"}]},
+                 "drive":{"transitions":[{"walk":"event.walk"}]}}
+                """)).getOrThrow();
+        available = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
+        control = new MechaControl(MechaControlAttr.forCharacter(config), kcc, () -> available);
+        var walk = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).tryWalk(true).build();
+        control.applyConditionSnapshot(walk);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        assertEquals(Gait.CREEP, control.getCurrentGait());
+        control.applyConditionSnapshot(walk.toBuilder().build());
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+    }
+
+    @Test
+    void sprintEdgeDoesNotWaitForPowerOrReplayAfterDisabledControlOrPureSteering() {
+        var config = ArmsFrame.Locomotion.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString("""
+                {"walk":{"transitions":[{"drive":"event.sprint"}]}}
+                """)).getOrThrow();
+        control = new MechaControl(MechaControlAttr.forCharacter(config), kcc, () -> available);
+        var forward = new WorldDirection(0, 1);
+        var sprint = MechaConditionSnapshot.builder().moveWorld(forward).facingWorld(forward).trySprint(true).build();
+        control.applyConditionSnapshot(sprint);
+        control.frameLogic(DT);
+        available |= LocomotionMode.DRIVE.bit();
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+        control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
+        control.applyConditionSnapshot(sprint);
+        control.beginPhysicsStep(DT, false, ControllerState.DISABLED);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
+        control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
+        control.applyConditionSnapshot(sprint.toBuilder().moveWorld(new WorldDirection(1, 0)).build());
         control.frameLogic(DT);
         assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
     }
@@ -834,6 +925,13 @@ class MechaControlTest {
 
         private double[] wheelWeights;
         private float throttle;
+        private int dodgeImpulses;
+
+        @Override
+        public void requestDodgeImpulse(float dirX, float dirZ, float impulse, float invulnerableS) {
+            dodgeImpulses++;
+            super.requestDodgeImpulse(dirX, dirZ, impulse, invulnerableS);
+        }
 
         @Override
         void setWheelInput(LocomotionAssembly assembly, Vector3f forward, float throttle, boolean enabled, double[] weights) {

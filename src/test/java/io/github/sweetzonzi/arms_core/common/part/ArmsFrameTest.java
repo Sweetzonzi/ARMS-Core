@@ -31,6 +31,23 @@ class ArmsFrameTest {
     }
 
     @Test
+    void transitionsKeepRepeatedTargetsAndRejectUnusableEdges() {
+        var json = JsonParser.parseString("""
+                {"walk":{"transitions":[{"drive":"event.sprint"},{"drive":"q.ground_speed > 2"}]},
+                 "skim":{"transitions":[{"hover":"event.launch"}]},
+                 "hover":{"transitions":[{"walk":"q.is_on_ground"}]}}
+                """);
+        var codec = ArmsFrame.Locomotion.CODEC;
+        var decoded = codec.parse(JsonOps.INSTANCE, json).getOrThrow();
+        assertEquals(2, decoded.walk().transitions().size());
+        assertEquals(json, codec.encodeStart(JsonOps.INSTANCE, decoded).getOrThrow());
+        for (String edge : new String[]{"{\"walk\":\"event.sprint\"}", "{\"drive\":\"event.\"}", "{\"typo\":\"1\"}"}) {
+            var invalid = JsonParser.parseString("{\"walk\":{\"transitions\":[" + edge + "]}}");
+            assertTrue(codec.parse(JsonOps.INSTANCE, invalid).isError(), edge);
+        }
+    }
+
+    @Test
     void openCockpitKeepsThePartThatCarriesItsViewpoint() throws IOException {
         String path = "/spark_modules/arms_core.builtin/arms_core/arms_frames/m18_exosuit.json";
         try (var stream = ArmsFrameTest.class.getResourceAsStream(path)) {

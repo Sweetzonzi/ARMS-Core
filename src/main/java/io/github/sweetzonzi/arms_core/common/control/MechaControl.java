@@ -60,8 +60,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
  * <p>
  * 线程模型：
  * <ul>
- *   <li>主线程（或输入采集线程）：{@link #applyConditionSnapshot} 发布不可变快照（volatile 引用）、
- *       {@link #postEvent} 追加离散事件（原子 copy-on-write）</li>
+ *   <li>主线程（或输入采集线程）：{@link #applyConditionSnapshot} 和 {@link #postEvent} 原子发布连续输入和离散事件。</li>
  *   <li>物理线程：{@link #onPhysicsStep} 帧首原子取走整批事件（{@code pendingEvents}），
  *       之后的所有状态机读写均在物理线程内完成，无需再加锁</li>
  * </ul>
@@ -199,38 +198,26 @@ public class MechaControl {
     // 输入缓冲（跨线程发布）
     // ==========================================
 
-    /**
-     * 本帧条件快照（主线程/采集线程发布，物理线程帧首读取）。
-     * <p>
-     * record 的 final 字段 + volatile 引用保证安全发布，不会撕裂。
-     * <p>
-     * -- GETTER --
-     * 当前快照（不可变 record，可安全跨线程读取）。
-     */
-    private volatile MechaConditionSnapshot conditionSnapshot;
-
-    /**
-     * 空事件批的共享哨兵（不可变，永不写入）。
-     * <p>
-     * 物理线程每个物理子步都会把缓冲换回"空"。用这个共享实例代替
-     * {@code EnumSet.noneOf(MechaEvent.class)}，无事件的那些步因此不产生分配——
-     * 服务端每 tick 跑 5 个物理子步（{@code tps = baseStep × 20 = 100}），其中多数步没有事件。
-     * <p>
-     * 共享的前提是两端都只读：投递端 {@link #postEvent} 走 copy-on-write（新建集合后
-     * {@code addAll}），读取端只做 {@code contains} 与遍历。任何一端原地修改集合都会破坏
-     * 这条共享，{@code MechaControlTest#postEventDoesNotMutateTheBatchBeingConsumed} 把这一点钉住。
-     */
+    /** 发布后的事件集合只读，投递端复制后追加，物理线程可持有同一批直到本步结束。 */
     private static final Set<MechaEvent> NO_EVENTS = Set.of();
 
-    /**
-     * 事件投递缓冲（主线程追加，物理线程帧首原子取走整批）。
-     * <p>
-     * postEvent 采用 copy-on-write 的 {@code getAndUpdate}，与帧首
-     * {@code getAndSet(NO_EVENTS)} 交换配合：任意交错下事件既不丢失也不重复，
-     * 只会归属到本帧或下一帧。
-     */
-    private record EventBatch(Set<MechaEvent> events, WorldDirection dodgeWorld) {}
-    private static final EventBatch EMPTY_BATCH = new EventBatch(NO_EVENTS, WorldDirection.NONE);
+    /** 请求边沿与连续输入一起发布。两次物理步之间的松开再按下也能产生一次新请求。 */
+    private record EventBatch(Set<MechaEvent> events, WorldDirection dodgeWorld,
+                              MechaConditionSnapshot conditionSnapshot, boolean sprintStarted, boolean walkStarted) {
+        EventBatch withInput(MechaConditionSnapshot next) {
+            if (next == conditionSnapshot) return this;
+            return new EventBatch(events, dodgeWorld, next,
+                    next.trySprint() && (sprintStarted || !conditionSnapshot.trySprint()),
+                    next.tryWalk() && (walkStarted || !conditionSnapshot.tryWalk()));
+        }
+
+        EventBatch drained() {
+            if (events.isEmpty() && !sprintStarted && !walkStarted) return this;
+            return new EventBatch(NO_EVENTS, WorldDirection.NONE, conditionSnapshot, false, false);
+        }
+    }
+    private static final EventBatch EMPTY_BATCH =
+            new EventBatch(NO_EVENTS, WorldDirection.NONE, MechaConditionSnapshot.EMPTY, false, false);
     private final AtomicReference<EventBatch> pendingEventBuffer = new AtomicReference<>(EMPTY_BATCH);
     private WorldDirection pendingDodge = WorldDirection.NONE;
 
@@ -317,13 +304,12 @@ public class MechaControl {
         this.attr = java.util.Objects.requireNonNull(attr, "attr");
         this.availableModesOverride = availableModes;
         this.body = body;
-        this.conditionSnapshot = MechaConditionSnapshot.EMPTY;
         this.variables = new StateVariableContainer();
         this.tags = new GameplayTagContainer();
         // 表现层与逻辑层共用同一对容器，因此先建它、再建逻辑树；两者都只被物理线程读写
         this.presentation = new MechaAnimPresenter(variables, tags, locomotion, body == null);
         if (body != null) {
-            this.logicStateMachine = new MechaLogicStateMachine(variables, tags);
+            this.logicStateMachine = new MechaLogicStateMachine(variables, tags, attr.locomotion());
             this.logicStateMachine.reset();
             // 能量初始化为满值，sprint 等能量门控立即可用（消耗/恢复后续实现）
             this.variables.set(ENERGY, INITIAL_ENERGY);
@@ -349,6 +335,11 @@ public class MechaControl {
     // 输入 API
     // ==========================================
 
+    /** 最新发布的不可变快照，读取时保留等待物理线程消费的事件。 */
+    public MechaConditionSnapshot getConditionSnapshot() {
+        return pendingEventBuffer.get().conditionSnapshot();
+    }
+
     /**
      * 写入本帧条件快照（每帧覆盖）。
      * <p>
@@ -357,7 +348,7 @@ public class MechaControl {
      * @param snapshot 本帧由装配体采集的条件快照
      */
     public void applyConditionSnapshot(MechaConditionSnapshot snapshot) {
-        this.conditionSnapshot = snapshot;
+        pendingEventBuffer.getAndUpdate(batch -> batch.withInput(snapshot));
     }
 
     /** 初始化或重建时直接对齐持续状态，丢弃此前过渡。 */
@@ -440,7 +431,7 @@ public class MechaControl {
     public void postEvent(MechaEvent event) {
         if (event == MechaEvent.DODGE) {
             // 非玩家事件没有观察参考系，在投递时冻结移动方向或当前机头方向。
-            var snap = conditionSnapshot;
+            var snap = getConditionSnapshot();
             var fallback = snap.facingWorld().present() ? snap.facingWorld()
                     : WorldDirection.relative((float) Math.toDegrees(body.getCurrentYaw()), 1, 0);
             postDodge(snap.moveWorld().present() ? snap.moveWorld() : fallback);
@@ -468,7 +459,8 @@ public class MechaControl {
             Set<MechaEvent> next = EnumSet.noneOf(MechaEvent.class);
             next.addAll(current.events());
             next.add(event);
-            return new EventBatch(next, event == MechaEvent.DODGE ? direction : current.dodgeWorld());
+            return new EventBatch(next, event == MechaEvent.DODGE ? direction : current.dodgeWorld(),
+                    current.conditionSnapshot(), current.sprintStarted(), current.walkStarted());
         });
     }
 
@@ -494,7 +486,7 @@ public class MechaControl {
             return;
         }
         if (state == ControllerState.DISABLED) {
-            pendingEventBuffer.getAndSet(EMPTY_BATCH);
+            pendingEventBuffer.getAndUpdate(EventBatch::drained);
             pendingDodge = WorldDirection.NONE;
             pendingEvents = NO_EVENTS;
             motionEvents = List.of();
@@ -532,7 +524,7 @@ public class MechaControl {
         }
         // 松开扳机后保留一秒腰射姿态，点射间隔内不用反复放下手臂。
         hipRemaining = held || shot ? 1f : Math.max(0f, hipRemaining - dt);
-        boolean aim = conditionSnapshot.aiming();
+        boolean aim = getConditionSnapshot().aiming();
         variables.set(COMBAT_POSE, aim ? CombatPose.AIM : hipRemaining > 1e-5f ? CombatPose.HIP : CombatPose.READY);
         if (shot) {
             var fire = aim ? MotionEvent.AIM_FIRE : MotionEvent.HIP_FIRE;
@@ -547,9 +539,9 @@ public class MechaControl {
 
     /** 动画与地面驱动共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
     public void finishPhysicsStep(float dt, ControllerState state) {
+        var snap = getConditionSnapshot();
         Rotations look = hasBody()
-                ? (conditionSnapshot.isDead() ? REST_HEAD
-                    : solveLook((float) Math.toDegrees(body.getCurrentYaw()), conditionSnapshot.lookWorld()))
+                ? (snap.isDead() ? REST_HEAD : solveLook((float) Math.toDegrees(body.getCurrentYaw()), snap.lookWorld()))
                 : solveLook(clientBodyYaw, clientLookWorld);
         presentation.setLookRotation(look);
         presentation.setHeadRotation(headRotation);
@@ -558,7 +550,7 @@ public class MechaControl {
 
         if (hasBody()) {
             if (state == ControllerState.ACTIVE) {
-                pushDriveInput(dt);
+                pushDriveInput(dt, snap);
             } else {
                 driveWeights = null;
                 body.clearActiveControl();
@@ -660,9 +652,13 @@ public class MechaControl {
      * 未绑定的独立控制器保留兼容步行，独立逻辑测试可注入当步结果。
      */
     public int refreshAvailableLocomotionModes() {
+        return refreshAvailableLocomotionModes(getConditionSnapshot());
+    }
+
+    private int refreshAvailableLocomotionModes(MechaConditionSnapshot snap) {
         int modes = availableModesOverride != null ? availableModesOverride.getAsInt()
                 : locomotion.isBound() ? locomotion.refresh() : LocomotionMode.WALK.bit();
-        if (availableModesOverride == null && locomotion.isBound() && conditionSnapshot.inWater()
+        if (availableModesOverride == null && locomotion.isBound() && snap.inWater()
                 && !creativeFlight && !locomotion.hasUnderwaterHoverLift()) {
             modes &= ~LocomotionMode.HOVER.bit();
         }
@@ -679,14 +675,14 @@ public class MechaControl {
      */
     void frameLogic(float dt) {
         // —— 帧首：原子取走主线程投递的事件批 ——
-        var batch = pendingEventBuffer.getAndSet(EMPTY_BATCH);
+        var batch = pendingEventBuffer.getAndUpdate(EventBatch::drained);
         pendingEvents = batch.events();
         pendingDodge = batch.dodgeWorld();
-        var snap = conditionSnapshot;
+        var snap = batch.conditionSnapshot();
 
         // —— 1. 汇入快照与步进前的控制器状态 ——
         float safeDt = Math.max(dt, 1.0e-6f);
-        int available = refreshAvailableLocomotionModes();
+        int available = refreshAvailableLocomotionModes(snap);
         variables.set(LOCOMOTION_MODES, available);
         if (locomotion.isBound()) {
             variables.set(WALK_GEARS, locomotion.gaitMask(LocomotionMode.WALK));
@@ -698,7 +694,13 @@ public class MechaControl {
         writeStateInputs(mobile, snap);
 
         // —— 2. 事件广播到当前活跃状态树 ——
-        if (!snap.isDead()) broadcastPendingEvents(mobile);
+        if (!snap.isDead()) {
+            broadcastPendingEvents(mobile);
+            if (batch.sprintStarted() && snap.moveWorld().present() && !snap.tryWalk() && variables.get(ENERGY) > 0f) {
+                logicStateMachine.broadcastEvent("sprint");
+            }
+            if (batch.walkStarted() && variables.get(TRY_WALK)) logicStateMachine.broadcastEvent("walk");
+        }
 
         // —— 3. 推进整棵状态树，并由逻辑机合并最终输入许可 ——
         logicStateMachine.progress(safeDt);
@@ -906,7 +908,7 @@ public class MechaControl {
 
     /** @return 控制源最新指定的世界观察单位方向，未指定时为零，独立于颈部偏转限制 */
     public Vec3 getLookWorld() {
-        return conditionSnapshot.lookWorld();
+        return getConditionSnapshot().lookWorld();
     }
 
     /** @param rotation 服务端下发的相对头部角（度），客户端主线程发布给物理线程 */
@@ -1028,14 +1030,14 @@ public class MechaControl {
      *
      * @param dt 物理步长（s）
      */
-    private void pushDriveInput(float dt) {
+    private void pushDriveInput(float dt, MechaConditionSnapshot snap) {
         var mode = getCurrentLocomotionMode();
         if (!mode.availableIn(variables.get(LOCOMOTION_MODES))) {
             driveWeights = null;
             body.clearDriveInput();
             return;
         }
-        boolean inWater = conditionSnapshot.inWater() || variables.get(POSTURE) == Posture.WATER;
+        boolean inWater = snap.inWater() || variables.get(POSTURE) == Posture.WATER;
         if (mode == LocomotionMode.HOVER) {
             var hoverParts = locomotion.hoverParts();
             if (!creativeFlight && hoverParts.isEmpty()) {
@@ -1046,7 +1048,6 @@ public class MechaControl {
             if (driveWeights == null) {
                 driveWeights = GearResponse.zeroWeights();
             }
-            var snap = conditionSnapshot;
             int target = snap.trySprint() ? 2 : (snap.tryWalk() ? 0 : 1);
             driveWeights = GearResponse.step(driveWeights,
                     GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU), target);
@@ -1068,7 +1069,7 @@ public class MechaControl {
                 driveWeights = GearResponse.step(driveWeights,
                         GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU), target);
             }
-            boolean crouching = variables.get(POSTURE) == Posture.CROUCH || conditionSnapshot.tryCrouch();
+            boolean crouching = variables.get(POSTURE) == Posture.CROUCH || snap.tryCrouch();
             body.setSkimInput(skimParts, driveWeights, crouching, locomotion.maxSkimHeight(),
                     locomotion.hasSkimOverWater(), inWater, locomotion.hasUnderwaterSkimLift());
             return;
@@ -1142,7 +1143,7 @@ public class MechaControl {
         lastLoggedPosture = posture;
         lastLoggedGait = gait;
         lastLoggedVertical = vertical;
-        MechaConditionSnapshot snap = conditionSnapshot;
+        MechaConditionSnapshot snap = getConditionSnapshot();
         ARMS.LOGGER.info("[MechaCtrl] posture={} gait={} vertical={} | input=({}, {}) sprint={} jump={} "
                         + "| ground={} hSpeed={} vSpeed={}",
                 posture.molangName(), gait.molangName(), vertical.molangName(),
