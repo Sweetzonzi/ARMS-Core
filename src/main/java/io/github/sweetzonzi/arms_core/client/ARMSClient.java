@@ -139,11 +139,14 @@ public final class ARMSClient {
          * @param direction 按下瞬间的世界水平闪避方向，重发时保持不变
          */
         void queueDodge(WorldDirection direction) {
-            if (remaining == RESEND_WINDOW && (bits & (1 << MechaEvent.DODGE.ordinal())) != 0) return;
+            if (justQueued(MechaEvent.DODGE)) return;
             queue(MechaEvent.DODGE);
             dodge = direction;
         }
 
+        boolean justQueued(MechaEvent event) {
+            return remaining == RESEND_WINDOW && (bits & (1 << event.ordinal())) != 0;
+        }
 
         /** @return 当前批次冻结的世界闪避方向 */
         WorldDirection dodgeWorld() { return dodge; }
@@ -437,6 +440,10 @@ public final class ARMSClient {
         Minecraft mc = Minecraft.getInstance();
         boolean accept = action == GLFW.GLFW_PRESS && mc.screen == null && mc.getOverlay() == null
                 && !WeaponSelectorOverlay.isOpen();
+        // 键盘和鼠标均在映射更新后到达这里。两次客户端刻之间的轻点也要保留按下边沿。
+        if (accept && targetCoreId != null && !wasJumpDown && mc.options.keyJump.isDown()) {
+            queueEvent(MechaEvent.JUMP_PRESS);
+        }
         while (KeyBinding.generalTargetFollowKey.consumeClick()) {
             if (accept && isLocalCombatMode()) MechaCameraController.toggleTargetFollow(mc);
         }
@@ -667,7 +674,7 @@ public final class ARMSClient {
                 && LocomotionMode.HOVER.availableIn(active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODES));
         if (!canToggleHover || player.isPassenger() || mc.screen != null || mc.getOverlay() != null) {
             jumpWindowTicks = 0;
-        } else if (jumpDown && !wasJumpDown) {
+        } else if (!wasJumpDown && (jumpDown || events.justQueued(MechaEvent.JUMP_PRESS))) {
             if (jumpWindowTicks > 0) {
                 queueEvent(MechaEvent.TOGGLE_FLY);
                 jumpWindowTicks = 0;

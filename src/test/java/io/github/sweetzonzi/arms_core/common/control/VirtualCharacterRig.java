@@ -15,6 +15,7 @@ import java.util.List;
 
 /** 用单个动态躯干代替装配体，复用正式的扫掠、根关节和求解后采样顺序。 */
 class VirtualCharacterRig extends MechaCharacter {
+    static final LocomotionAttr.PushOff LEG = new LocomotionAttr.PushOff(420f, 182.5f, 0f, 250f);
     final PhysicsSpace space;
     final AssemblyMotion motion = new AssemblyMotion();
     final PhysicsRigidBody root;
@@ -36,6 +37,8 @@ class VirtualCharacterRig extends MechaCharacter {
     }
 
     private PhysicsRigidBody newRoot() {
+        pushOff.add(LEG);
+        pushOff.add(LEG);
         setDriveInput(List.of(LocomotionAttr.DEFAULT_LEG, LocomotionAttr.DEFAULT_LEG), new double[]{0, 1, 0});
         return new PhysicsRigidBody(new BoxCollisionShape(0.1f), getMass());
     }

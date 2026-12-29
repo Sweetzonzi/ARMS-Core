@@ -6,7 +6,6 @@ import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
-import io.github.sweetzonzi.arms_core.common.control.attr.MechaJumpAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
 import org.junit.jupiter.api.Test;
 
@@ -74,8 +73,8 @@ class MechaJumpHeightTest {
         float lightRise = measureJumpRise(lightMass, g, 1);
         float heavyRise = measureJumpRise(heavyMass, g, 1);
 
-        // 理论高度 v0^2 / (2g)，v0 = I_BASE / m；单步离散加重力允许小幅偏差
-        float lightV0 = MechaJumpAttr.I_BASE / lightMass;
+        // 理论高度 v0^2 / (2g)，v0 = 两腿冲量之和 / m；单步离散加重力允许小幅偏差
+        float lightV0 = 2 * VirtualCharacterRig.LEG.verticalImpulse() / lightMass;
         float expectedLight = lightV0 * lightV0 / (2f * g);
         assertEquals(expectedLight, lightRise, expectedLight * 0.15f,
                 "单步最短起跳应符合冲量动能公式");
@@ -88,8 +87,12 @@ class MechaJumpHeightTest {
     void holdingJumpBoostsHigherThanASingleStepTap() {
         float g = MechaWalkingAttr.GRAVITY;
         float tap = measureJumpRise(70f, g, 1);
+        float partial = measureJumpRise(70f, g, 10);
+        float full = measureJumpRise(70f, g, 20);
         float held = measureJumpRise(70f, g, 30);
 
+        assertTrue(tap < partial && partial < full, "窗口内按住越久，跳跃越高");
+        assertEquals(full, held, .001f, "助推窗口耗尽后继续按住不能增加本次跳高");
         assertTrue(held > tap + 0.1f,
                 "持续按住跳跃应由助推窗口提供明显更高的上升量，tap=" + tap + " held=" + held);
     }

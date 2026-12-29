@@ -13,6 +13,11 @@
         "arms_core:m18/left"
       ],
       "locomotion": {
+        "push_off": {
+          "horizontal_impulse": 420,
+          "vertical_impulse": 182.5,
+          "boost_force": 250
+        },
         "supports": {
           "sole": {
             "sub_part": "foot",
@@ -176,6 +181,11 @@
         "arms_core:m18/right"
       ],
       "locomotion": {
+        "push_off": {
+          "horizontal_impulse": 420,
+          "vertical_impulse": 182.5,
+          "boost_force": 250
+        },
         "supports": {
           "sole": {
             "sub_part": "foot",

@@ -15,9 +15,9 @@ import java.util.Optional;
 
 /** 单个身体变体授予的运动能力。支撑点名称只在该变体内有效。 */
 public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk, Optional<Drive> drive,
-                             Optional<Skim> skim, Optional<Hover> hover) {
+                             Optional<Skim> skim, Optional<Hover> hover, PushOff pushOff) {
     public static final LocomotionAttr NONE = new LocomotionAttr(
-            Map.of(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
+            Map.of(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), PushOff.NONE);
     public static final LegDriveAttr DEFAULT_LEG = new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f, 350f, 300f);
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "支撑点引用不能为空") : DataResult.success(name));
@@ -34,6 +34,26 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
 
     private static final Codec<Float> FORCE = Codec.floatRange(0f, Float.MAX_VALUE);
     private static final Codec<Float> SPEED = Codec.floatRange(Float.MIN_VALUE, Float.MAX_VALUE);
+
+    /** 单腿蹬地。水平闪避与竖直起跳冲量单位为 N·s，闪避仰角为度，按住跳跃的助推力为 N。 */
+    public record PushOff(float horizontalImpulse, float verticalImpulse, float dodgeAngle, float boostForce) {
+        public static final PushOff NONE = new PushOff(0f, 0f, 0f, 0f);
+    }
+
+    private static final Codec<PushOff> PUSH_OFF_CODEC = RecordCodecBuilder.<PushOff>create(i -> i.group(
+            FORCE.optionalFieldOf("horizontal_impulse", 0f).forGetter(PushOff::horizontalImpulse),
+            FORCE.optionalFieldOf("vertical_impulse", 0f).forGetter(PushOff::verticalImpulse),
+            Codec.floatRange(0f, Math.nextDown(90f)).optionalFieldOf("dodge_angle", 0f).forGetter(PushOff::dodgeAngle),
+            FORCE.optionalFieldOf("boost_force", 0f).forGetter(PushOff::boostForce)
+    ).apply(i, PushOff::new)).validate(p -> {
+        if (p.boostForce > 0f && p.verticalImpulse == 0f) {
+            return DataResult.error(() -> "boost_force 需要正的 vertical_impulse");
+        }
+        if (p.dodgeAngle > 0f && p.horizontalImpulse == 0f) {
+            return DataResult.error(() -> "dodge_angle 需要正的 horizontal_impulse");
+        }
+        return DataResult.success(p);
+    });
 
     /** 零只表示字段缺省。显式速度经 {@link LocomotionAttr#SPEED} 校验，编码时所有正值都写回。 */
     private record GroundSpeeds(float walk, float jog, float sprint) {
@@ -193,9 +213,13 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
             Walk.CODEC.optionalFieldOf("walk").forGetter(LocomotionAttr::walk),
             Drive.CODEC.optionalFieldOf("drive").forGetter(LocomotionAttr::drive),
             SKIM_CODEC.optionalFieldOf("skim").forGetter(LocomotionAttr::skim),
-            HOVER_CODEC.optionalFieldOf("hover").forGetter(LocomotionAttr::hover)
+            HOVER_CODEC.optionalFieldOf("hover").forGetter(LocomotionAttr::hover),
+            PUSH_OFF_CODEC.optionalFieldOf("push_off", PushOff.NONE).forGetter(LocomotionAttr::pushOff)
     ).apply(i, LocomotionAttr::new)).validate(attr -> {
         if (attr.isEmpty()) return DataResult.error(() -> "locomotion 缺少 walk、drive、skim 或 hover");
+        if (!attr.pushOff.equals(PushOff.NONE) && attr.walk.isEmpty() && attr.drive.isEmpty()) {
+            return DataResult.error(() -> "push_off 需要 walk 或 drive");
+        }
         for (var refs : List.of(attr.walk.map(Walk::supports).orElse(List.of()),
                 attr.drive.map(Drive::supports).orElse(List.of()),
                 attr.skim.map(Skim::supports).orElse(List.of()))) {
@@ -218,7 +242,7 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
         return DataResult.success(new LocomotionAttr(Map.of(),
                 legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG)),
                 legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of(), Drive.DEFAULT)),
-                Optional.empty(), Optional.empty()));
+                Optional.empty(), Optional.empty(), PushOff.NONE));
     }, attr -> DataResult.success(Pair.of(attr.isEmpty() ? Optional.empty() : Optional.of(attr), Optional.empty())));
 
     public boolean isEmpty() {

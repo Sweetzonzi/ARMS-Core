@@ -100,12 +100,6 @@ public class MechaControl {
      */
     public static final float INITIAL_ENERGY = 100f;
 
-    /**
-     * 闪避冲量（N·s）。连通质量决定速度增量，只有沿闪避轴的同向速度会保留。
-     * 此后按正常地面制动或空中控制处理，滑行距离由物理状态决定。
-     */
-    public static final float DODGE_IMPULSE = 840f;
-
     /** 闪避无敌时长 (s) */
     public static final float DODGE_INVULNERABLE_SECONDS = 0.4f;
 
@@ -206,9 +200,20 @@ public class MechaControl {
                               MechaConditionSnapshot conditionSnapshot, boolean sprintStarted, boolean walkStarted) {
         EventBatch withInput(MechaConditionSnapshot next) {
             if (next == conditionSnapshot) return this;
-            return new EventBatch(events, dodgeWorld, next,
+            var batch = new EventBatch(events, dodgeWorld, next,
                     next.trySprint() && (sprintStarted || !conditionSnapshot.trySprint()),
                     next.tryWalk() && (walkStarted || !conditionSnapshot.tryWalk()));
+            return next.jumpPressed() && !conditionSnapshot.jumpPressed()
+                    ? batch.withEvent(MechaEvent.JUMP_PRESS, WorldDirection.NONE) : batch;
+        }
+
+        EventBatch withEvent(MechaEvent event, WorldDirection direction) {
+            if (events.contains(event)) return this;
+            Set<MechaEvent> next = EnumSet.noneOf(MechaEvent.class);
+            next.addAll(events);
+            next.add(event);
+            return new EventBatch(next, event == MechaEvent.DODGE ? direction : dodgeWorld,
+                    conditionSnapshot, sprintStarted, walkStarted);
         }
 
         EventBatch drained() {
@@ -454,14 +459,7 @@ public class MechaControl {
      * @param direction 闪避的世界方向，其余事件传空方向
      */
     private void enqueue(MechaEvent event, WorldDirection direction) {
-        pendingEventBuffer.getAndUpdate(current -> {
-            if (current.events().contains(event)) return current;
-            Set<MechaEvent> next = EnumSet.noneOf(MechaEvent.class);
-            next.addAll(current.events());
-            next.add(event);
-            return new EventBatch(next, event == MechaEvent.DODGE ? direction : current.dodgeWorld(),
-                    current.conditionSnapshot(), current.sprintStarted(), current.walkStarted());
-        });
+        pendingEventBuffer.getAndUpdate(current -> current.withEvent(event, direction));
     }
 
     // ==========================================
@@ -691,11 +689,12 @@ public class MechaControl {
         // 活跃姿态先消费步态意图，动力学与方向投影交由本步选中的模式。
         var previous = getCurrentLocomotionMode();
         boolean mobile = previous.availableIn(available);
+        if (locomotion.isBound()) body.samplePushOff(locomotion, previous);
         writeStateInputs(mobile, snap);
 
         // —— 2. 事件广播到当前活跃状态树 ——
         if (!snap.isDead()) {
-            broadcastPendingEvents(mobile);
+            broadcastPendingEvents();
             if (batch.sprintStarted() && snap.moveWorld().present() && !snap.tryWalk() && variables.get(ENERGY) > 0f) {
                 logicStateMachine.broadcastEvent("sprint");
             }
@@ -764,7 +763,7 @@ public class MechaControl {
             if (dir.present()) {
                 float yaw = referenceYaw((float) Math.toDegrees(body.getCurrentYaw()));
                 variables.set(DODGE_DIRECTION, DodgeDirection.relativeTo(dir, yaw));
-                body.requestDodgeImpulse(dir.x(), dir.z(), DODGE_IMPULSE, DODGE_INVULNERABLE_SECONDS);
+                body.requestDodgeImpulse(dir);
             }
         }
         dodgingLastFrame = dodgingNow;
@@ -797,10 +796,9 @@ public class MechaControl {
         variables.set(TRY_CROUCH, groundKeys && snap.tryCrouch());
 
         variables.set(StateVariableKeys.ON_GROUND, body.isOnGround());
+        variables.set(HAS_JUMP_IMPULSE, body.pushOff.jumpImpulse > 0f);
         variables.set(COYOTE_JUMP_AVAILABLE, body.isCoyoteJumpAvailable());
-        // 水平速度直接从刚体读：三轴统一为 m/s，没有量纲换算，也没有动画根运动那条位移叠加
-        // 通道要扣（刚体上动画位移走标准力 / 冲量通道，不占用物理速度字段）
-        // 闪避改写的动量照实出现在这一份读数里——它赋值的就是真实速度
+        // 直接读取整机质心速度（m/s），其中包含上一步的蹬地冲量。
         body.getHorizontalVelocity(stateVelocity);
         float horizontalSpeed = (float) Math.sqrt(
                 stateVelocity.x * stateVelocity.x + stateVelocity.z * stateVelocity.z);
@@ -809,7 +807,7 @@ public class MechaControl {
         variables.set(StateVariableKeys.VERTICAL_SPEED, body.getLandingSpeed() > 0f ? -body.getLandingSpeed() : stateVelocity.y);
         variables.set(KCC_JUMP_BOOSTING, body.isBoosting());
 
-        variables.set(EVENT_DODGE, mobile && pendingEvents.contains(MechaEvent.DODGE));
+        variables.set(EVENT_DODGE, mobile && pendingEvents.contains(MechaEvent.DODGE) && body.canDodge());
         variables.set(EVENT_TOGGLE_PRONE, pendingEvents.contains(MechaEvent.TOGGLE_PRONE));
         variables.set(EVENT_TOGGLE_DRIVE, pendingEvents.contains(MechaEvent.TOGGLE_DRIVE));
         variables.set(EVENT_TOGGLE_FLY, pendingEvents.contains(MechaEvent.TOGGLE_FLY));
@@ -830,11 +828,11 @@ public class MechaControl {
     /**
      * 广播逻辑层事件。死亡时忽略普通输入事件，让 ragdoll 自动转移拥有绝对优先级。
      */
-    private void broadcastPendingEvents(boolean mobile) {
+    private void broadcastPendingEvents() {
         for (MechaEvent event : pendingEvents) {
             String eventType = switch (event) {
                 case TOGGLE_PRONE -> "prone";
-                case DODGE -> mobile ? "dodge" : null;
+                case DODGE -> variables.get(EVENT_DODGE) ? "dodge" : null;
                 case STUN -> "stun";
                 case MOUNT -> "mount";
                 case DISMOUNT -> "dismount";
@@ -1009,17 +1007,11 @@ public class MechaControl {
             return;
         }
         body.setMoveIntent(acceptsHorizontalInput() ? move : WorldDirection.NONE);
-        if (bypassObservation) {
-            // 旁路仍保留松键制动，腿力预算由控制器统一计算。
-            body.setJumpInput(!waitForJumpRelease && snap.jumpPressed(), jumpRelease);
-        } else {
-            // CAN_JUMP 只限制开始跳跃；已经开始助推后仍须透传 held/released 才能正常终止窗口。
-            // 离地后的宽限期由 CAN_JUMP 的土狼分支放行；窗口结束或开始助推后靠「正在助推」旁路继续透传 held
-            boolean boosting = body.isBoosting();
-            boolean jumpHeld = !waitForJumpRelease && snap.jumpPressed() && (variables.get(CAN_JUMP) || boosting);
-            boolean jumpReleased = jumpRelease && boosting;
-            body.setJumpInput(jumpHeld, jumpReleased);
-        }
+        // 两次物理采样之间完成的轻点只给首步冲量。离地后 CAN_JUMP 关闭，按住仍可维持助推。
+        boolean tap = pendingEvents.contains(MechaEvent.JUMP_PRESS) && !snap.jumpPressed();
+        boolean jumpHeld = !waitForJumpRelease && (snap.jumpPressed() || tap)
+                && (bypassObservation || variables.get(CAN_JUMP) || body.isBoosting());
+        body.setJumpInput(jumpHeld, tap || (jumpRelease && (bypassObservation || body.isBoosting())));
     }
 
     /**

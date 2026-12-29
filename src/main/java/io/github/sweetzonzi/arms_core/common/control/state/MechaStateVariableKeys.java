@@ -263,6 +263,10 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Boolean> KCC_JUMP_BOOSTING =
             key("arms_core:kcc_jump_boosting", false);
 
+    /** 承重腿或起跳宽限内的有效腿能提供竖直冲量。 */
+    public static final StateVariableKey<Boolean> HAS_JUMP_IMPULSE =
+            key("arms_core:has_jump_impulse", false);
+
     /** 物理控制器离地后是否仍处在土狼起跳宽限内；由控制器计时器写入 */
     public static final StateVariableKey<Boolean> COYOTE_JUMP_AVAILABLE =
             key("arms_core:coyote_jump_available", false);

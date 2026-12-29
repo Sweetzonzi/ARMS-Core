@@ -37,6 +37,7 @@ abstract class LogicStateMachineTestSupport {
         variables.set(TRY_CROUCH, false);
         variables.set(IN_WATER, false);
         variables.set(KCC_JUMP_BOOSTING, false);
+        variables.set(HAS_JUMP_IMPULSE, true);
         variables.set(ENERGY, 100f);
 
         machine = new MechaLogicStateMachine(variables, tags);

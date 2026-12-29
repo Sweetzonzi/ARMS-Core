@@ -12,10 +12,7 @@ package io.github.sweetzonzi.arms_core.common.control;
  * 事件不经过 Machine-Max 信号总线（ISignalBus）。装配体通过
  * {@link MechaControl#postEvent(MechaEvent)} 写入，
  * MechaControl 在每物理帧驱动状态机前消费，消费后自动清除。
- * <p>
- * 当前实现：ATTACK_PRIMARY、ATTACK_SECONDARY、USE_ITEM、INTERACT、TOGGLE_DRIVE、
- * TOGGLE_PRONE、TOGGLE_FLY、DODGE、HURT、STUN、MOUNT、DISMOUNT、JUMP_RELEASE。
- * 其余战术动作（飞扑/战术冲刺/滑铲等）留给未来扩展。
+ * <p>上行位集使用枚举序号，新事件放在末尾。
  * @author Sweetzonzi
  */
 public enum MechaEvent {
@@ -95,6 +92,9 @@ public enum MechaEvent {
      * 因此走事件闩锁（`MechaControl.java#pendingEventBuffer`）。
      */
     JUMP_RELEASE,
+
+    /** 按下跳跃。若采样时已松开，只请求起跳冲量，不开启助推。 */
+    JUMP_PRESS,
 
     // ==========================================
     // 未来扩展（暂不实现）

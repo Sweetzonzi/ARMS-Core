@@ -56,6 +56,7 @@ public final class LocomotionAssembly {
         LegIk foot;
         boolean connected;
         boolean powered;
+        boolean pushOffContact;
         boolean sampled;
 
         Node(JointGraph.Node node, Node[] order) {
@@ -365,13 +366,25 @@ public final class LocomotionAssembly {
     }
 
     /** 一个部件在每个模式只提供一份动力。未指定支撑几何的部件只要求根有供能。 */
-    private record DriveLeg(Node root, LegDriveAttr attr, List<Support> supports) {
+    private record DriveLeg(Node root, LegDriveAttr attr, List<Support> supports,
+                            LocomotionAttr.PushOff pushOff, @Nullable WalkSole sole) {
         boolean powered() {
+            return powered(false);
+        }
+
+        boolean powered(boolean requireActive) {
             if (!root.powered) return false;
             for (int i = 0; i < supports.size(); i++) {
-                if (supports.get(i).node.powered) return true;
+                var support = supports.get(i);
+                if (support.node.powered && (!requireActive || support.hitBox.isActive())) return true;
             }
             return supports.isEmpty();
+        }
+
+        boolean bearsLoad(WalkSupport walk) {
+            // 轮履和没有独立采样的足端共用中央支撑。步行只计入当前支撑面上的有效足印。
+            return sole == null || !walk.enabled()
+                    || sole.deck == walk.deck && (sole.fixed || Float.isFinite(sole.tread));
         }
     }
 
@@ -466,13 +479,13 @@ public final class LocomotionAssembly {
             if (legRoot == null) continue;
             var walk = attr.walk().orElse(null);
             var drive = attr.drive().orElse(null);
+            var foot = bindFoot(tree, legRoot, soles);
             if (walk != null && (walk.supports().isEmpty() || !soles.isEmpty())) {
-                walkLegs.add(new DriveLeg(legRoot, walk.leg(), soles));
+                walkLegs.add(new DriveLeg(legRoot, walk.leg(), soles, attr.pushOff(), foot == null ? null : foot.ik.sole));
             }
             if (drive != null && (drive.supports().isEmpty() || !wheels.isEmpty())) {
-                wheelLegs.add(new DriveLeg(legRoot, drive.leg(), wheels));
+                wheelLegs.add(new DriveLeg(legRoot, drive.leg(), wheels, attr.pushOff(), null));
             }
-            var foot = bindFoot(tree, legRoot, soles);
             var wheel = wheels.equals(soles) ? foot : bindFoot(tree, legRoot, wheels);
             if (foot != null) {
                 walkFeet.add(foot);
@@ -713,6 +726,19 @@ public final class LocomotionAssembly {
         if (walkGaits == 0) modes &= ~LocomotionMode.WALK.bit();
         if (driveGaits == 0) modes &= ~LocomotionMode.DRIVE.bit();
         return modes;
+    }
+
+    /** 在模式交接前读取最近一次承重样本。宽限期只允许当时承重且当前有动力的腿起跳。 */
+    void collectPushOff(LocomotionMode mode, boolean supported, WalkSupport walk, LegPushOff out) {
+        out.clear();
+        if (mode != LocomotionMode.WALK && mode != LocomotionMode.DRIVE) return;
+        var sources = mode == LocomotionMode.WALK ? walkLegs : wheelLegs;
+        for (int i = 0; i < sources.size(); i++) {
+            var leg = sources.get(i);
+            if (leg.pushOff.equals(LocomotionAttr.PushOff.NONE)) continue;
+            if (supported) leg.root.pushOffContact = leg.bearsLoad(walk);
+            if (leg.root.pushOffContact && leg.powered(true)) out.add(leg.pushOff);
+        }
     }
 
     /** 纯制动部件不参与选档。没有推进源或各推进源没有共同档位时禁止主动移动。 */

@@ -69,6 +69,11 @@ class DriveHandoffMeasurementTest {
     void equalImpulseAtRest() {
         space.setGravity(Vector3f.ZERO);
         var controller = new MechaCharacter(MechaControlAttr.DEFAULT, space);
+        controller.setPhysicsLocation(new Vector3f(0f, MechaControlAttr.DEFAULT.height() * .5f, 0f));
+        var floor = new PhysicsRigidBody(new BoxCollisionShape(5f, .5f, 5f), 0f);
+        floor.setCollisionGroup(CollisionGroups.TERRAIN);
+        floor.setPhysicsLocation(new Vector3f(0f, -.5f, 0f));
+        space.addCollisionObject(floor);
         var root = body(ROOT);
         var rest = body(MASS - ROOT);
         root.setPhysicsTransform(MechaRootConstraint.bodyTarget(controller.getTransform(null), 0f));
@@ -82,11 +87,17 @@ class DriveHandoffMeasurementTest {
             link.set(MotorParam.UpperLimit, axis, 0f);
         }
         space.addJoint(link);
-        float impulse = MechaControl.DODGE_IMPULSE;
-        controller.requestDodgeImpulse(1f, 0f, impulse, 0.4f);
         var motion = new AssemblyMotion();
         motion.add(root);
         motion.add(rest);
+        controller.pushOff.add(VirtualCharacterRig.LEG);
+        controller.pushOff.add(VirtualCharacterRig.LEG);
+        float impulse = 2 * VirtualCharacterRig.LEG.horizontalImpulse();
+        controller.prePhysicsTick(DT, motion, root, constraint, com.jme3.math.Transform.IDENTITY,
+                0f, true, true, null, io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.DRIVE,
+                ControllerState.ACTIVE);
+        assertTrue(controller.isSupported());
+        controller.requestDodgeImpulse(new WorldDirection(1f, 0f));
         controller.prePhysicsTick(DT, motion, root, constraint, com.jme3.math.Transform.IDENTITY,
                 0f, true, true, null, io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.DRIVE,
                 ControllerState.ACTIVE);

@@ -5,8 +5,20 @@ import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MechaEventWindowTest {
+    @Test
+    void aTapCountsOnceEvenWhenItsPacketIsRepeated() {
+        var window = new ARMSClient.EventWindow();
+        window.queue(MechaEvent.JUMP_PRESS);
+        assertTrue(window.justQueued(MechaEvent.JUMP_PRESS));
+        window.sent();
+        assertFalse(window.justQueued(MechaEvent.JUMP_PRESS));
+        assertEquals(1 << MechaEvent.JUMP_PRESS.ordinal(), window.bits());
+    }
+
     @Test
     void jumpReleaseDuringResendDoesNotRepeatModeSwitch() {
         var window = new ARMSClient.EventWindow();

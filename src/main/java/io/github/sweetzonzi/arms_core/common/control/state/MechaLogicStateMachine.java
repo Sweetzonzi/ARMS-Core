@@ -149,7 +149,9 @@ public final class MechaLogicStateMachine {
                 postureAllowsMove && variables.get(GAIT_CAN_MOVE) && verticalAllowsMove
                         && GaitSubGraphs.requestedGear(variables) != Gait.IDLE);
         variables.set(CAN_JUMP,
-                mobile && mode != LocomotionMode.HOVER && postureAllowsJump && variables.get(GAIT_CAN_JUMP) && verticalAllowsJump);
+                mobile && (mode == LocomotionMode.WALK || mode == LocomotionMode.DRIVE)
+                        && variables.get(HAS_JUMP_IMPULSE) && postureAllowsJump
+                        && variables.get(GAIT_CAN_JUMP) && verticalAllowsJump);
     }
 
     /** 当前逻辑状态是否允许水平移动。 */

@@ -142,16 +142,15 @@ public class MechaCharacter extends PhysicsRigidBody {
     private volatile float inputScale = 1.0f;
     @Getter
     private volatile float moveSpeedModifier = 1.0f;
-    private float dodgeImpulseX;
-    private float dodgeImpulseZ;
-    /** 是否存在待施加的闪避冲量；为 false 时上面两个分量视为 0 */
-    private boolean dodgeImpulsePending;
+    final LegPushOff pushOff = new LegPushOff();
+    private WorldDirection dodgeRequest = WorldDirection.NONE;
 
     /** 闪避无敌剩余时长 (s)，物理线程递减 */
     private float dodgeInvulnerableTimer;
     @Getter
     private boolean invulnerable;
     private float jumpBoostRemainingS;
+    private float jumpBoostForce;
     private float coyoteRemainingS;
     @Getter
     private boolean steppedUpThisStep;
@@ -323,8 +322,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         hoverSprint = false;
         jumpBoostRemainingS = 0f;
         coyoteRemainingS = 0f;
-        dodgeImpulseX = dodgeImpulseZ = 0f;
-        dodgeImpulsePending = false;
+        dodgeRequest = WorldDirection.NONE;
         dodgeInvulnerableTimer = 0f;
         invulnerable = false;
         driveInput = null;
@@ -569,23 +567,19 @@ public class MechaCharacter extends PhysicsRigidBody {
         this.moveSpeedModifier = Math.max(0f, modifier);
     }
 
-    /** 沿世界水平轴累积闪避请求，物理子步内统一结算。 */
-    public void requestDodgeImpulse(float dirX, float dirZ, float impulse,
-                                    float invulnerableS) {
-        float len = (float) Math.sqrt(dirX * dirX + dirZ * dirZ);
-        if (len < 0.001f || impulse <= 0f) return;
-        float scale = impulse / len;
-        this.dodgeImpulseX += dirX * scale;
-        this.dodgeImpulseZ += dirZ * scale;
-        this.dodgeImpulsePending = true;
-        this.dodgeInvulnerableTimer = invulnerableS;
+    /** 步态和驱动图共用本次支撑样本，切换到另一套足端后也只结算一次。 */
+    void samplePushOff(LocomotionAssembly assembly, LocomotionMode mode) {
+        if (supported || isCoyoteJumpAvailable()) assembly.collectPushOff(mode, supported, walkSupport, pushOff);
+        else pushOff.clear();
     }
 
-    /** 在物理线程消费本步累积请求，模式切换不能触发第二次闪避。 */
-    private boolean consumeDodgeImpulse() {
-        if (!dodgeImpulsePending) return false;
-        dodgeImpulsePending = false;
-        return true;
+    /** 闪避需要实际承重。逻辑接地的漏检容差和起跳宽限都不能提供水平蹬地冲量。 */
+    boolean canDodge() {
+        return isSupported() && riding == null && lastSkimSurface == null && pushOff.dodgeImpulse > 0f;
+    }
+
+    void requestDodgeImpulse(WorldDirection direction) {
+        if (canDodge() && !dodgeRequest.present()) dodgeRequest = direction;
     }
 
     /** 出生和传送重置支撑历史，不能把跨越的距离当作物理速度。 */
@@ -600,6 +594,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         groundY = groundGap = lastMinRootY = Float.NaN;
         velocity.y = 0f;
         releaseSupport();
+        dodgeRequest = WorldDirection.NONE;
         jumpBoostRemainingS = 0f;
         publish();
     }
@@ -838,10 +833,12 @@ public class MechaCharacter extends PhysicsRigidBody {
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
         boolean beforeJump = grounded;
-        boolean launched = active && !hovering && updateJump(dt, motion);
+        boolean launched = false;
+        if (active && dodgeRequest.present()) updateDodge(motion);
+        else if (active && !hovering) launched = updateJump(dt, motion, !skimming && canDrive && riding == null);
+        dodgeRequest = WorldDirection.NONE;
         if (riding != null) resetFlight();
         else if (active) flight.advance(dt, beforeJump, landingSpeed, launched);
-        if (active) updateDodge(motion);
         tractionLegCount = 0;
         lastAppliedForce.zero();
         lastStepForce.zero();
@@ -1369,24 +1366,32 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 逻辑层可容忍短时漏检；实际施力必须另查本步的支撑许可。 */
     public boolean isOnGround() { return grounded; }
 
-    /** 对动态甲板施加接触式动作的反冲。闪避与空中助推没有脚下反力。 */
+    /** 动态甲板承受蹬地和牵引的反冲。离地后的持续助推没有脚下反力。 */
     private void react(float x, float y, float z) {
         if (deckSupport == null || !deckSupport.isDynamic()) return;
         deckSupport.activate();
         deckSupport.applyImpulse(tmp4.set(-x, -y, -z), deckArm);
     }
 
-    /** 沿闪避轴保留同向速度，反向和侧向分量只在动作触发步重设一次。 */
+    /** 蹬地按整机质量给所有连通刚体同一速度增量，抬离支撑面时释放根约束。 */
+    private void applyPushOff(AssemblyMotion motion, float x, float y, float z) {
+        motion.accelerate(x / mass, y / mass, z / mass);
+        velocity.addLocal(x / mass, y / mass, z / mass);
+        react(x, y, z);
+        if (y > 0f) {
+            walkSupport.separate();
+            releaseSupport();
+        }
+    }
+
+    /** 闪避优先占用本步蹬地机会，仰角产生的腾空不触发主动跳跃和按键助推。 */
     private void updateDodge(AssemblyMotion motion) {
-        if (!consumeDodgeImpulse()) return;
-        float magnitude = (float) Math.hypot(dodgeImpulseX, dodgeImpulseZ);
-        float ix = dodgeImpulseX, iz = dodgeImpulseZ;
-        dodgeImpulseX = dodgeImpulseZ = 0f;
-        if (magnitude <= EPSILON) return;
-        float along = Math.max(0f, (velocity.x * ix + velocity.z * iz) / magnitude);
-        float scale = along / magnitude + 1f / mass;
-        motion.accelerate(ix * scale - velocity.x, 0f, iz * scale - velocity.z);
-        motion.velocity(velocity);
+        var impulse = pushOff.dodge(dodgeRequest, mass, velocity.x - deckVelocity.x, velocity.z - deckVelocity.z, tmp1);
+        applyPushOff(motion, impulse.x, impulse.y, impulse.z);
+        if (impulse.y > 0f) groundProbeState.decision = "dodge_release";
+        dodgeInvulnerableTimer = MechaControl.DODGE_INVULNERABLE_SECONDS;
+        jumpReleased = false;
+        cancelBoost();
     }
 
     /** 将甲板的实际摩擦换入地形基准组合，供步行与轮履共用。 */
@@ -1897,24 +1902,21 @@ public class MechaCharacter extends PhysicsRigidBody {
     }
 
     /** 起跳冲量按整机质量分配，平台只承受蹬地反冲。持续助推由角色自身提供。 */
-    private boolean updateJump(float dt, AssemblyMotion motion) {
+    private boolean updateJump(float dt, AssemblyMotion motion, boolean canPushOff) {
         boolean launched = false;
         boolean released = jumpReleased;
         jumpReleased = false;
-        if (supported) {
-            coyoteRemainingS = MechaJumpAttr.COYOTE_TIME;
-        }
-        if (jumpBoostRemainingS <= 0f && (supported || coyoteRemainingS > 0f) && jumpHeld) {
-            float dv = Math.min(computeJumpImpulse() / mass, getJumpSpeedCap() + deckVelocity.y - velocity.y);
-            if (dv > 0f) {
-                motion.accelerate(0f, dv, 0f);
-                react(0f, dv * mass, 0f);
-                velocity.y += dv;
+        if (!canPushOff || pushOff.jumpImpulse <= 0f) coyoteRemainingS = 0f;
+        else if (supported) coyoteRemainingS = MechaJumpAttr.COYOTE_TIME;
+        if (!isBoosting() && canPushOff && (supported || coyoteRemainingS > 0f) && jumpHeld) {
+            float impulse = Math.min(pushOff.jumpImpulse, mass * (getJumpSpeedCap() + deckVelocity.y - velocity.y));
+            if (impulse > 0f) {
+                applyPushOff(motion, 0f, impulse, 0f);
                 launched = true;
                 groundProbeState.decision = "jump_release";
-                walkSupport.separate();
-                releaseSupport();
-                jumpBoostRemainingS = MechaJumpAttr.T_BOOST_MAX;
+                // 后续物理步已无足底支撑，助推沿用起跳瞬间参与蹬地的腿。
+                jumpBoostForce = pushOff.boostForce;
+                jumpBoostRemainingS = jumpBoostForce > 0f ? MechaJumpAttr.T_BOOST_MAX : 0f;
             }
         }
         if (!supported && coyoteRemainingS > 0f) {
@@ -1922,7 +1924,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         }
         if (released || !jumpHeld || velocity.y <= 0f) cancelBoost();
         if (jumpBoostRemainingS > 0f) {
-            float dv = getBoostForce() * Math.min(dt, jumpBoostRemainingS) / mass;
+            float dv = jumpBoostForce * Math.min(dt, jumpBoostRemainingS) / mass;
             motion.accelerate(0f, dv, 0f);
             velocity.y += dv;
             jumpBoostRemainingS -= dt;
@@ -1943,16 +1945,6 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 松键、耗尽或到达最高点时结束助推。 */
     public void cancelBoost() {
         jumpBoostRemainingS = 0f;
-    }
-
-    /** 蹬地冲量（N·s）。 */
-    protected float computeJumpImpulse() {
-        return MechaJumpAttr.I_BASE;
-    }
-
-    /** 持续助推力（N）。 */
-    protected float getBoostForce() {
-        return MechaJumpAttr.F_BOOST;
     }
 
     /** 相对支撑面的起跳速度上限（m/s）。 */

@@ -43,6 +43,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.DODGE_DIRECTION;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.EVENT_TOGGLE_DRIVE;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.HAS_JUMP_IMPULSE;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODE;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODES;
 
@@ -123,6 +124,7 @@ public final class LocomotionGameTest {
             var logic = control.getLogicStateMachine();
             var vars = logic.getVariables();
             vars.set(StateVariableKeys.ON_GROUND, true);
+            vars.set(HAS_JUMP_IMPULSE, true);
             vars.set(EVENT_TOGGLE_DRIVE, true);
             int both = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
             for (int lost = 0; lost <= legs.size(); lost++) {
@@ -275,6 +277,9 @@ public final class LocomotionGameTest {
                     });
                     trace.at(231, () -> {
                         trace.checkState(LocomotionMode.WALK, Gait.DODGE);
+                        if (!core.getBody().isInvulnerable() || core.getBody().getLinearVelocity(null).z < 1f) {
+                            throw new AssertionError("M18 轮足闪避应在切换步产生前向冲量和无敌窗口");
+                        }
                         var states = control.getPresentation().snapshotStates();
                         if (!"dash_F".equals(states.get("presentation.dodge"))) {
                             throw new AssertionError("M18 闪避当步未选中步行前闪 " + states);
@@ -375,6 +380,7 @@ public final class LocomotionGameTest {
                         jump.complete(!core.getBody().isOnGround() && core.getBody().getLinearVelocity(null).y > 0f
                                 && core.getBody().getTractionLegCount() == 0 && !core.getBody().isMinRootHeightValid());
                         core.writeConditionSnapshot(idle);
+                        core.getMechaControl().postDodge(new WorldDirection(1, 0));
                         return null;
                     });
                     for (int step = 270; step < 550; step++) {
@@ -384,6 +390,9 @@ public final class LocomotionGameTest {
                             var events = core.getMechaControl().motionEvents();
                             logicEvents.addAll(events);
                             var state = core.getLogicState();
+                            if (state.gait() == Gait.DODGE || core.getBody().isInvulnerable()) {
+                                mismatch.complete(sample + " 未承重的轮足不应触发闪避 " + state);
+                            }
                             if (!logicEvents.equals(physicalEvents)
                                     || events.contains(MotionEvent.JUMP) && (!state.airConfirmed() || state.posture() != Posture.AIR)
                                     || events.contains(MotionEvent.LAND) && (state.airConfirmed() || state.posture() != Posture.STAND)) {
@@ -423,6 +432,50 @@ public final class LocomotionGameTest {
     private static float wheelYaw(ArmsCore core) {
         var axis = core.getRootSubPart().body.getPhysicsRotation(null).toRotationMatrix().mult(Vector3f.UNIT_Z, new Vector3f());
         return (float) Math.toDegrees(Math.atan2(axis.x, -axis.z));
+    }
+
+    /** 轮足的两个地面模式共用单腿参数。损坏一侧后短按只得到另一条腿的一次冲量。 */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 300)
+    public static void onePoweredLegSuppliesOneTapImpulse(GameTestHelper helper) {
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
+                ResourceLocation.parse("arms_core:regular_wheel"), new Transform());
+        var level = SparkLevel.getPhysicsLevel(helper.getLevel());
+        var result = new CompletableFuture<Void>();
+        level.submitImmediateTask(PPhase.ALL, () -> {
+            float half = core.getControlAttr().height() * .5f;
+            var floor = new PhysicsRigidBody(new BoxCollisionShape(2f, .5f, 2f), 0f);
+            floor.setCollisionGroup(CollisionGroups.TERRAIN);
+            floor.setPhysicsLocation(new Vector3f(36f, 179.5f, 12f));
+            level.getWorld().addCollisionObject(floor);
+            try {
+                core.enterPhysicsSpace(new Vector3f(36f, 180f + half, 12f));
+                var body = core.getBody();
+                core.prePhysicsTick(.01f);
+                core.prePhysicsTick(.01f);
+                if (!body.isSupported()) throw new AssertionError("起跳前没有足底支撑");
+                core.getPartMap().values().stream().filter(p -> p.subParts.containsKey("wheel"))
+                        .findFirst().orElseThrow().rootSubPart.setDestroyed();
+                float before = body.getLinearVelocity(null).y;
+                core.writeConditionSnapshot(MechaConditionSnapshot.builder().jumpPressed(true).build());
+                core.writeConditionSnapshot(MechaConditionSnapshot.EMPTY);
+                core.prePhysicsTick(.01f);
+                float impulse = (body.getLinearVelocity(null).y - before) * body.getControllerMass();
+                if (Math.abs(impulse - 182.5f) > .02f || body.isBoosting()
+                        || !body.motionEvents().equals(java.util.List.of(MotionEvent.JUMP))) {
+                    throw new AssertionError("单腿轻点冲量或起跳事件错误 " + impulse + " " + body.motionEvents());
+                }
+                result.complete(null);
+            } catch (RuntimeException | Error error) {
+                result.completeExceptionally(error);
+            } finally {
+                level.getWorld().removeCollisionObject(floor);
+            }
+            return null;
+        });
+        var done = result.handle((ignored, error) -> core.disposeBody())
+                .thenCompose(released -> released).thenApply(ignored -> result.join());
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待单腿起跳"))
+                .thenExecute(done::join).thenSucceed();
     }
 
     /** 未注册的轮足装配在物理线程手动推进，隔离自动步进和地形影响。 */

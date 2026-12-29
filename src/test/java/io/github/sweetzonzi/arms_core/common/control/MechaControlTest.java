@@ -79,6 +79,8 @@ class MechaControlTest {
     @BeforeEach
     void setUp() {
         kcc = new RecordingMechaCharacter(MechaBodyPreset.newBodyShape(), physicsSpace);
+        kcc.pushOff.add(VirtualCharacterRig.LEG);
+        kcc.pushOff.add(VirtualCharacterRig.LEG);
         available = LocomotionMode.WALK.bit();
         control = new MechaControl(MechaControlAttr.DEFAULT, kcc, () -> available);
     }
@@ -198,6 +200,18 @@ class MechaControlTest {
         control.frameLogic(DT);
         assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
         assertEquals(Gait.SPRINT, control.getCurrentGait());
+
+        kcc.supportedForTest = false;
+        kcc.coyoteForTest = true;
+        control.postDodge(new WorldDirection(1, 0));
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        assertEquals(Gait.SPRINT, control.getCurrentGait());
+        assertFalse(control.getVariables().get(MechaStateVariableKeys.EVENT_DODGE));
+        assertEquals(0, kcc.dodgeImpulses);
+        kcc.supportedForTest = true;
+        control.frameLogic(DT);
+        assertEquals(0, kcc.dodgeImpulses, "拒绝的闪避不可延迟到落地重放");
 
         control.postDodge(new WorldDirection(1, 0));
         control.frameLogic(DT);
@@ -377,6 +391,7 @@ class MechaControlTest {
 
     @Test
     void hoverRequiresCreativeGrantAndConsumesJumpUntilReleased() {
+        kcc.supportedForTest = false;
         control.postEvent(MechaEvent.TOGGLE_FLY);
         control.frameLogic(DT);
         assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
@@ -410,6 +425,7 @@ class MechaControlTest {
 
     @Test
     void aLandingConsumesCrouchUntilTheKeyIsReleased() {
+        kcc.supportedForTest = false;
         control.setCreativeFlight(true);
         control.postEvent(MechaEvent.TOGGLE_FLY);
         control.frameLogic(DT);
@@ -427,6 +443,21 @@ class MechaControlTest {
         control.applyConditionSnapshot(down);
         control.frameLogic(DT);
         assertEquals(Posture.CROUCH, control.getCurrentPosture());
+    }
+
+    @Test
+    void noLegPushOffLeavesOrdinaryDriveButRejectsBothActions() {
+        kcc.pushOff.clear();
+        control.applyConditionSnapshot(MechaConditionSnapshot.builder().jumpPressed(true)
+                .moveWorld(new WorldDirection(0, 1)).build());
+        control.postDodge(new WorldDirection(1, 0));
+        control.frameLogic(DT);
+        assertTrue(control.canMove());
+        assertFalse(control.canJump());
+        assertFalse(kcc.isJumpHeld());
+        assertEquals(Gait.JOG, control.getCurrentGait());
+        assertEquals(DodgeDirection.NONE, control.snapshotLogicState().dodgeDirection());
+        assertEquals(0, kcc.dodgeImpulses);
     }
 
     @Test
@@ -928,9 +959,9 @@ class MechaControlTest {
         private int dodgeImpulses;
 
         @Override
-        public void requestDodgeImpulse(float dirX, float dirZ, float impulse, float invulnerableS) {
+        void requestDodgeImpulse(WorldDirection direction) {
             dodgeImpulses++;
-            super.requestDodgeImpulse(dirX, dirZ, impulse, invulnerableS);
+            super.requestDodgeImpulse(direction);
         }
 
         @Override
@@ -948,7 +979,7 @@ class MechaControlTest {
         private boolean boostingForTest;
         /** 覆写 {@code onGround()} 的返回值，用于构造"离地后"的门控场景；默认与原生初值一致（着地） */
         private boolean groundForTest = true;
-        private boolean supportedForTest;
+        private boolean supportedForTest = true;
 
         @Override
         public boolean isSupported() {

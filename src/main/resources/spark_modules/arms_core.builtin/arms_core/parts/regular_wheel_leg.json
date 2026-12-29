@@ -14,6 +14,11 @@
         "arms_core:regular/wheel_leg"
       ],
       "locomotion": {
+        "push_off": {
+          "horizontal_impulse": 420,
+          "vertical_impulse": 182.5,
+          "boost_force": 250
+        },
         "supports": {
           "wheel": {
             "sub_part": "wheel",
@@ -147,6 +152,11 @@
         "arms_core:regular/wheel_leg"
       ],
       "locomotion": {
+        "push_off": {
+          "horizontal_impulse": 420,
+          "vertical_impulse": 182.5,
+          "boost_force": 250
+        },
         "supports": {
           "wheel": {
             "sub_part": "wheel",

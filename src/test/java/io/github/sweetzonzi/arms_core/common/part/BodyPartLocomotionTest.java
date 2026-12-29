@@ -101,6 +101,35 @@ class BodyPartLocomotionTest {
     }
 
     @Test
+    void pushOffIsSharedAcrossGroundModesAndRejectsUnusableForces() {
+        var codec = LocomotionAttr.FIELDS.codec();
+        var config = JsonParser.parseString("""
+                {"locomotion":{"walk":{"jog_speed":4},"drive":{"jog_speed":10}}}
+                """).getAsJsonObject();
+        var modes = config.getAsJsonObject("locomotion");
+        var plain = codec.parse(JsonOps.INSTANCE, config).getOrThrow();
+        assertEquals(LocomotionAttr.PushOff.NONE, plain.pushOff());
+        modes.add("push_off", JsonParser.parseString("""
+                {"horizontal_impulse":400,"vertical_impulse":180,"dodge_angle":12,"boost_force":225}
+                """));
+        var attr = codec.parse(JsonOps.INSTANCE, config).getOrThrow();
+        assertEquals(new LocomotionAttr.PushOff(400, 180, 12, 225), attr.pushOff());
+        assertEquals(plain.mask(), attr.mask());
+        assertEquals(attr, codec.parse(JsonOps.INSTANCE, codec.encodeStart(JsonOps.INSTANCE, attr).getOrThrow()).getOrThrow());
+        for (String invalid : List.of("{\"vertical_impulse\":-1}", "{\"horizontal_impulse\":-1}",
+                "{\"vertical_impulse\":1,\"boost_force\":-1}", "{\"boost_force\":10}",
+                "{\"horizontal_impulse\":1,\"dodge_angle\":90}", "{\"dodge_angle\":15}")) {
+            modes.add("push_off", JsonParser.parseString(invalid));
+            assertTrue(codec.parse(JsonOps.INSTANCE, config).isError(), invalid);
+        }
+        modes.remove("walk");
+        modes.remove("drive");
+        modes.add("skim", JsonParser.parseString("{\"lift_force\":300}"));
+        modes.add("push_off", JsonParser.parseString("{\"vertical_impulse\":5}"));
+        assertTrue(codec.parse(JsonOps.INSTANCE, config).isError());
+    }
+
+    @Test
     void groundModesKeepExactlyTheirDeclaredGearsEvenAtDefaultSpeeds() {
         var codec = LocomotionAttr.FIELDS.codec();
         for (int mask = 1; mask <= Gait.ALL_GEARS; mask++) {
