@@ -422,6 +422,8 @@ final class WalkStepPlan {
         float speed = (float) Math.hypot(landingVx, landingVz);
         boolean authored = travel && st.track != null && st.clip == cycle;
         float x = authored ? st.centerX : in.restOffsetX;
+        // 本次摆动已选定内收落点，后续预测沿用同一站距，避免向落空的自然站位外移。
+        if (st.narrow) x = Math.copySign(in.halfWidth, in.restOffsetX);
         float z = authored ? st.centerZ : in.restOffsetZ;
         // 限制足部相对根的预转行程，给宽站姿留出伸展余量。
         float radius = (float) Math.hypot(x, z);

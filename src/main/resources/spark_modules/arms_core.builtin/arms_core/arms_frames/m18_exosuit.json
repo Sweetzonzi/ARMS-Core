@@ -9,7 +9,7 @@
     "walk": {
       "steering_torque": 700.0,
       "steering_speed": 60.0,
-      "step_height": 0.7,
+      "step_height": 1.2,
       "transitions": [
         { "drive": "event.sprint" }
       ]

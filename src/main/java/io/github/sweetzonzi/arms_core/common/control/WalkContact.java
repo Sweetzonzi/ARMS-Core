@@ -33,6 +33,10 @@ final class WalkContact {
         return clip != null && plan.follows(clip);
     }
 
+    boolean ended(double clock) {
+        return clip != null && clock - start >= span;
+    }
+
     /** 离开锁定后已经经过的过渡不能在起摆时重放。提前起摆则只扣除确实走过的部分。 */
     float remainingRelease(double clock, float fallback) {
         if (clip == null || !(approach > 0)) return fallback;

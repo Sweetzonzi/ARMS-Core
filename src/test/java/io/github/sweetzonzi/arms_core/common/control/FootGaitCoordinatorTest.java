@@ -205,6 +205,113 @@ class FootGaitCoordinatorTest {
     }
 
     @Test
+    void missingTreadCanNarrowTheStanceWithoutCrossingTheCenterLine() {
+        for (float x : new float[]{-.8f, .8f}) {
+            var gait = new FootGaitCoordinator();
+            var leg = foot(x, 0, 2f, (tx, tz) -> Math.abs(tx) < .4 ? 0f : Float.NaN);
+            leg.hasRestOffset = leg.missingTread = true;
+            leg.restOffsetX = -x;
+            leg.halfWidth = .25f;
+            gait.plan.motion(0, 0, 0, 0, 0, 0, 0, 0);
+            var state = gait.state(0);
+            assertTrue(gait.prepareStep(leg, state, 0));
+            assertEquals(Math.copySign(leg.halfWidth, x), state.endX, 1e-5);
+            gait.plan.predict(leg, state, state.duration * .5f);
+            assertEquals(state.endX, gait.plan.goalX, 1e-5, "摆动过程中应保持内收的站距");
+            leg.surfaceSampler = (tx, tz) -> tx * x < 0 ? 0f : Float.NaN;
+            assertFalse(gait.prepareStep(leg, state, 0));
+        }
+    }
+
+    @Test
+    void temporaryHipRiseKeepsAConfirmedSwingUntilTheTreadDisappears() {
+        var gait = new FootGaitCoordinator();
+        var leg = foot(0, 0, 1, (x, z) -> z >= .3 ? 0f : Float.NaN);
+        leg.missingTread = leg.hasRestOffset = true;
+        leg.rootY = 1;
+        var feet = List.of(leg);
+        gait.advance(feet, DT, 0);
+        var st = gait.state(0);
+        st.mode = FootGaitCoordinator.Mode.SWINGING;
+        st.travel = true;
+        st.endZ = .4;
+        st.duration = .5f;
+        st.plantedYaw = st.targetYaw = 0;
+        st.path.begin(st);
+        leg.hipY = 1;
+        gait.plan.motion(0, 0, 0, 0, 0, 0, 0, 0);
+        gait.plan.rhythm(null, null, 0, 1, 1, true, false, DT);
+        gait.advance(feet, DT, 0);
+        assertEquals(FootGaitCoordinator.Mode.SWINGING, st.mode);
+        assertEquals(.4, st.endZ, 1e-5);
+        leg.surfaceSampler = (x, z) -> Float.NaN;
+        gait.advance(feet, DT, 0);
+        assertEquals(FootGaitCoordinator.Mode.INACTIVE, st.mode);
+    }
+
+    @Test
+    void landingUsesMeasuredHipAndRechecksTheShortenedStepOnTheSameTread() {
+        for (boolean hasRoom : new boolean[]{true, false}) {
+            var gait = new FootGaitCoordinator();
+            var leg = foot(0, 0, 1.2f, (x, z) -> 0f);
+            var feet = List.of(leg);
+            gait.advance(feet, DT, 0);
+            leg.missingTread = true;
+            leg.hipY = .8;
+            leg.proximalReach = 1;
+            leg.surfaceSampler = (x, z) -> z >= (hasRoom ? .5 : .64) ? 0f : Float.NaN;
+            var st = gait.state(0);
+            st.mode = FootGaitCoordinator.Mode.SWINGING;
+            st.travel = true;
+            st.progress = .99f;
+            st.duration = .3f;
+            st.endZ = .65;
+            st.targetYaw = 0;
+            gait.plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
+            gait.plan.rhythm(null, null, 0, 1, 1, true, false, DT);
+            gait.advance(feet, DT, 0);
+            if (hasRoom) {
+                assertEquals(FootGaitCoordinator.Mode.PLANTED, st.mode);
+                assertTrue(st.targetZ >= .5 && st.targetZ <= .6);
+            } else {
+                assertEquals(FootGaitCoordinator.Mode.INACTIVE, st.mode);
+            }
+        }
+    }
+
+    @Test
+    void recoveryCannotReuseTheTrailingAnimationPoseAsAnAnchor() {
+        var gait = new FootGaitCoordinator();
+        var leg = foot(0, .4, 1f, (x, z) -> z <= 0 ? 0f : Float.NaN);
+        leg.missingTread = true;
+        leg.animZ = 0;
+        var state = gait.state(0);
+        assertFalse(gait.prepareStep(leg, state, 0));
+        leg.hipZ = .2;
+        FootGaitCoordinator.plantAt(state, 0, 0, -.15, 0, 0);
+        assertFalse(gait.prepareStep(leg, state, 0), "原支点可以保留，但不能变成朝后迈的新一步");
+        state.reset();
+        leg.surfaceSampler = (x, z) -> z >= .4 ? 0f : Float.NaN;
+        assertTrue(gait.prepareStep(leg, state, 0));
+        assertEquals(.4, state.endZ, 1e-5);
+    }
+
+    @Test
+    void idleFootCanSettleWhileOtherFootHasNoLanding() {
+        var gait = new FootGaitCoordinator();
+        var free = foot(-.5, 0, 1, (x, z) -> Float.NaN);
+        free.missingTread = true;
+        var standing = foot(.5, 0, 1, (x, z) -> 0f);
+        var legs = List.of(free, standing);
+        gait.advance(legs, DT, 0);
+        standing.hipZ = standing.animZ = standing.restZ = .4;
+        for (int i = 0; i < 50; i++) gait.advance(legs, DT, 0);
+        assertEquals(FootGaitCoordinator.Mode.INACTIVE, gait.state(0).mode);
+        assertEquals(FootGaitCoordinator.Mode.PLANTED, gait.state(1).mode);
+        assertEquals(.4, gait.state(1).targetZ, 1e-5);
+    }
+
+    @Test
     void inPlaceTurnTriggersAlternatingStepsAcrossSlowAndFastSpinRates() {
         FootGaitCoordinator.SurfaceSampler flat = (x, z) -> 0f;
         float[] ratesDegPerSec = {30f, 60f, -180f, 360f};

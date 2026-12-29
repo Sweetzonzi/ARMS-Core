@@ -69,7 +69,12 @@ final class WalkSole {
     boolean reachable(LegIk.Frame frame, float tx, float y, float tz, float yaw) {
         if (!Float.isFinite(y)) return false;
         float limit = frame.range + GroundProbe.EPSILON;
-        if (!Float.isFinite(tread) || Math.abs(tread - y) <= limit) return true;
+        // 足印落空时没有可接续的阶梯。只接受仍在承重的支点或现有站高附近的踏面。
+        if (!Float.isFinite(tread)) {
+            return fixed && Math.abs(anchorY - y) <= GroundProbe.EPSILON
+                    || Math.abs(frame.ground + gap - y) <= limit;
+        }
+        if (Math.abs(tread - y) <= limit) return true;
         boolean ascending = tread < y;
         float ax = ascending ? x : tx, az = ascending ? z : tz;
         float bx = ascending ? tx : x, bz = ascending ? tz : z;

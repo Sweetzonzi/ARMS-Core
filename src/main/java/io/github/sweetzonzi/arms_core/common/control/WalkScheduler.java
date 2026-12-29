@@ -246,7 +246,8 @@ final class WalkScheduler {
         for (int i = 0; i < feet.size(); i++) {
             var in = feet.get(i);
             var foot = p.track(in);
-            if (!in.available || foot == null || gait.state(i).mode == Mode.SWINGING) continue;
+            if (!in.available || foot == null || gait.state(i).mode == Mode.SWINGING
+                    || in.missingTread && gait.state(i).mode == Mode.INACTIVE) continue;
             for (int w = 0; w < foot.contacts().size(); w++) {
                 var group = clip.liftGroup(foot, w);
                 float span = p.swingSpan(foot, w);
@@ -338,12 +339,13 @@ final class WalkScheduler {
             var s = slot(i);
             var st = gait.state(i);
             if (s.foot == null || st.mode == Mode.SWINGING && p.progress(st, dt) < 1f) continue;
-            if (opening) continue;
+            // 悬空腿由提交阶段逐腿尝试恢复，不占用有踏面腿的起摆事件。
+            if (opening || st.mode == Mode.INACTIVE && feet.get(i).missingTread) continue;
             float left = s.gap - s.span;
             var in = feet.get(i);
             if (st.mode == Mode.PLANTED) {
                 s.deadline = p.deadline(in, st, p.seconds(Math.min(s.gap, s.span)));
-                if (insideMargin(p, in, st.targetX, st.targetZ) < 0.6f) s.deadline = 0;
+                if (!st.narrow && insideMargin(p, in, st.targetX, st.targetZ) < 0.6f) s.deadline = 0;
             }
             boolean urgent = s.deadline <= dt;
             if (left > 1e-5f && !urgent) continue;

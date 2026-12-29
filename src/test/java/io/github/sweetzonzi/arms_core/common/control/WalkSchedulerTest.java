@@ -45,6 +45,37 @@ class WalkSchedulerTest {
     }
 
     @Test
+    void absentTreadDoesNotBlockTheOnlyWalkingLegAndRecoveryWaitsForGround() {
+        for (int missing : new int[]{0, 1}) {
+            gait.clear();
+            var clip = clip(.55f, .2f, .7f);
+            var free = legs.get(missing);
+            var planted = gait.state(1 - missing);
+            var suspended = gait.state(missing);
+            free.surfaceSampler = (x, z) -> z <= .2 ? 0f : Float.NaN;
+            long first = 0;
+            for (int i = 0; i <= 600; i++) {
+                free.missingTread = i > 20;
+                move(clip, i * DT, 0);
+                if (i == 300) first = planted.sequence;
+                if (i >= 300) {
+                    assertEquals(Mode.INACTIVE, suspended.mode, "旧落点已在腿长之外");
+                    assertNotEquals(WalkScheduler.Reason.SUPPORT, gait.scheduler.slot(1 - missing).reason);
+                }
+            }
+            assertTrue(planted.sequence > first, "有踏面的腿必须能继续换步");
+            free.surfaceSampler = (x, z) -> 0f;
+            free.missingTread = false;
+            move(clip, 6.01f, 0);
+            assertEquals(Mode.SWINGING, suspended.mode);
+            assertEquals(WalkScheduler.Reason.RECOVER, gait.scheduler.slot(missing).reason);
+            for (int i = 602; i <= 750 && suspended.mode == Mode.SWINGING; i++) move(clip, i * DT, 0);
+            assertEquals(Mode.PLANTED, suspended.mode);
+            assertTrue(suspended.targetZ > 6);
+        }
+    }
+
+    @Test
     void mirrorOpeningFollowsIntentEvenWhenBindingsArePermuted() {
         for (float vx : new float[]{-1f, 1f}) {
             for (boolean reverse : new boolean[]{true, false}) {

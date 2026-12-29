@@ -402,6 +402,8 @@ final class LegIk {
         if (!out.available) return;
         frame.rotation.transform(chain.origin(), pivot);
         out.chainLength = chain.length();
+        out.missingTread = frame.support != null && frame.support.enabled() && !Float.isFinite(sole.tread);
+        out.halfWidth = sole.halfWidth;
         out.proximalReach = 0;
         out.ankleX = out.ankleY = out.ankleZ = 0;
         if (soleRules != null && ankle.lengthSquared() != 0) {

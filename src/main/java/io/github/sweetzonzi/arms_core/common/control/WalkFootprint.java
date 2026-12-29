@@ -48,6 +48,8 @@ public record WalkFootprint(int leg, Kind kind, double x, double y, double z, fl
             in.available = in.hasRestOffset = true;
             in.hip = source.hip;
             in.tipAboveSole = source.tipAboveSole;
+            in.halfWidth = source.halfWidth;
+            in.missingTread = source.missingTread;
             in.chainLength = source.chainLength;
             in.proximalReach = source.proximalReach;
             in.ankleX = source.ankleX;

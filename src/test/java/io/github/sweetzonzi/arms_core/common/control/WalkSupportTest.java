@@ -80,6 +80,20 @@ class WalkSupportTest {
     }
 
     @Test
+    void missingTreadCanRecoverOnTheBankButNotOnTheFloorOfTheRavine() {
+        var a = sole(1, .1f, 0);
+        var b = sole(-1, .1f, 0);
+        box(-1, 0, 0, .3f, 1, 1);
+        box(1, -1, 0, .3f, 1, 1);
+        sample(false, 0, a, b);
+        assertEquals(1, support.count);
+        assertTrue(Float.isNaN(b.tread));
+        assertFalse(b.reachable(frame, 1, -1, 0, 0));
+        assertTrue(b.reachable(frame, -1, 0, 0, 0));
+        assertEquals(1, support.count, "候选点不能提前承重");
+    }
+
+    @Test
     void actualContactCanBridgeAMissingLocalSurfaceButPreviewCannot() {
         var foot = sole(0, .1f, 0);
         box(.7f, 0, 0, .2f, 1, 1);

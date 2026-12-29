@@ -59,6 +59,9 @@ final class FootGaitCoordinator {
     /** 单条腿在本物理步送入协调器的快照。 */
     static final class FootInput {
         boolean available;
+        /** 自然足印缺地时，落点须在当前站高下可达，不能依赖整机迁就悬空腿。 */
+        boolean missingTread;
+        float halfWidth;
         float chainLength;
         float tipAboveSole;
         // 中性接触帧中从足端到最后主动枢轴的向量。仅用于评估优先姿态的余量。
@@ -72,6 +75,18 @@ final class FootGaitCoordinator {
         LandingSampler landingSampler;
         SurfaceSampler surfaceSampler;
         FloorSampler floorSampler;
+
+        /** 自然站位落空时，允许在本侧收窄站距。沿可用站距的偏差不触发反复收步。 */
+        double stanceError(double x, double z, float yaw) {
+            double dx = x - restX, dz = z - restZ;
+            if (missingTread && hasRestOffset && halfWidth > 0 && halfWidth < Math.abs(restOffsetX)) {
+                double c = Math.cos(yaw), s = Math.sin(yaw), side = Math.signum(restOffsetX);
+                double offset = side * Math.clamp(side * (c * dx + s * dz), 0, Math.abs(restOffsetX) - halfWidth);
+                dx -= c * offset;
+                dz -= s * offset;
+            }
+            return Math.hypot(dx, dz);
+        }
     }
 
     /** 协调器对单条腿的本步输出。 */
@@ -98,7 +113,7 @@ final class FootGaitCoordinator {
         long contact;
         final WalkContact support = new WalkContact();
         final WalkFootPath path = new WalkFootPath();
-        boolean travel, keepSide;
+        boolean travel, keepSide, narrow;
         float entrySpan, peakLift;
         // 支撑约束在离地和触地两端的作用范围，按实际支撑半窗占本次摆动的比例计。
         float contactBlend, releaseBlend, strideScale = 1f, initialLift;
@@ -107,6 +122,7 @@ final class FootGaitCoordinator {
         final WalkSwingPlanner terrain = new WalkSwingPlanner();
 
         float stanceWidth(FootInput in) {
+            if (narrow) return in.halfWidth;
             float idle = Math.abs(in.restOffsetX);
             return travel && track != null ? Math.min(idle, Math.abs(centerX)) : idle;
         }
@@ -154,7 +170,7 @@ final class FootGaitCoordinator {
             window = 0;
             sequence = contact = 0;
             support.clear();
-            travel = keepSide = false;
+            travel = keepSide = narrow = false;
             entrySpan = 0;
             clip = null;
             track = null;
@@ -279,8 +295,12 @@ final class FootGaitCoordinator {
                 }
             }
             if (st.mode == Mode.PLANTED) {
-                planted++;
+                // 先按实测髋位把落点收回同一踏面的可达范围，再决定能否接续支撑。
                 st.support.apply(plan, in, st, scheduler.clock());
+                if (in.missingTread && !fitsHeight(in, in.hipX - st.targetX, in.hipZ - st.targetZ,
+                        st.targetGroundY, st.plantedYaw)) {
+                    st.reset();
+                } else planted++;
             }
             if (st.mode == Mode.SWINGING) swinging++;
             if (stopping && st.mode != Mode.INACTIVE) st.needsSettle = true;
@@ -293,11 +313,12 @@ final class FootGaitCoordinator {
 
         if (scheduler.enabled() && commitGroup(inputs, planted, groundY)) return;
         if (swinging > 0 && !plan.travelling()) return;
-        int candidate = pickAdjustment(inputs, planted);
+        int candidate = recover(inputs, groundY);
+        if (candidate < 0) candidate = pickAdjustment(inputs, planted);
         if (candidate < 0) return;
         var in = inputs.get(candidate);
         var st = states.get(candidate);
-        if (prepareStep(in, st, groundY)) {
+        if (st.mode == Mode.INACTIVE || prepareStep(in, st, groundY)) {
             if (!st.travel && in.proximalReach > 0 && planted == 2) {
                 // 另一脚要独撑到本脚落地。若届时踝点会越界，先缩短交接时间，再重算未来落点。
                 for (int j = 0; j < inputs.size(); j++) {
@@ -321,9 +342,26 @@ final class FootGaitCoordinator {
                 && !reachable(in, st.targetX, st.targetTipY, st.targetZ)) {
             // 悬空处既没有可达的新踏面，又已经够不到旧支点。释放锁定，避免从腿长之外起摆。
             st.reset();
-        } else if (st.mode == Mode.INACTIVE) {
-            plantAtRestOrAnim(in, st, plan.yaw);
         }
+    }
+
+    /** 无步态轨道时，只有找到可达踏面的悬空腿才优先补步。 */
+    private int recover(List<FootInput> inputs, float groundY) {
+        int best = -1;
+        double distance = -1;
+        for (int i = 0; i < inputs.size(); i++) {
+            var st = states.get(i);
+            if (st.mode != Mode.INACTIVE) continue;
+            var in = inputs.get(i);
+            if (!in.available || !(in.chainLength > 0) || plan.travelling() && plan.track(in) != null) continue;
+            if (!prepareStep(in, st, groundY)) continue;
+            double d = horizontalError(st.startX, st.startZ, st.endX, st.endZ);
+            if (d > distance) {
+                distance = d;
+                best = i;
+            }
+        }
+        return best;
     }
 
     /** 先确认整组的地面与可达性，再提交可用成员。未命中者不消费事件。 */
@@ -333,8 +371,8 @@ final class FootGaitCoordinator {
         for (int i = 0; i < inputs.size(); i++) {
             var in = inputs.get(i);
             if (!in.available) continue;
-            usable++;
             var st = states.get(i);
+            if (st.mode != Mode.INACTIVE) usable++;
             var s = scheduler.slot(i);
             if (s.foot == null || st.mode == Mode.SWINGING) continue;
             if (st.mode == Mode.INACTIVE) {
@@ -346,15 +384,18 @@ final class FootGaitCoordinator {
             if (!prepareStep(in, st, groundY, s.window, s.gap)) {
                 s.selected = false;
                 s.reason = WalkScheduler.Reason.NO_SURFACE;
-                // 本步已经因超限退让的支点也不能继续当作可用旧踏面。否则探不到新落点时
-                // 会沿腿长边界把它一路拖过悬崖。
-                if (st.mode == Mode.PLANTED && plan.permitsFlight()
-                        && (st.support.limited || !reachable(in, st.targetX, st.targetTipY, st.targetZ))) {
+                // 允许承重中的脚搭在岸边。接触窗已结束且本腿找不到接替点时，交还给动画。
+                boolean expired = in.missingTread && st.support.ended(scheduler.clock());
+                boolean exceeded = plan.permitsFlight()
+                        && (st.support.limited || !reachable(in, st.targetX, st.targetTipY, st.targetZ));
+                if (st.mode == Mode.PLANTED && (expired || exceeded)) {
                     st.reset();
                     planted--;
+                    usable--;
                 }
                 continue;
             }
+            if (st.mode == Mode.INACTIVE) usable++;
             // 在计划的展开时长附近取原片相位差，保留跨整圈的提前解锁及本腿局部相位。
             float offset = (float) Math.IEEEremainder(st.sampleEnd - s.sample - st.span, 1.0);
             st.sampleSpan = st.span + offset;
@@ -435,30 +476,19 @@ final class FootGaitCoordinator {
         double worstExcess = 0;
         int availableCount = 0;
         for (int i = 0; i < inputs.size(); i++) {
-            if (inputs.get(i).available && inputs.get(i).chainLength > 0f) availableCount++;
+            if (inputs.get(i).available && states.get(i).mode != Mode.INACTIVE) availableCount++;
         }
         for (int i = 0; i < inputs.size(); i++) {
             var in = inputs.get(i);
             var st = states.get(i);
             if (!in.available || !(in.chainLength > 0f)) continue;
-            if (st.mode == Mode.INACTIVE) {
-                if (plan.travelling() && plan.track(in) != null) continue;
-                // 未着地腿优先落地；多腿时需至少 1 腿撑地（已在步骤 2 保障）。
-                double err = horizontalError(st.targetX, st.targetZ, in.restX, in.restZ);
-                double score = 1000.0 + err;
-                if (score > bestScore) {
-                    bestScore = score;
-                    best = i;
-                }
-                continue;
-            }
             if (st.mode != Mode.PLANTED) continue;
             // 双足及以上至少保留一条支撑腿；仅单腿可用时只在水平超限时允许自救。
             boolean overReach = !isHorizontallyReachable(in, st.targetX, st.targetZ, MAX_STAND_HORIZ_REACH_RATIO);
             if (plan.travelling() && plan.track(in) != null) continue;
             if (availableCount >= 2 && plantedCount < 2) continue;
 
-            double posErr = horizontalError(st.targetX, st.targetZ, in.restX, in.restZ);
+            double posErr = in.stanceError(st.targetX, st.targetZ, rootYaw);
             double yawErr = Float.isFinite(st.plantedYaw) ? Math.abs(wrapAngle(rootYaw - st.plantedYaw)) : 0.0;
             double triggerDist = STEP_TRIGGER_RADIUS_RATIO * in.chainLength;
             // 直腿附近水平余量很小。尤其在半砖边缘，残留的前后错位会让两脚够不到踏面。
@@ -497,7 +527,7 @@ final class FootGaitCoordinator {
                 else if (i != lastSwungIndex) score += 0.05;
             }
             if (i == lastSwungIndex && plantedCount > 1) excess = 0;
-            if (bestScore < 1000 && (excess > worstExcess || excess == worstExcess && score > bestScore)) {
+            if (excess > worstExcess || excess == worstExcess && score > bestScore) {
                 worstExcess = excess;
                 bestScore = score;
                 best = i;
@@ -560,6 +590,7 @@ final class FootGaitCoordinator {
             }
         }
         st.keepSide = st.travel;
+        st.narrow = false;
         st.entrySpan = 0;
         st.initialLift = planted ? st.support.lift : 0f;
         st.contactBlend = st.redirectProgress = 0f;
@@ -652,13 +683,42 @@ final class FootGaitCoordinator {
         }
         float yaw = initial ? plan.goalYaw : st.targetYaw + wrapAngle(plan.goalYaw - st.targetYaw) * blend;
         float surface = landing(in, x, z, yaw, remaining, reach);
+        // 选点时按当前站高验腿长。已起摆后髋随动画起伏，只要原踏面和可达的水平范围
+        // 都在，就保留已确认的落点，触地时按实测髋位复核。
+        if (!Float.isFinite(surface) && !initial && st.travel && !redirect) {
+            float known = in.surfaceSampler.sample(st.endX, st.endZ);
+            if (Float.isFinite(known) && !in.missingTread) return true;
+            if (Math.abs(known - st.endGroundY) <= MAX_SURFACE_JUMP
+                    && withinSpan(in, plan.landingHipX - st.endX, plan.landingHipZ - st.endZ,
+                    known, st.targetYaw)) return true;
+        }
+        // 踏面落空时先保留前伸量，沿落脚时的横轴向内试探到脚底半宽处。
+        if (!Float.isFinite(surface) && in.hasRestOffset && in.halfWidth > 0
+                && in.halfWidth < st.stanceWidth(in)
+                && (in.missingTread || !Float.isFinite(in.surfaceSampler.sample(x, z)))) {
+            double turn = plan.turnAhead(remaining);
+            double cos = Math.cos(plan.yaw + turn), sin = Math.sin(plan.yaw + turn);
+            double side = Math.signum(in.restOffsetX);
+            double lateral = Math.cos(plan.yaw) * (in.hipX - plan.rootX)
+                    + Math.sin(plan.yaw) * (in.hipZ - plan.rootZ)
+                    + cos * (x - plan.landingHipX) + sin * (z - plan.landingHipZ);
+            double shift = lateral + side * in.halfWidth;
+            if (side * shift < 0) {
+                double ax = x - cos * shift, az = z - sin * shift;
+                surface = landing(in, ax, az, yaw, remaining, reach);
+                if (Float.isFinite(surface)) {
+                    x = ax;
+                    z = az;
+                    st.narrow = true;
+                }
+            }
+        }
         if (!Float.isFinite(surface)) {
-            // 在途脚的已确认踏面优先，避免短暂漏检造成落点后退。
-            if (!initial && st.travel && !redirect
-                    && Float.isFinite(in.surfaceSampler.sample(st.endX, st.endZ))) return false;
             double ax = in.restX, az = in.restZ;
             surface = landing(in, ax, az, yaw, remaining, reach);
             if (!Float.isFinite(surface)) {
+                // 自然足印落空时，保留可达的当前支点，但不能把它或空中的起摆位置当作下一步。
+                if (in.missingTread) return false;
                 // 长步的起点可能已经不在未来的可达圆内，先把搜索起点投到圆内。
                 double dx = st.startX - plan.landingHipX, dz = st.startZ - plan.landingHipZ;
                 double scale = Math.min(1, (reach - GroundProbe.EPSILON)
@@ -700,8 +760,17 @@ final class FootGaitCoordinator {
         if (dx * dx + dz * dz > reach * reach) return Float.NaN;
         float y = in.landingSampler == null ? in.surfaceSampler.sample(x, z)
                 : in.landingSampler.sample(x, z, seconds, yaw);
-        if (!Float.isFinite(y) || !Double.isFinite(in.rootY)) return y;
-        return candidate.all().reach(in, dx, dz, y, yaw) ? y : Float.NaN;
+        if (!Float.isFinite(y)) return Float.NaN;
+        if (in.missingTread) return fitsHeight(in, dx, dz, y, yaw) ? y : Float.NaN;
+        return withinSpan(in, dx, dz, y, yaw) ? y : Float.NaN;
+    }
+
+    private boolean withinSpan(FootInput in, double dx, double dz, double ground, float yaw) {
+        return !Double.isFinite(in.rootY) || candidate.all().reach(in, dx, dz, ground, yaw);
+    }
+
+    private static boolean fitsHeight(FootInput in, double dx, double dz, double ground, float yaw) {
+        return WalkStepPlan.extension(in, dx, in.hipY - ground - in.tipAboveSole, dz, yaw) == 0;
     }
 
     /** 换片或制动时，从当前在途位置走完余程，避免新相位在旧落点前突然拉直腿。 */
@@ -732,8 +801,7 @@ final class FootGaitCoordinator {
         if (st.progress >= 1f) {
             float surface = in.surfaceSampler.sample(st.endX, st.endZ);
             if (!Float.isFinite(surface)) {
-                st.mode = Mode.INACTIVE;
-                st.needsSettle = true;
+                st.reset();
                 return;
             }
             // 腾空步在接触事件后还有余程。探地和可达性都从本次实际到达的位置接手。
@@ -779,10 +847,8 @@ final class FootGaitCoordinator {
                     beginPath(in, st);
                     st.terrain.clear();
                     if (!retarget(in, st, st.duration, true, dt)) {
-                        st.endX = st.startX;
-                        st.endZ = st.startZ;
-                        st.endGroundY = st.startGroundY;
-                        st.targetYaw = st.plantedYaw;
+                        st.reset();
+                        return;
                     }
                     st.obstacleGroundY = (float) Math.max(st.startGroundY, st.endGroundY);
                     return;
@@ -803,7 +869,10 @@ final class FootGaitCoordinator {
             return;
         }
         if (st.progress < WalkSwingPlanner.COMMIT_PROGRESS && in.hasRestOffset) {
-            retarget(in, st, st.remaining(), false, dt);
+            if (!retarget(in, st, st.remaining(), false, dt) && in.missingTread) {
+                st.reset();
+                return;
+            }
             // 前半步探地不足仍有机会恢复原计划。过中点落点仍在预计髋后，就用余程收脚。
             if (st.contactBlend > 0f && st.progress >= 0.5f
                     && (st.endX - plan.landingHipX) * plan.landingVx + (st.endZ - plan.landingHipZ) * plan.landingVz < 0) {
@@ -910,17 +979,22 @@ final class FootGaitCoordinator {
     private boolean plantAtRestOrAnim(FootInput in, FootState st, float yaw) {
         // 站立贴地允许竖直目标暂时超过当前腿长，使 LegIk#evaluate 观察到伸直残差并驱动 LegHeight 降低骨盆。
         float restSurf = in.surfaceSampler.sample(in.restX, in.restZ);
-        if (Float.isFinite(restSurf) && isHorizontallyReachable(in, in.restX, in.restZ, WalkSwingPlanner.MAX_REACH_RATIO)) {
+        if (canPlant(in, in.restX, restSurf, in.restZ, yaw)) {
             plantAt(st, in.restX, restSurf, in.restZ, in.tipAboveSole, yaw);
             return true;
         }
         float animSurf = in.surfaceSampler.sample(in.animX, in.animZ);
-        if (Float.isFinite(animSurf) && isHorizontallyReachable(in, in.animX, in.animZ, WalkSwingPlanner.MAX_REACH_RATIO)) {
+        if (canPlant(in, in.animX, animSurf, in.animZ, yaw)) {
             plantAt(st, in.animX, animSurf, in.animZ, in.tipAboveSole, yaw);
             return true;
         }
         st.reset();
         return false;
+    }
+
+    private static boolean canPlant(FootInput in, double x, float y, double z, float yaw) {
+        return Float.isFinite(y) && isHorizontallyReachable(in, x, z, WalkSwingPlanner.MAX_REACH_RATIO)
+                && (!in.missingTread || fitsHeight(in, in.hipX - x, in.hipZ - z, y, yaw));
     }
 
     static void plantAt(FootState st, double x, double groundY, double z, float tipAboveSole, float yaw) {
