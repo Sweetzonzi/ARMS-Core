@@ -31,8 +31,7 @@ final class FootGaitCoordinator {
     static final float MIN_SWING_FRACTION = 0.18f;
     static final float MIN_SWING_SECONDS = 0.08f;
     static final float TURNING_RATE = 0.10f;
-    /** 寻找可用落脚面时的回退插值比例，避免理想站位落悬崖时悬空。 */
-    private static final float[] FALLBACK_FRACTIONS = {1.0f, 0.7f, 0.4f, 0.0f};
+    private final WalkHeightPlan.Bands candidate = new WalkHeightPlan.Bands();
 
     enum Mode {
         INACTIVE,
@@ -652,33 +651,57 @@ final class FootGaitCoordinator {
             }
         }
         float yaw = initial ? plan.goalYaw : st.targetYaw + wrapAngle(plan.goalYaw - st.targetYaw) * blend;
-        for (float fraction : FALLBACK_FRACTIONS) {
-            double cx = st.startX + (x - st.startX) * fraction;
-            double cz = st.startZ + (z - st.startZ) * fraction;
-            // 可达性相对落地时的髋部判断，大步快跑时不能以当前髋点裁掉下一步的路程。
-            double dx = cx - plan.landingHipX, dz = cz - plan.landingHipZ;
-            if (dx * dx + dz * dz > reach * reach) continue;
-            float surface = in.landingSampler == null ? in.surfaceSampler.sample(cx, cz)
-                    : in.landingSampler.sample(cx, cz, remaining, yaw);
-            if (!Float.isFinite(surface)) continue;
-            // 短暂探不到更远的踏面时，保留已确认且有效的落点。按整步距离回退会绕过
-            // 上面的每步修正上限，令在途脚突然倒退。初次选点仍可使用较近的踏面。
-            if (fraction < 1f && !initial && st.travel && !redirect
+        float surface = landing(in, x, z, yaw, remaining, reach);
+        if (!Float.isFinite(surface)) {
+            // 在途脚的已确认踏面优先，避免短暂漏检造成落点后退。
+            if (!initial && st.travel && !redirect
                     && Float.isFinite(in.surfaceSampler.sample(st.endX, st.endZ))) return false;
-            if (redirect) {
-                // 在途脚从本步位置接续剩余水平轨迹。垂直净空、轨道采样和支撑窗均保留原进度。
-                st.startX = st.targetX;
-                st.startZ = st.targetZ;
-                st.redirectProgress = st.progress;
+            double ax = in.restX, az = in.restZ;
+            surface = landing(in, ax, az, yaw, remaining, reach);
+            if (!Float.isFinite(surface)) {
+                // 长步的起点可能已经不在未来的可达圆内，先把搜索起点投到圆内。
+                double dx = st.startX - plan.landingHipX, dz = st.startZ - plan.landingHipZ;
+                double scale = Math.min(1, (reach - GroundProbe.EPSILON)
+                        / Math.max(GroundProbe.EPSILON, Math.hypot(dx, dz)));
+                ax = plan.landingHipX + scale * dx;
+                az = plan.landingHipZ + scale * dz;
+                surface = landing(in, ax, az, yaw, remaining, reach);
+                if (!Float.isFinite(surface)) return false;
             }
-            st.endX = cx;
-            st.endZ = cz;
-            st.endGroundY = surface;
-            st.targetYaw = yaw;
-            if (redirect) beginPath(in, st);
-            return true;
+            // 从可落脚的一侧逼近踏面边界，终止精度与实际碰撞几何一致。
+            double distance = horizontalError(ax, az, x, z);
+            double lo = 0, hi = 1;
+            while ((hi - lo) * distance > GroundProbe.EPSILON) {
+                double mid = (hi + lo) * .5;
+                float y = landing(in, ax + (x - ax) * mid, az + (z - az) * mid, yaw, remaining, reach);
+                if (Float.isFinite(y)) {
+                    lo = mid;
+                    surface = y;
+                } else hi = mid;
+            }
+            x = ax + (x - ax) * lo;
+            z = az + (z - az) * lo;
         }
-        return false;
+        if (redirect) {
+            st.startX = st.targetX;
+            st.startZ = st.targetZ;
+            st.redirectProgress = st.progress;
+        }
+        st.endX = x;
+        st.endZ = z;
+        st.endGroundY = surface;
+        st.targetYaw = yaw;
+        if (redirect) beginPath(in, st);
+        return true;
+    }
+
+    private float landing(FootInput in, double x, double z, float yaw, float seconds, double reach) {
+        double dx = plan.landingHipX - x, dz = plan.landingHipZ - z;
+        if (dx * dx + dz * dz > reach * reach) return Float.NaN;
+        float y = in.landingSampler == null ? in.surfaceSampler.sample(x, z)
+                : in.landingSampler.sample(x, z, seconds, yaw);
+        if (!Float.isFinite(y) || !Double.isFinite(in.rootY)) return y;
+        return candidate.all().reach(in, dx, dz, y, yaw) ? y : Float.NaN;
     }
 
     /** 换片或制动时，从当前在途位置走完余程，避免新相位在旧落点前突然拉直腿。 */

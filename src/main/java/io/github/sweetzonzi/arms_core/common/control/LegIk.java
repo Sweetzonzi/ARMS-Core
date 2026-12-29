@@ -36,11 +36,13 @@ final class LegIk {
         private final Vector3f tmpForward = new Vector3f();
         PhysicsSpace space;
         GroundProbe probe;
+        WalkSupport support;
         LocomotionMode mode;
         @Nullable MechaAnimPresenter presenter;
         float ground, range, dt, yaw, rootYaw, yawRate, dx, dz, walkPathScale, walkClimbRate;
         boolean plant, walking, travelling, acceptHeight, running;
         float steeringSpeed;
+        float terrainDelta;
 
         void begin(SubPart reference, PhysicsSpace space, GroundProbe probe, LocomotionMode mode,
                    float dt, float ground, float range, boolean plant, boolean walking,
@@ -48,6 +50,8 @@ final class LegIk {
                    float walkPathScale, float walkClimbRate,
                    boolean acceptHeight, float yaw) {
             height.begin();
+            support = null;
+            terrainDelta = 0;
             this.mode = mode;
             this.plant = plant;
             this.walking = walking;
@@ -103,8 +107,10 @@ final class LegIk {
     private final SubPart end;
     private final Vector3f tip;
     private final LocomotionAssembly.SupportShape shape;
+    final WalkSole sole;
     private final float radius;
-    private float footprintReach;
+    private float previousX, previousZ, previousFloor = Float.NaN;
+    private final com.jme3.math.Vector3f swingNormal = new com.jme3.math.Vector3f();
     private final Vector3f ankle = new Vector3f();
     private final LegHeight.Contact contact = new LegHeight.Contact();
     private final FootGaitCoordinator.LandingSampler landingSampler = this::samplePredictedWalkSurface;
@@ -142,13 +148,42 @@ final class LegIk {
     private IKStatus result;
 
     void setRestOffset(float x, float z) {
+        setRestOffset(x, Float.NaN, z);
+    }
+
+    void setRestOffset(float x, float y, float z) {
         hasRestOffset = Float.isFinite(x) && Float.isFinite(z);
         restOffsetX = hasRestOffset ? x : 0f;
         restOffsetZ = hasRestOffset ? z : 0f;
+        sole.restX = restOffsetX;
+        sole.restZ = restOffsetZ;
+        sole.restY = y;
+        sole.clear();
     }
 
     boolean isWalkRequested() {
         return walkRequested;
+    }
+
+    private final com.jme3.math.Transform actual = new com.jme3.math.Transform();
+    private final com.jme3.math.Vector3f actualTip = new com.jme3.math.Vector3f();
+    private float supportYaw;
+
+    void probe(WalkSupport support, boolean powered, float idleHeight) {
+        if (!hasRestOffset || !Float.isFinite(sole.restY)) return;
+        if (!(sole.length > 0)) {
+            var candidate = bindChain(false);
+            if (candidate == null) return;
+            sole.length = candidate.length();
+        }
+        end.body.getTransform(actual);
+        MyQuaternion.rotate(actual.getRotation(), actualTip.set(tip.x, tip.y, tip.z), actualTip);
+        actualTip.addLocal(actual.getTranslation());
+        var rot = actual.getRotation();
+        endWorldRotation.translationRotate(0, 0, 0, rot.getX(), rot.getY(), rot.getZ(), rot.getW());
+        float bottom = actual.getTranslation().y + shape.lowestY(endWorldRotation);
+        support.probe(sole, powered, actualTip.x, bottom, actualTip.z,
+                plantedContact || !powered, supportYaw, idleHeight + sole.restY);
     }
 
     @Nullable Frame currentFrame() {
@@ -190,7 +225,6 @@ final class LegIk {
         this.tip = tip;
         this.shape = shape;
         this.radius = shape.radius();
-        this.footprintReach = shape.footprintReach(false);
         if (shape.points().length == 8) {
             var neutral = bindChain(false);
             if (neutral != null) {
@@ -207,6 +241,8 @@ final class LegIk {
                         .then().distance(XZ, 0, 0).then().align(Y, Y).then().twist(Y, 0, 0).build();
             }
         }
+        sole = new WalkSole(shape, flatSole);
+        sole.hip = hipName();
     }
 
     /**
@@ -242,6 +278,8 @@ final class LegIk {
     }
 
     private void release() {
+        previousFloor = Float.NaN;
+        if (!sole.passive) sole.fixed = false;
         animatedStep = -1;
         weight = 0f;
         plantedContact = locked = false;
@@ -250,33 +288,41 @@ final class LegIk {
     }
 
     private float sampleWalkSurface(double x, double z) {
-        float range = Math.min(frame.range, chain.length());
-        float y = frame.probe.footPatchSurface(frame.space, (float) x, (float) z,
-                frame.ground, range, footprintReach, frame.dx, frame.dz);
-        frame.probe.snapshot(surface, x, y, z);
-        return y;
+        return sampleWalkSurface(x, z, frame.rootYaw);
+    }
+
+    private float sampleWalkSurface(double x, double z, float yaw) {
+        float base = Float.isFinite(sole.tread) ? sole.tread : frame.ground;
+        float y = frame.probe.sole(frame.space, sole, (float) x, (float) z, yaw,
+                base, chain.length(), chain.length(), surface);
+        surface.x = x;
+        surface.z = z;
+        if (!sole.reachable(frame, (float) x, y, (float) z, yaw)) surface.y = Float.NaN;
+        return surface.y;
     }
 
     private float samplePredictedWalkSurface(double x, double z, float remaining, float yaw) {
         float referenceGround = frame.predictedGroundY(remaining, chain.length());
-        return frame.probe.footPatchSurface(frame.space, (float) x, (float) z,
-                referenceGround, chain.length(), frame.ground, footprintReach, -(float) Math.sin(yaw), (float) Math.cos(yaw));
+        float y = frame.probe.sole(frame.space, sole, (float) x, (float) z, yaw,
+                referenceGround, chain.length(), chain.length(), null);
+        return sole.reachable(frame, (float) x, y, (float) z, yaw) ? y : Float.NaN;
     }
 
     private float sampleSwingFloor(double footX, double footZ) {
         float length = chain.length();
-        float under = frame.probe.footSurface(frame.space, (float) footX, (float) footZ,
-                frame.ground, length, frame.ground);
-        float vx = frame.walkVelocity.x, vz = frame.walkVelocity.z;
-        float hSpeed = (float) Math.hypot(vx, vz);
-        float dirX = hSpeed > 1e-4f ? vx / hSpeed : frame.dx;
-        float dirZ = hSpeed > 1e-4f ? vz / hSpeed : frame.dz;
-        float toeLead = Math.max(footprintReach, 0.12f * WalkSwingPlanner.scaleForLeg(length));
-        float ahead = frame.probe.footSurface(frame.space, (float) (footX + dirX * toeLead),
-                (float) (footZ + dirZ * toeLead), frame.ground, length, frame.ground);
-        if (!Float.isFinite(under)) return ahead;
-        if (!Float.isFinite(ahead)) return under;
-        return Math.max(under, ahead);
+        float yaw = Float.isFinite(supportYaw) ? supportYaw : frame.rootYaw;
+        float x = (float) footX, z = (float) footZ;
+        float under = frame.probe.sole(frame.space, sole, x, z, yaw, frame.ground, length, length, null);
+        if (!Float.isFinite(previousFloor)) return under;
+        float dx = x - previousX, dz = z - previousZ;
+        float d = frame.probe.sweepSole(frame.space, sole, previousX, previousFloor + GroundProbe.EPSILON,
+                previousZ, yaw, dx, dz, swingNormal);
+        if (!Float.isFinite(d)) return under;
+        float f = Math.min(1f, (d + GroundProbe.EPSILON) / (float) Math.hypot(dx, dz));
+        float edge = frame.probe.sole(frame.space, sole, previousX + dx * f, previousZ + dz * f,
+                yaw, frame.ground, length, length, null);
+        if (!Float.isFinite(edge)) return under;
+        return Float.isFinite(under) ? Math.max(under, edge) : edge;
     }
 
     void requestPose(Frame frame, boolean enabled) {
@@ -326,7 +372,6 @@ final class LegIk {
         // 锁脚的点目标也可能从伸直位跨越关节限位，允许多初值共享完整预算。
         if (mode == LocomotionMode.WALK) binding.setIterationBudget(rig.getSettings().getMaxIterations());
         twoLink = articulatedSole = false;
-        footprintReach = shape.footprintReach(false);
         // 伸展与折叠检测需要两段定长杆。带可写滑轨的链交给通用定位求解。
         if (count == 2 && nodes.get(binding.node(0)).getJoint().getWritable()
                 && nodes.get(binding.node(1)).getJoint().getWritable()) {
@@ -346,7 +391,6 @@ final class LegIk {
             }
         } else if (soleRules != null && mode == LocomotionMode.WALK) {
             articulatedSole = true;
-            footprintReach = shape.footprintReach(true);
             binding.reserve(soleRules);
         }
         if (mode == LocomotionMode.WALK && wheelRules != null) binding.reserve(wheelRules);
@@ -434,11 +478,13 @@ final class LegIk {
             return;
         }
         boolean planted = st.mode == FootGaitCoordinator.Mode.PLANTED;
-        if (planted && (surface.x != st.targetX || surface.z != st.targetZ || surface.y != st.targetGroundY))
-            sampleWalkSurface(st.targetX, st.targetZ);
+        if (planted && (surface.x != st.targetX || surface.z != st.targetZ || surface.y != st.targetGroundY
+                || st.heading() != frame.rootYaw)) sampleWalkSurface(st.targetX, st.targetZ, st.heading());
         boolean grounded = planted && st.support.lift == 0f && surface.valid()
                 && Math.abs(surface.y - st.targetGroundY) <= GroundProbe.EPSILON;
         plantedContact = grounded;
+        if (!grounded) sole.fixed = false;
+        supportYaw = st.heading();
         locked = grounded && st.support.weight == 1f && !st.support.limited;
         weight = blend(weight, true, frame.dt, planted ? FADE : WalkSwingPlanner.FADE_IN);
         targetY = (float) st.targetTipY;
@@ -460,7 +506,7 @@ final class LegIk {
             orientation.mul(soleFrame);
         } else if (grounded) {
             groundFrame(orientation, surface.normal, st.heading(), forward);
-            targetY = (float) st.targetGroundY + radius * surface.normal.y;
+            targetY = (float) st.targetGroundY + radius;
         }
         evaluate = grounded && !frame.travelling && frame.acceptHeight && jointWeight == 1f;
         if (weight == 0f) {
@@ -469,11 +515,10 @@ final class LegIk {
         }
         goalDx = (float) (st.targetX - frame.root.x);
         goalDz = (float) (st.targetZ - frame.root.z);
-        if (grounded) {
-            goalDx += radius * surface.normal.x;
-            goalDz += radius * surface.normal.z;
-        }
-        target.set(goalDx, (float) (targetY - frame.root.y), goalDz);
+        previousX = (float) st.targetX;
+        previousZ = (float) st.targetZ;
+        previousFloor = (float) (st.targetTipY - lastTipAboveSole);
+        target.set(goalDx, (float) (targetY - frame.root.y) - (grounded ? frame.terrainDelta : 0f), goalDz);
         if (weight < 1f || !evaluate) contact.clear();
         frame.rotation.transformInverse(target);
         if (weight < 1f || !(articulatedSole || grounded && wheelRules != null)) {
@@ -608,7 +653,8 @@ final class LegIk {
                 angularError = Math.max(angularError, measurement.requestedAngularViolation(i));
         }
         endWorldRotation.rotation(frame.rotation).mul(pose.global(binding.getEffector().getNode()));
-        solvedBottom = (float) frame.root.y + collisionShape.lowestY(endWorldRotation);
+        float rootY = (float) frame.root.y + (plantedContact ? frame.terrainDelta : 0);
+        solvedBottom = rootY + collisionShape.lowestY(endWorldRotation);
         pose.global(binding.getEffector().getNode()).transformPosition(tip, solved);
         frame.rotation.transform(solved);
         if (!evaluate || weight != 1f) return;
@@ -631,9 +677,9 @@ final class LegIk {
                     || mode == LocomotionMode.WALK && target.distanceSquared(chain.origin()) >= length * length;
             folded = Math.abs(knee - foldLimit) < FOLDED_TOLERANCE;
         }
-        float deltaY = (float) (targetY - frame.root.y - solved.y);
+        float deltaY = targetY - rootY - solved.y;
         if (articulatedSole && groups > 1) deltaY = targetY - solvedBottom;
-        contact.observe((float) frame.root.y, deltaY, extended, folded, length, targetY,
+        contact.observe(rootY, deltaY, extended, folded, length, targetY,
                 pivot.y, goalDx - pivot.x, goalDz - pivot.z);
         boolean rolling = mode == LocomotionMode.DRIVE && radius > 0f;
         if (rolling) frame.height.add(contact, length);

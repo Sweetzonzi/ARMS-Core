@@ -356,6 +356,7 @@ public final class MechaTelemetry {
                         + "|step_force_y=" + controller.getLastStepForce().y
                         + "|step_force_x=" + controller.getLastStepForce().x
                         + "|step_force_z=" + controller.getLastStepForce().z
+                        + controller.walkSupportTrace()
                         + "|ground_y=" + controller.getGroundY() + "|smooth_ground_y=" + controller.getSmoothGroundY()
                         + "|pre_probe_bottom_y=" + controller.getPreProbeBottomY()
                         + "|controller_bottom_y=" + controller.getControllerBottomY() + "|root_y=" + rootY

@@ -79,6 +79,11 @@ public class MechaCharacter extends PhysicsRigidBody {
     private final PhysicsLevel physicsLevel;
     private final MechaControlAttr controlAttr;
     private final GroundProbe groundProbe;
+    private final WalkSupport walkSupport = new WalkSupport();
+
+    /** 供服务端 debug record 使用，逐足记录足印、支点、挡墙、预报高程及越棱剩余时间。 */
+    public String walkSupportTrace() { return walkSupport.trace(walkTerrainDelta); }
+    private float walkTerrainDelta;
     private final java.util.IdentityHashMap<Object, HoverDrive.PartState> hoverPartStates = new java.util.IdentityHashMap<>();
     private final java.util.ArrayList<HoverDrive.PartState> hoverStateScratch = new java.util.ArrayList<>();
     private final java.util.ArrayList<SkimDriveAttr> skimAttrScratch = new java.util.ArrayList<>();
@@ -585,6 +590,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /** 出生和传送重置支撑历史，不能把跨越的距离当作物理速度。 */
     public void warp(Vector3f location) {
+        walkSupport.leave();
         resetFlight();
         landingSpeed = 0f;
         hasMotionBaseline = false;
@@ -656,7 +662,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     private float surfaceGradeAlong(float dirX, float dirZ) {
         if (!supported || deckSupport != null) return 0f;
         float gradX = 0f, gradZ = 0f;
-        if (stepProfile.active()) {
+        if (stepProfile.active() || followingSteps && walkSupport.enabled()) {
             gradX += stepDownhill.x;
             gradZ += stepDownhill.z;
         }
@@ -694,6 +700,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     void prepareLegs(LocomotionAssembly assembly, float dt, LocomotionMode mode, Gait gait,
                      boolean active, boolean standing, @Nullable MechaAnimPresenter presenter) {
         if (!assembly.hasFeet()) {
+            walkSupport.leave();
             legFrame.height.begin();
             idleFeet = false;
             return;
@@ -726,10 +733,29 @@ public class MechaCharacter extends PhysicsRigidBody {
         float walkPathScale = travelling ? getWalkPathScale() : 1f;
         float walkClimbRate = travelling ? walkClimbRate(legFrame.walkVelocity) : 0f;
         boolean acceptHeight = idleFeet || (!followingSteps && !trackingDriveStep());
-        legFrame.begin(enabled ? assembly.reference() : null, space, groundProbe, mode, dt, smoothGroundY,
+        boolean checkSoles = active && mode == LocomotionMode.WALK && bottomInitialized;
+        legFrame.begin(enabled || checkSoles ? assembly.reference() : null, space, groundProbe, mode, dt, smoothGroundY,
                 controlAttr.stepHeight(driving), driving || idleFeet, walking, presenter, travelling,
                 walkPathScale, walkClimbRate, acceptHeight, bodyYaw);
+        if (checkSoles) {
+            boolean continuing = supported && walkSupport.enabled() && !isBoosting();
+            float drop = Math.max(continuing ? GROUND_WINDOW_BELOW : STEP_RISE_MIN,
+                    (gravity * dt - velocity.y) * dt);
+            walkSupport.begin(legFrame, this, assembly.motion, controllerBottomY, drop, continuing,
+                    !isBoosting() && (continuing || velocity.y <= GROUNDED_VERTICAL_SNAP),
+                    drive != null && !drive.attrs().isEmpty(), controlAttr.stepHeight(false));
+            assembly.probeWalk(walkSupport);
+        } else walkSupport.leave();
         assembly.prepareFeet(legFrame, enabled);
+        if (enabled && walkSupport.enabled() && !jumpHeld) {
+            walkSupport.resolve();
+            if (walkSupport.count > 0 && walkSupport.deck == null) {
+                float delta = terrainDelta(dt, liftDistance(dt), getHSpeed());
+                if (delta != 0 && !bodyBlocked(assembly.motion, delta, velocity.x * dt, velocity.z * dt)) {
+                    legFrame.terrainDelta = delta;
+                }
+            }
+        }
     }
 
     /**
@@ -770,7 +796,9 @@ public class MechaCharacter extends PhysicsRigidBody {
             bottomInitialized = true;
         }
         // 台阶法向冲量本身能超过起身速度。只对超出已知上升速度的外部上抛立即释放支撑。
-        if (followingSteps && velocity.y > Math.max(SupportHeight.MAX_SPEED, driveStepVy) + GROUNDED_VERTICAL_SNAP) {
+        if (followingSteps && velocity.y > Math.max(SupportHeight.MAX_SPEED, driveStepVy) + GROUNDED_VERTICAL_SNAP
+                && (!walkSupport.enabled() || root.getPhysicsLocation(tmp1).y > lastMinRootY + GROUND_WINDOW_BELOW)) {
+            walkSupport.separate();
             releaseSupport();
         }
         walkWallX = walkWallZ = 0f;
@@ -788,7 +816,14 @@ public class MechaCharacter extends PhysicsRigidBody {
         List<WheelDrive.Leg> wheels = active && driving && canDrive && wheelInput != null
                 ? wheelInput.assembly.poweredWheels(comStart, wheelInput.forward) : List.of();
         boolean powered = canDrive && (wheelInput == null || !wheels.isEmpty());
-        prepareSteps(adapt && powered, driving, stepHeight, rootY);
+        if (!walkSupport.enabled()) prepareSteps(adapt && powered, driving, stepHeight, rootY);
+        else {
+            resetDriveContact();
+            stepProfile.clear();
+            descentEdge = null;
+            stepRim = null;
+            lowerTreadY = Float.NaN;
+        }
         boolean activeSkim = active && skimming && canDrive && riding == null
                 && skimInput != null && !skimInput.parts().isEmpty() && skimInput.maxRange() > 0f
                 && (!skimInput.inWater() || skimInput.hasUnderwaterLift());
@@ -810,6 +845,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         tractionLegCount = 0;
         lastAppliedForce.zero();
         lastStepForce.zero();
+        walkTerrainDelta = 0f;
         lastEffectiveLoad = 0;
         steppedUpThisStep = false;
         lastStepTopY = Float.NaN;
@@ -831,8 +867,9 @@ public class MechaCharacter extends PhysicsRigidBody {
 
         if (adapt && (supported || trackingDriveStep()) && deckSupport == null) {
             if (supported && !Float.isFinite(smoothGroundY)) smoothGroundY = groundY;
-            var rise = tryStepUp(dt, motion, stepHeight, powered);
+            var rise = walkSupport.enabled() ? null : tryStepUp(dt, motion, stepHeight, powered);
             if (driving) driveSteps(dt, motion, rootY, rise);
+            else if (walkSupport.enabled()) followSoles(dt, motion);
             else followSteps(dt, motion, stepHeight, rise);
             // 整机质心提供水平行程上限。步行时探针跟随根刚体，只有根也能在本步越过立面才换层。
             if (rise != null && -velocity.dot(faceNormal) * dt >= rise.normalGap()
@@ -873,6 +910,24 @@ public class MechaCharacter extends PhysicsRigidBody {
                 }
             }
             float target = natural + legHeightOffset;
+            if (walkSupport.enabled() && deckSupport == null) {
+                float previous = minRootHeightValid ? minRootHeight : actualRootHeight;
+                float speed = (float) Math.hypot(velocity.x, velocity.z);
+                float travel = speed * MAX_WALK_SLOPE_GRADE;
+                var heights = walkSupport.heights;
+                float world = smoothGroundY + target;
+                float h = heights.project(world, smoothGroundY + previous, travel + SupportHeight.MAX_SPEED,
+                        travel, velocity.y, gravity);
+                if (Float.isFinite(h) && Math.abs(h - world) > GroundProbe.EPSILON) {
+                    target = h - smoothGroundY;
+                    legHeightOffset = target - natural;
+                }
+                float rise = target - actualRootHeight;
+                if (rise > GroundProbe.EPSILON && bodyBlocked(motion, rise, 0, 0)) {
+                    target = actualRootHeight;
+                    minRootHeight = Math.min(minRootHeight, actualRootHeight);
+                }
+            }
             if (driveExtension > GroundProbe.EPSILON) target = Math.max(minRootHeight, target);
             minRootHeight = minRootHeightValid || trackingDriveStep()
                     ? SupportHeight.advance(minRootHeight, target, actualRootHeight, gravity, dt)
@@ -891,6 +946,54 @@ public class MechaCharacter extends PhysicsRigidBody {
         // 只更新物理线程读口，跨线程样本等求解完成后再发布。
         setPhysicsLocation(center);
         setLinearVelocity(motion.velocity(velocity));
+    }
+
+    private float liftDistance(float dt) {
+        float lift = 0;
+        if (driveInput != null && mass > 0 && gravity > 0) {
+            var legs = driveInput.attrs();
+            for (int i = 0; i < legs.size(); i++) lift += legs.get(i).liftPower();
+            lift *= dt / (mass * gravity);
+        }
+        return lift;
+    }
+
+    private float terrainDelta(float dt, float lift, float speed) {
+        float desired = walkSupport.terrain - smoothGroundY;
+        if (Math.abs(desired) <= GroundProbe.EPSILON && Math.abs(walkSupport.ground - smoothGroundY) <= GroundProbe.EPSILON) return 0;
+        float travel = MAX_WALK_SLOPE_GRADE * stepTravel;
+        float up = gravity > 0 ? Math.min(Math.max(travel, lift), lift + speed * speed / (2 * gravity)) : travel;
+        float down = Math.max(travel, Math.max(0, gravity * dt - velocity.y) * dt);
+        return Math.clamp(desired, -down, up);
+    }
+
+    /** 静态踏面只结算实际执行的升高。先用驱动腿抬升功率，再扣除不足的水平动能。 */
+    private void followSoles(float dt, AssemblyMotion motion) {
+        if (walkSupport.wall.lengthSquared() > 0f) stopAtWall(motion, walkSupport.wall);
+        stepDownhill.zero();
+        float speed = (float) Math.hypot(velocity.x, velocity.z);
+        float lift = liftDistance(dt);
+        float delta = terrainDelta(dt, lift, speed);
+        if (delta == 0 && Math.abs(groundY - smoothGroundY) <= GroundProbe.EPSILON) smoothGroundY = groundY;
+        if (delta != 0 && !bodyBlocked(motion, delta, velocity.x * dt, velocity.z * dt)) {
+            motion.translateY(delta);
+            comStart.y += delta;
+            smoothGroundY += delta;
+            walkTerrainDelta = delta;
+            if (speed > EPSILON && stepTravel > EPSILON) {
+                float slope = Math.clamp(delta / stepTravel, -MAX_WALK_SLOPE_GRADE, MAX_WALK_SLOPE_GRADE);
+                stepDownhill.set(-velocity.x * slope / speed, 0f, -velocity.z * slope / speed);
+            }
+            if (delta > lift && speed > EPSILON) {
+                float remaining = (float) Math.sqrt(Math.max(0, speed * speed - 2 * gravity * (delta - lift)));
+                float scale = remaining / speed - 1;
+                float dx = velocity.x * scale, dz = velocity.z * scale;
+                motion.accelerate(dx, 0, dz);
+                velocity.addLocal(dx, 0, dz);
+                lastStepForce.set(dx, 0, dz).multLocal(mass / dt);
+            }
+        }
+        followingSteps = walkTerrainDelta != 0 || Math.abs(groundY - smoothGroundY) > STEP_RISE_TOLERANCE;
     }
 
     private void resetStepProfile() {
@@ -1179,6 +1282,27 @@ public class MechaCharacter extends PhysicsRigidBody {
             groundProbeState.gap = gap;
             groundProbeState.normalY = normal.y;
             groundProbeState.approach = approach;
+        }
+        if (walkSupport.enabled() && riding == null) {
+            walkSupport.resolve();
+            deckSupport = walkSupport.deck;
+            deckVelocity.zero();
+            if (deckSupport != null) GroundProbe.deckVelocity(deckSupport, walkSupport.deckX, walkSupport.ground,
+                    walkSupport.deckZ, deckVelocity, tmp4);
+            if (walkSupport.count == 0) {
+                groundProbeState.path = "walk_unsupported";
+                finishGroundSample(mayHold, Float.NaN, Float.POSITIVE_INFINITY);
+            } else {
+                boolean common = deckSupport == null && walkSupport.commonPlane(space, groundProbe, center, best,
+                        querySole, groundNormal);
+                float y = walkSupport.ground;
+                groundProbeState.path = common ? "walk_plane" : "walk_soles";
+                if (!common) groundNormal.set(walkSupport.normal);
+                groundProbeState.gap = querySole - y;
+                groundProbeState.normalY = groundNormal.y;
+                finishGroundSample(mayHold, y, querySole - y);
+            }
+            return;
         }
         if (stepRim != null) {
             if (deckSupport == null && best > STEP_RISE_TOLERANCE
@@ -1625,9 +1749,15 @@ public class MechaCharacter extends PhysicsRigidBody {
         walkWallX = faceNormal.x;
         walkWallZ = faceNormal.z;
         if (bodyBlocked(motion, 0f, dx * advance, dz * advance)) return;
-        float into = velocity.x * faceNormal.x + velocity.z * faceNormal.z;
+        stopAtWall(motion, faceNormal);
+    }
+
+    private void stopAtWall(AssemblyMotion motion, Vector3f normal) {
+        walkWallX = normal.x;
+        walkWallZ = normal.z;
+        float into = velocity.x * normal.x + velocity.z * normal.z;
         if (into >= 0f) return;
-        float dvx = -into * faceNormal.x, dvz = -into * faceNormal.z;
+        float dvx = -into * normal.x, dvz = -into * normal.z;
         motion.accelerate(dvx, 0f, dvz);
         velocity.x += dvx;
         velocity.z += dvz;
@@ -1782,6 +1912,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                 velocity.y += dv;
                 launched = true;
                 groundProbeState.decision = "jump_release";
+                walkSupport.separate();
                 releaseSupport();
                 jumpBoostRemainingS = MechaJumpAttr.T_BOOST_MAX;
             }

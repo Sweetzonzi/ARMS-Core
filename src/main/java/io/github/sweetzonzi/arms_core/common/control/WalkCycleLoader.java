@@ -17,7 +17,6 @@ import io.github.sweetzonzi.machine_max.common.mech.subsystem.AssemblyIK;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
-import org.joml.Vector2f;
 import org.joml.Vector3f;
 
 import java.util.ArrayList;
@@ -99,7 +98,7 @@ final class WalkCycleLoader {
     }
 
     /** 加载期从 {@code idle}（缺失时回退绑定零姿态）导出的静立站位与最低鞋底高度。 */
-    record IdleStand(Map<String, Vector2f> restOffsets, float lowestSoleY) {
+    record IdleStand(Map<String, Vector3f> restOffsets, float lowestSoleY) {
         static final IdleStand EMPTY = new IdleStand(Map.of(), Float.NaN);
     }
 
@@ -148,7 +147,7 @@ final class WalkCycleLoader {
         var rotation = new org.joml.Quaternionf(r.getX(), r.getY(), r.getZ(), r.getW());
         var tip = new Vector3f();
         BiFunction<SubPart, String, KeyAnimData> pose = this::localAtZero;
-        var result = new HashMap<String, Vector2f>();
+        var result = new HashMap<String, Vector3f>();
         float lowest = Float.POSITIVE_INFINITY;
         for (var leg : legs) {
             transform.rotation(rotation);
@@ -156,7 +155,7 @@ final class WalkCycleLoader {
             if (dynamic || !transform.isFinite()) return null;
             leg.ik.transformTip(transform, tip);
             if (!tip.isFinite()) return null;
-            result.put(leg.ik.hipName(), new Vector2f(tip.x, tip.z));
+            result.put(leg.ik.hipName(), new Vector3f(tip.x, leg.ik.supportShape().lowestY(transform), tip.z));
             for (var shape : leg.shapes) lowest = Math.min(lowest, shape.lowestY(transform));
         }
         return new IdleStand(Map.copyOf(result), Float.isFinite(lowest) ? lowest : Float.NaN);
@@ -166,14 +165,14 @@ final class WalkCycleLoader {
         var transform = new Matrix4f();
         var tip = new Vector3f();
         BiFunction<SubPart, String, KeyAnimData> neutral = (n, b) -> null;
-        var result = new HashMap<String, Vector2f>();
+        var result = new HashMap<String, Vector3f>();
         float lowest = Float.POSITIVE_INFINITY;
         for (var leg : legs) {
             transform.identity();
             leg.chain.composeAnimation(transform, neutral);
             if (!transform.isFinite()) continue;
             leg.ik.transformTip(transform, tip);
-            if (tip.isFinite()) result.put(leg.ik.hipName(), new Vector2f(tip.x, tip.z));
+            if (tip.isFinite()) result.put(leg.ik.hipName(), new Vector3f(tip.x, leg.ik.supportShape().lowestY(transform), tip.z));
             for (var shape : leg.shapes) lowest = Math.min(lowest, shape.lowestY(transform));
         }
         return new IdleStand(Map.copyOf(result), Float.isFinite(lowest) ? lowest : Float.NaN);

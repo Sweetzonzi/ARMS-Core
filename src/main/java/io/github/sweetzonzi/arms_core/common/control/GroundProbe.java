@@ -33,6 +33,11 @@ final class GroundProbe {
     /** Bullet 的最短扫程为 0.4 m，给浮点取整留出余量。 */
     static final float MIN_SWEEP = 0.401f;
     private static final float NORMAL_THRESHOLD = 0.35f;
+
+    /** 圆弧与台阶棱相切但法线不足以承重时，到圆弧外缘的最大水平距离。 */
+    static float rimClearance(float radius) {
+        return EPSILON + radius * (1f - (float) Math.sqrt(1f - NORMAL_THRESHOLD * NORMAL_THRESHOLD));
+    }
     private static final float PROBE_HEIGHT = 0.16f;
     private static final float PROBE_HALF = PROBE_HEIGHT * 0.5f;
     private static final Quaternion IDENTITY = new Quaternion();
@@ -70,14 +75,111 @@ final class GroundProbe {
     private final Vector3f footNormal = new Vector3f();
     private final Vector3f centerNormal = new Vector3f(), frontNormal = new Vector3f();
     private final Vector3f rollingNormal = new Vector3f();
+    private final Transform footFrom = new Transform(), footTo = new Transform();
+    private final Vector3f sweepNormal = new Vector3f();
+
+    /** 只查询静态地形，供摆动轨迹和落点候选使用。 */
+    float sole(PhysicsSpace space, WalkSole sole, float x, float z, float yaw,
+               float base, float above, float below, Surface output) {
+        return sole(space, sole, x, z, yaw, base, above, below, output, null, null);
+    }
+
+    /** 从高处落下整个足印。首次碰到的遮挡不可站立时，拒绝下层命中。 */
+    float sole(PhysicsSpace space, WalkSole sole, float x, float z, float yaw,
+               float base, float above, float below, Surface output,
+               @Nullable PhysicsRigidBody owner, @Nullable AssemblyMotion motion) {
+        sole.orient(yaw);
+        float top = base + above + START_CLEARANCE;
+        float length = Math.max(MIN_SWEEP, above + below + 2 * START_CLEARANCE);
+        footFrom.setRotation(sole.rotation);
+        footFrom.getTranslation().set(x, top + sole.halfHeight, z);
+        footTo.setRotation(sole.rotation);
+        footTo.getTranslation().set(x, top + sole.halfHeight - length, z);
+        results.clear();
+        space.sweepTest(sole.shape, footFrom, footTo, results, 0f);
+        float best = Float.POSITIVE_INFINITY;
+        PhysicsRigidBody deck = null;
+        footNormal.zero();
+        for (int i = 0; i < results.size(); i++) {
+            var hit = results.get(i);
+            var body = hit.getCollisionObject();
+            if (!body.isContactResponse()) continue;
+            boolean terrain = body.getCollisionGroup() == CollisionGroups.TERRAIN;
+            if (!terrain && (owner == null || body == owner || motion.contains(body)
+                    || !validSurface(owner, body, null))) continue;
+            float f = hit.getHitFraction();
+            if (!(f >= 0 && f <= best)) continue;
+            hit.getHitNormalLocal(sweepNormal);
+            if (f == best && sweepNormal.y <= footNormal.y) continue;
+            best = f;
+            deck = terrain ? null : (PhysicsRigidBody) body;
+            footNormal.set(sweepNormal);
+        }
+        float floor = top - best * length;
+        if (output != null) {
+            output.rimX = footNormal.x;
+            output.rimZ = footNormal.z;
+        }
+        if (floor > base + EPSILON || best == 0f || !(footNormal.y >= NORMAL_THRESHOLD)) {
+            float roof = underside(space, x, z, base, top + 2f * sole.halfHeight);
+            if (Float.isFinite(roof)) {
+                // 长腿的探测起点可能高于顶板。把整个形状放回板底以下，保持下方查询范围。
+                float available = roof - base - 2f * sole.halfHeight - START_CLEARANCE - EPSILON;
+                if (available >= 0f && available < above) {
+                    return sole(space, sole, x, z, yaw, base, available, below, output, owner, motion);
+                }
+                floor = Float.NaN;
+            }
+        }
+        if (!(footNormal.y >= NORMAL_THRESHOLD) || floor < base - below - EPSILON || floor > base + above + EPSILON) {
+            floor = Float.NaN;
+        }
+        if (output != null) {
+            output.set(x, floor, z, footNormal);
+            output.deck = deck;
+        }
+        return floor;
+    }
+
+    /** 沿水平线段扫过足部，返回到首个迎面立面的距离。延长短扫程只为物理引擎，超出端点的命中无效。 */
+    float sweepSole(PhysicsSpace space, WalkSole sole, float x, float y, float z, float yaw,
+                    float dx, float dz, Vector3f normal) {
+        float distance = (float) Math.hypot(dx, dz);
+        if (!(distance > 0)) return Float.POSITIVE_INFINITY;
+        float length = Math.max(distance, MIN_SWEEP);
+        sole.orient(yaw);
+        footFrom.setRotation(sole.rotation);
+        footTo.setRotation(sole.rotation);
+        footFrom.getTranslation().set(x, y + sole.halfHeight, z);
+        footTo.getTranslation().set(x + dx * length / distance, y + sole.halfHeight, z + dz * length / distance);
+        results.clear();
+        space.sweepTest(sole.shape, footFrom, footTo, results, 0f);
+        float best = Float.POSITIVE_INFINITY;
+        for (int i = 0; i < results.size(); i++) {
+            var hit = results.get(i);
+            var body = hit.getCollisionObject();
+            float d = hit.getHitFraction() * length;
+            if (body.getCollisionGroup() != CollisionGroups.TERRAIN || !body.isContactResponse()
+                    || !(d >= 0f && d < best && d <= distance)) continue;
+            hit.getHitNormalLocal(sweepNormal);
+            if (sweepNormal.x * dx + sweepNormal.z * dz >= 0f) continue;
+            best = d;
+            normal.set(sweepNormal.x, 0, sweepNormal.z);
+        }
+        if (Float.isFinite(best)) normal.divideLocal(normal.length());
+        return best;
+    }
 
     /** 同一个采样点的高程、外法线和有效性。每条腿持有一份，后续探测不会覆盖它。 */
     static final class Surface {
         double x, z;
+        float rimX, rimZ;
+        PhysicsRigidBody deck;
         float y = Float.NaN;
         final org.joml.Vector3f normal = new org.joml.Vector3f();
 
         void set(double x, float y, double z, Vector3f n) {
+            deck = null;
             this.x = x;
             this.y = y;
             this.z = z;
@@ -340,14 +442,22 @@ final class GroundProbe {
 
     /** 从脚底反查。如果先碰到悬空台面的底面，脚底在台面下方的空隙里。 */
     private boolean hasUnderside(PhysicsSpace space, Vector3f center, float soleY, float topY) {
-        var from = new Vector3f(center.x, soleY, center.z);
-        var to = new Vector3f(center.x, topY, center.z);
-        for (var hit : space.rayTest(from, to, undersideHits)) {
+        return Float.isFinite(underside(space, center.x, center.z, soleY, topY));
+    }
+
+    private final Vector3f roofFrom = new Vector3f(), roofTo = new Vector3f();
+
+    private float underside(PhysicsSpace space, float x, float z, float soleY, float topY) {
+        roofFrom.set(x, soleY, z);
+        roofTo.set(x, topY, z);
+        for (var hit : space.rayTest(roofFrom, roofTo, undersideHits)) {
             var body = hit.getCollisionObject();
             if (body.getCollisionGroup() == CollisionGroups.TERRAIN && body.isContactResponse()
-                    && hit.getHitNormalLocal(null).y < 0f) return true;
+                    && hit.getHitNormalLocal(sweepNormal).y < 0f) {
+                return soleY + hit.getHitFraction() * (topY - soleY);
+            }
         }
-        return false;
+        return Float.NaN;
     }
 
     /**
@@ -426,11 +536,14 @@ final class GroundProbe {
 
     private static Hit surface(float gap, float y, Vector3f normal, PhysicsRigidBody deck, float x, float z) {
         var velocity = new Vector3f();
-        if (deck != null && deck.isDynamic()) {
-            Vector3f arm = deck.getPhysicsLocation(new Vector3f()).negateLocal().addLocal(x, y, z);
-            deck.getAngularVelocity(velocity).crossLocal(arm.x, arm.y, arm.z)
-                    .addLocal(deck.getLinearVelocity(new Vector3f()));
-        }
+        if (deck != null) deckVelocity(deck, x, y, z, velocity, new Vector3f());
         return new Hit(gap, y, normal, deck, velocity);
+    }
+
+    static void deckVelocity(PhysicsRigidBody deck, float x, float y, float z, Vector3f velocity, Vector3f tmp) {
+        velocity.zero();
+        if (!deck.isDynamic() && !deck.isKinematic()) return;
+        deck.getPhysicsLocation(tmp).negateLocal().addLocal(x, y, z);
+        deck.getAngularVelocity(velocity).crossLocal(tmp.x, tmp.y, tmp.z).addLocal(deck.getLinearVelocity(tmp));
     }
 }

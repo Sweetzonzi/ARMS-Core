@@ -337,7 +337,7 @@ public final class LocomotionAssembly {
             clearGait();
             for (var foot : walkFeet) {
                 var rest = data.idleStand().restOffsets().get(foot.ik.hipName());
-                if (rest != null) foot.ik.setRestOffset(rest.x, rest.y);
+                if (rest != null) foot.ik.setRestOffset(rest.x, rest.y, rest.z);
                 else foot.ik.setRestOffset(Float.NaN, Float.NaN);
             }
             walkBinding = binding;
@@ -560,6 +560,19 @@ public final class LocomotionAssembly {
 
     boolean hasFeet() { return !walkFeet.isEmpty() || !driveFeet.isEmpty(); }
 
+    /** 物理线程先查脚下几何。即使处于空中且本步完全不请求 IK，也可以捕获踏面。 */
+    void probeWalk(WalkSupport support) {
+        for (int i = 0; i < walkFeet.size(); i++) {
+            var foot = walkFeet.get(i);
+            var node = foot.support.node;
+            if (!node.connected || !foot.support.hitBox.isActive()) {
+                foot.ik.sole.clear();
+                continue;
+            }
+            foot.ik.probe(support, node.powered, -walkBinding.gait.idleStand().lowestSoleY());
+        }
+    }
+
     WalkTrajectory walkTrajectory() { return footGait.plan.trajectory(); }
 
     void prepareFeet(LegIk.Frame frame, boolean enabled) {
@@ -608,6 +621,7 @@ public final class LocomotionAssembly {
             plan.pivotOffset(pivotOffsetFromRoot.x, pivotOffsetFromRoot.z);
         }
         footGait.prepare(walkInputs, frame.dt);
+        if (frame.support != null) frame.support.forecast(plan);
         var schedule = footGait.scheduler;
         if (frame.presenter != null && frame.walkCycle() != null && schedule.enabled()) {
             frame.presenter.sampleWalk(schedule.pose.phase(), schedule.samples(), schedule.pose.rate());
@@ -634,7 +648,10 @@ public final class LocomotionAssembly {
                 footprintRequested = false;
             }
             for (int i = 0; i < feet.size(); i++) {
-                feet.get(i).ik.applyWalkState(rig, footGait.state(i));
+                var ik = feet.get(i).ik;
+                var state = footGait.state(i);
+                ik.applyWalkState(rig, state);
+                if (frame.support != null) frame.support.constrain(ik.sole, footGait.plan, walkInputs.get(i), state);
             }
             return;
         }
