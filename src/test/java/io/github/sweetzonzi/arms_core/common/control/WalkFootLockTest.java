@@ -128,7 +128,7 @@ class WalkFootLockTest {
         var contact = st.support;
         st.endX = st.targetX;
         st.endZ = st.targetZ;
-        contact.begin(plan, foot, st, 0.85);
+        contact.begin(plan, st, 0.85);
         assertEquals(0.5, contact.lockWeight(0.90), 1e-5);
         assertEquals(1, contact.lockWeight(1.00));
         assertEquals(0.5, contact.lockWeight(1.30), 1e-5);
@@ -202,13 +202,33 @@ class WalkFootLockTest {
             plan.rhythm(clip, null, time, 1, 1, true, false, DT);
             foot.animX = x + c * foot.restX - s * (1.3 - time);
             foot.animZ = z + s * foot.restX + c * (1.3 - time);
-            if (i == 0) st.support.begin(plan, foot, st, 0);
+            if (i == 0) st.support.begin(plan, st, 0);
             st.support.apply(plan, foot, st, time);
             if (i == 5 || i == 45) assertTrue(st.support.weight > 0 && st.support.weight < 1);
             if (i == 25) assertEquals(1, st.support.weight);
             assertEquals(foot.restX, st.targetX, 1e-6);
             assertEquals(1.1, st.targetZ, 1e-6);
         }
+    }
+
+    @Test
+    void inheritedSupportStaysReachableWhileWaitingForAnotherLeg() {
+        var foot = feet.getFirst();
+        var st = gait.state(0);
+        var plan = gait.plan;
+        var clip = cycle(0.5f, 0.5f);
+        FootGaitCoordinator.plantAt(st, foot.restX, 0, 0, 0, 0);
+        plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
+        plan.rhythm(clip, null, 0, 1, 1, true, false, DT);
+        double reach = foot.chainLength * WalkSwingPlanner.MAX_REACH_RATIO;
+        double horizontal = Math.sqrt(reach * reach - foot.hipY * foot.hipY);
+        for (int i = 0; i <= 120; i++) {
+            foot.hipZ = 0.01 * i;
+            st.support.apply(plan, foot, st, foot.hipZ);
+            assertEquals(Math.max(0, foot.hipZ - horizontal), st.targetZ, 1e-6);
+            assertEquals(foot.hipZ > horizontal, st.support.limited);
+        }
+        assertEquals(0, st.targetGroundY);
     }
 
     @Test
@@ -226,9 +246,15 @@ class WalkFootLockTest {
         plan.rhythm(clip, null, 0, 1, 1, true, false, DT);
         FootGaitCoordinator.plantAt(st, foot.restX, 0, 0, 0, 0);
         st.endX = st.targetX;
-        st.support.begin(plan, foot, st, 0);
+        st.support.begin(plan, st, 0);
         st.support.apply(plan, foot, st, 0.25);
         foot.animZ = 0.1;
+        st.support.apply(plan, foot, st, 0.45);
+        assertFalse(st.support.limited);
+        assertEquals(0, st.targetZ);
+        // 踏面未换时，只有真实伸展超限才需要移动支点。
+        double reach = foot.chainLength * WalkSwingPlanner.MAX_REACH_RATIO;
+        foot.hipZ = Math.sqrt(reach * reach - foot.hipY * foot.hipY) + 0.05;
         for (float surface : new float[]{Float.NaN, -0.5f, 0.5f}) {
             foot.surfaceSampler = (x, z) -> z > 0 ? surface : 0;
             st.support.apply(plan, foot, st, 0.45);
@@ -238,8 +264,8 @@ class WalkFootLockTest {
         }
         foot.surfaceSampler = (x, z) -> 0;
         st.support.apply(plan, foot, st, 0.45);
-        assertFalse(st.support.limited);
-        assertTrue(st.targetZ > 0 && st.targetZ < 0.1);
+        assertTrue(st.support.limited);
+        assertEquals(0.05, st.targetZ, 1e-6);
     }
 
     @Test

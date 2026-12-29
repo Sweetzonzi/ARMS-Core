@@ -116,7 +116,7 @@ class WalkPredictionTest {
     }
 
     @Test
-    void changingStrideOnlyScalesExcursionFromSupportCenter() {
+    void changingStrideScalesExcursionAboutTheActualStepChord() {
         var leg = feet.getFirst();
         leg.chainLength = 3;
         leg.hipY = 1;
@@ -141,7 +141,7 @@ class WalkPredictionTest {
         assertEquals(0.5, st.progress, 1e-5);
         assertEquals(1, -st.centerZ, 1e-5);
         assertEquals(1.5, st.strideScale, 1e-5);
-        assertEquals(1 + 0.2 * st.strideScale, st.targetZ - leg.hipZ, 1e-5);
+        assertEquals((st.startZ + st.endZ) / 2 + 0.2 * st.strideScale, st.targetZ, 1e-5);
     }
 
     @Test

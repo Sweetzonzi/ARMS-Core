@@ -120,9 +120,10 @@ final class LegIk {
     private final Vector3f forward = new Vector3f();
     private final Quaternionf basis = new Quaternionf(), orientation = new Quaternionf();
     private final Quaternionf flatSole = new Quaternionf(), animatedSole = new Quaternionf();
+    private final Quaternionf swingSole = new Quaternionf();
+    private long animatedStep = -1;
     private final IKConstraints wheelRules;
     private static final Vector3f UP = new Vector3f(0, 1, 0);
-    private static final IKConstraints SWING = IKConstraints.builder().position().then().rotation().build();
     private IKConstraints soleRules;
     private final Quaternionf soleFrame = new Quaternionf();
     private int prefix, groups;
@@ -241,6 +242,7 @@ final class LegIk {
     }
 
     private void release() {
+        animatedStep = -1;
         weight = 0f;
         plantedContact = locked = false;
         contact.clear();
@@ -440,14 +442,20 @@ final class LegIk {
         locked = grounded && st.support.weight == 1f && !st.support.limited;
         weight = blend(weight, true, frame.dt, planted ? FADE : WalkSwingPlanner.FADE_IN);
         targetY = (float) st.targetTipY;
-        // 原地转步没有行进片提供足尖滚转。全程用足底最低点定义抬脚高度，
-        // 踝部朝向让步时仍能守住摆动轨迹的净空。
-        boolean levelSwing = articulatedSole && !grounded && !st.travel && weight == 1f;
-        if (levelSwing) {
-            targetY -= lastTipAboveSole;
-            groundFrame(orientation, UP, st.heading(), forward);
-        } else if (articulatedSole && !grounded) {
-            soleOrientation(orientation, flatSole, animatedSole, st.heading(), planted ? 0f : st.progress);
+        if (planted) animatedStep = -1;
+        if (articulatedSole && !grounded) {
+            float heading = st.heading();
+            if (!planted && st.travel && st.track != null) {
+                soleOrientation(orientation, flatSole, animatedSole, heading, st.progress);
+                // 只保存相对于本脚落向的滚转。收步重新从零计进度，不能在交接时立刻压平脚掌。
+                swingSole.rotationY(heading - (float) Math.PI).mul(orientation);
+                animatedStep = st.sequence;
+            } else if (!planted && animatedStep == st.sequence) {
+                finishSole(orientation, flatSole, swingSole, heading, st.progress);
+            } else {
+                // 原地转步没有行进片提供足尖滚转。
+                orientation.rotationY((float) Math.PI - heading).mul(flatSole);
+            }
             targetY += soleGap(orientation) - lastTipAboveSole;
             orientation.mul(soleFrame);
         } else if (grounded) {
@@ -473,7 +481,9 @@ final class LegIk {
             return;
         }
         frame.rotation.conjugate(basis).mul(orientation, orientation);
-        rig.submit(binding, articulatedSole ? (grounded || levelSwing ? soleRules : SWING) : wheelRules, target, orientation);
+        // 独立脚掌的挂点在底面中心。摆动时目标平面随原片倾斜，落地时与踏面重合。
+        // 全程先守住该平面的最低投影，避免踝角受限时中心到位、脚尖却穿过目标面。
+        rig.submit(binding, articulatedSole ? soleRules : wheelRules, target, orientation);
     }
 
     /** 取锁脚前向在踏面上的投影，B 的 +Y 沿外法线。 */
@@ -505,6 +515,11 @@ final class LegIk {
     static void soleOrientation(Quaternionf dest, Quaternionf flat, Quaternionf animated, float heading, float progress) {
         float swing = (float) Math.sin(Math.PI * progress);
         dest.rotationY((float) Math.PI - heading).mul(flat).slerp(animated, swing * swing);
+    }
+
+    /** 退出片段后沿本步余程放平脚掌。偏航仍由本腿轨迹决定。 */
+    static void finishSole(Quaternionf dest, Quaternionf flat, Quaternionf from, float heading, float progress) {
+        dest.set(from).slerp(flat, FootGaitCoordinator.smoothstep(progress)).rotateLocalY((float) Math.PI - heading);
     }
 
     private float soleGap(Quaternionf rotation) {

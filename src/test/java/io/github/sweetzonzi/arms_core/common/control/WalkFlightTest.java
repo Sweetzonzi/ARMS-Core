@@ -72,6 +72,13 @@ class WalkFlightTest {
         assertEquals(Math.sqrt(1.5), p.rate(), 1e-5);
     }
 
+    // 从相位 0.3 走到 1.0，根前进 2.1 m，足端在模型内再前移 0.3 m。
+    // 实际落点在 2.7 m，多出的 0.3 m 在整段平滑分配。
+    private static double swingZ(double phase) {
+        double u = (phase - 0.3) / 0.7;
+        return 3 * (phase - 0.3) + 0.3 - Math.min(phase, 1 - phase) + 0.3 * u * u * (3 - 2 * u);
+    }
+
     @Test
     void onlyShortensTheLockAndKeepsTheOriginalSwingAndTouchEvents() {
         frame(0);
@@ -98,8 +105,8 @@ class WalkFlightTest {
             frame(i * 0.01f);
             gait.advance(feet, 0.01f, 0);
             if (i == 40) {
-                // 此时落点连线已越过髋，原片仍在后蹬。即使两脚相对净空为零也应保留该姿态。
-                assertEquals(in.animZ, st.targetZ, 1e-5);
+                // 水平运动从支点出发，仍保留原片的后蹬与双脚腾空高度。
+                assertEquals(swingZ(0.6), st.targetZ, 1e-5);
                 assertEquals(in.animY, st.targetTipY, 1e-5);
             }
             if (i == 75) {
@@ -118,8 +125,7 @@ class WalkFlightTest {
         }
     }
 
-    @Test
-    void leavingAnInsideSupportStartsExactlyWhereTheFootWasPlanted() {
+    private FootGaitCoordinator.FootState insideSupport() {
         var feet = List.of(in);
         for (int i = 0; i <= 10; i++) {
             frame(i * 0.01f);
@@ -129,12 +135,79 @@ class WalkFlightTest {
             if (i == 10) gait.state(0).targetX = 0.1;
             gait.advance(feet, 0.01f, 0);
         }
+        return gait.state(0);
+    }
+
+    @Test
+    void losingClockDuringTouchdownPreservesClearanceAndFinishesLanding() {
+        var feet = List.of(in);
+        for (int i = 0; i <= 72; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+        }
         var st = gait.state(0);
+        assertEquals(PLANTED, st.mode);
+        double z = st.targetZ, y = st.targetTipY;
+        assertTrue(y > 0);
+        // 这只脚已经在收步站位，调度器应让它完成着地，不另选一步。
+        in.restZ = z;
+        gait.plan.motion(0, in.hipZ, 0, 0, 0, 0, 0, 0);
+        gait.plan.rhythm(null, cycle, Float.NaN, 1, 1, false, false, 0);
+        gait.advance(feet, 0, 0);
+        assertEquals(PLANTED, st.mode);
+        assertEquals(z, st.targetZ, 1e-6);
+        assertEquals(y, st.targetTipY, 1e-6);
+        for (int i = 0; i < 10; i++) {
+            gait.plan.rhythm(cycle, null, 0.4f, 1, 1, true, true, 0.01f);
+            st.support.apply(gait.plan, in, st, gait.scheduler.clock());
+            assertTrue(st.targetTipY <= y + 1e-6);
+            if (i == 0) assertTrue(st.targetTipY > 0);
+            assertEquals(z, st.targetZ, 1e-6);
+            y = st.targetTipY;
+        }
+        assertEquals(0, y);
+        assertEquals(1, st.support.weight);
+    }
+
+    @Test
+    void delayedDispatchCannotDragAReleasedFootIndefinitely() {
+        var feet = List.of(in);
+        for (int i = 0; i <= 85; i++) {
+            frame(i * 0.01f);
+            gait.advance(feet, 0.01f, 0);
+        }
+        var st = gait.state(0);
+        assertEquals(PLANTED, st.mode);
+        // 直接推进接触窗，不批准新步。解锁段结束后，即使根继续侧移也应停在边界。
+        double start = gait.scheduler.clock();
+        in.chainLength = 3;
+        gait.plan.motion(0.2, in.hipZ, 0, 1, 0, 0, 0, 0);
+        st.support.apply(gait.plan, in, st, start + 0.4);
+        double released = st.targetX;
+        assertTrue(released > 0);
+        gait.plan.motion(0.5, in.hipZ, 0, 1, 0, 0, 0, 0);
+        st.support.apply(gait.plan, in, st, start + 0.8);
+        assertEquals(released, st.targetX, 1e-6);
+    }
+
+    @Test
+    void leavingAnInsideSupportStartsExactlyWhereTheFootWasPlanted() {
+        var st = insideSupport();
         assertEquals(SWINGING, st.mode);
         assertEquals(0.1, st.startX, 1e-6);
         assertEquals(st.startX, st.targetX, 1e-6);
         assertEquals(st.startZ, st.targetZ, 1e-6);
         assertTrue(st.contactBlend > 0);
+    }
+
+    @Test
+    void brakingAnInsideFootDoesNotSnapToRestWidthAtHandoff() {
+        var st = insideSupport();
+        assertEquals(SWINGING, st.mode);
+        gait.plan.motion(0, in.hipZ, 0, 0, 0, 0, 0, 0);
+        gait.plan.rhythm(null, cycle, Float.NaN, 1, 1, false, false, 0);
+        gait.advance(List.of(in), 0, 0);
+        assertEquals(0.1, st.targetX, 1e-6);
     }
 
     @Test
@@ -153,8 +226,7 @@ class WalkFlightTest {
         gait.plan.motion(0, in.hipZ, 0, 0, 1, 0, 0, 0);
         gait.plan.rhythm(cycle, null, 0.9f, 1, 1, true, true, 0.01f);
         double height = st.entryLift(in, 0);
-        double x = st.startX + (st.endX - st.startX) * st.alongPath(1);
-        double z = st.startZ + (st.endZ - st.startZ) * st.alongPath(1);
+        double x = 0, z = swingZ(0.9);
         gait.advance(feet, 0.01f, 0);
         assertEquals(PLANTED, st.mode);
         assertTrue(height > 0);
@@ -201,13 +273,13 @@ class WalkFlightTest {
             gait.advance(feet, 0.01f, 0);
         }
         assertEquals(2.7, st.endZ, 1e-5);
-        assertEquals(in.animZ, st.targetZ, 1e-5);
+        assertEquals(swingZ(0.6), st.targetZ, 1e-5);
         double z = st.endZ;
         frame(0.41f);
         in.landingSampler = (x, at, time, yaw) -> at < 2 ? 0f : Float.NaN;
         gait.advance(feet, 0.01f, 0);
         assertEquals(z, st.endZ);
-        assertEquals(in.animZ, st.targetZ, 1e-5);
+        assertEquals(swingZ(0.61), st.targetZ, 1e-5);
     }
 
     @Test

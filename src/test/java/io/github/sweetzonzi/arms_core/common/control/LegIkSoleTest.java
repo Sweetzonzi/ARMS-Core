@@ -23,6 +23,22 @@ class LegIkSoleTest {
     }
 
     @Test
+    void brakingKeepsTiltAtHandoffAndLevelsAtTheNewHeading() {
+        var flat = new Quaternionf().rotationY(0.24f);
+        var animated = new Quaternionf().rotationXYZ(-0.7f, 0.05f, 0.12f);
+        var result = new Quaternionf();
+        float yaw = -0.7f;
+        LegIk.soleOrientation(result, flat, animated, yaw, 0.45f);
+        var start = new Quaternionf(result);
+        var tilt = new Quaternionf().rotationY(yaw - (float) Math.PI).mul(start);
+        LegIk.finishSole(result, flat, tilt, yaw, 0);
+        assertEquals(1f, Math.abs(start.dot(result)), 1e-6f);
+        LegIk.finishSole(result, flat, tilt, yaw + 1, 1);
+        var end = new Quaternionf().rotationY((float) Math.PI - yaw - 1).mul(flat);
+        assertEquals(1f, Math.abs(end.dot(result)), 1e-6f);
+    }
+
+    @Test
     void supportHeadingAndMidSwingAnimationAreIndependent() {
         var flat = new Quaternionf().rotationY(0.24f);
         var animated = new Quaternionf().rotationXYZ(-0.7f, 0.05f, 0.12f);

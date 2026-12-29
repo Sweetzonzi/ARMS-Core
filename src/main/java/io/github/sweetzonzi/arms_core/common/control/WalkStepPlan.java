@@ -365,17 +365,6 @@ final class WalkStepPlan {
         return cycle.strideAtRate(distance / duration, span * cycle.period() / duration);
     }
 
-    /** 仅缩放围绕原站位的纵向分量，摆动和接触过渡使用相同的自由足姿。 */
-    double strideAdjustment(FootInput in, float x, float z, float scale) {
-        double speed2 = vx * vx + vz * vz;
-        if (!(speed2 > 0)) return 0;
-        double sin = Math.sin(yaw), cos = Math.cos(yaw);
-        double centerX = rootX - cos * x + sin * z;
-        double centerZ = rootZ - sin * x - cos * z;
-        double along = ((in.animX - centerX) * vx + (in.animZ - centerZ) * vz) / speed2;
-        return along * (scale - 1);
-    }
-
     float phaseAdvance(float seconds) {
         return path.phaseAt(originTime + seconds) - path.phaseAt(originTime);
     }

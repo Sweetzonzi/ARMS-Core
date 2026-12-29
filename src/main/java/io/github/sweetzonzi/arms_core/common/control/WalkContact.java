@@ -8,10 +8,12 @@ import static io.github.sweetzonzi.arms_core.common.control.FootGaitCoordinator.
  */
 final class WalkContact {
     private WalkCycle clip;
-    private double start, lastSample, referenceX, referenceZ, remainingX, remainingZ;
-    private double rollX, rollZ;
-    private float approach, swingSpan, pathSpan, peakLift;
-    private float centerX, centerZ, scale;
+    private double start, correctionX, correctionZ;
+    private double releaseX, releaseZ;
+    private boolean released;
+    private float settleSeconds, settleProgress, settleLift;
+    double exitX, exitZ;
+    private float approach, swingSpan, peakLift;
     private float span, fade;
     float lift;
     double anchorX, anchorZ;
@@ -20,6 +22,9 @@ final class WalkContact {
 
     void clear() {
         clip = null;
+        released = false;
+        settleSeconds = settleProgress = settleLift = 0;
+        exitX = exitZ = 0;
         weight = lift = 0;
         limited = false;
     }
@@ -35,7 +40,7 @@ final class WalkContact {
         return Math.max(0, approach - elapsed);
     }
 
-    void begin(WalkStepPlan plan, FootInput in, FootState st, double clock) {
+    void begin(WalkStepPlan plan, FootState st, double clock) {
         if (st.track.samples().isEmpty()) return;
         clip = st.clip;
         start = clock;
@@ -43,41 +48,20 @@ final class WalkContact {
         approach = st.entrySpan > 0 ? st.span * st.contactBlend : 0;
         // 跨事件的摆动已经承诺了锁定起点。落地时重新估计弧长会让足端在两条曲线间跳变。
         fade = approach > 0 ? st.entrySpan : (span - plan.lockSpan(st, span)) * 0.5f;
-        centerX = st.centerX;
-        centerZ = st.centerZ;
-        scale = st.strideScale;
         swingSpan = st.span;
-        pathSpan = st.span * (1 - st.redirectProgress);
         peakLift = st.peakLift;
-        // 踏面或伸展投影改变了落点时，脚不能贴地追赶原计划。腾空步只继续已经开始的余程。
-        anchorX = approach > 0 ? st.endX : st.targetX;
-        anchorZ = approach > 0 ? st.endZ : st.targetZ;
-        remainingX = st.targetX - anchorX;
-        remainingZ = st.targetZ - anchorZ;
-        sampleRoll(plan, in, clock, true);
-    }
-
-    /** 在随身体转动的坐标系中比较原片回撤和整机实际平移。偏航扫过的圆弧不算脚的主动位移。 */
-    private void sampleRoll(WalkStepPlan plan, FootInput in, double clock, boolean reset) {
-        double adjust = plan.strideAdjustment(in, centerX, centerZ, scale);
-        double x = in.animX - plan.rootX + adjust * plan.vx;
-        double z = in.animZ - plan.rootZ + adjust * plan.vz;
-        double cos = Math.cos(plan.yaw), sin = Math.sin(plan.yaw);
-        double localX = cos * x + sin * z, localZ = cos * z - sin * x;
-        if (reset) {
-            referenceX = localX;
-            referenceZ = localZ;
-            rollX = rollZ = 0;
-        } else {
-            // 同一时刻复核不同踏面不能重复积分身体位移。
-            if (clock > lastSample) {
-                referenceX -= (cos * plan.vx + sin * plan.vz) * plan.stepSeconds;
-                referenceZ -= (cos * plan.vz - sin * plan.vx) * plan.stepSeconds;
-            }
-            rollX = localX - referenceX;
-            rollZ = localZ - referenceZ;
+        anchorX = st.targetX;
+        anchorZ = st.targetZ;
+        releaseX = plan.rootX;
+        releaseZ = plan.rootZ;
+        if (approach > 0) {
+            // 触地处的伸展投影或踏面修正只在余程内消退，首样本必须衔接实际到达的位置。
+            st.path.swing(st, 1f);
+            correctionX = st.targetX - st.path.x;
+            correctionZ = st.targetZ - st.path.z;
+            anchorX = st.endX;
+            anchorZ = st.endZ;
         }
-        lastSample = clock;
     }
 
     /** 锁定内核两侧各用剩余半窗交接。即使调度推迟起摆，也不会重复进入同一个内核。 */
@@ -92,39 +76,76 @@ final class WalkContact {
 
     void apply(WalkStepPlan plan, FootInput in, FootState st, double clock) {
         if (!canYield(plan)) {
-            // 换片、制动从最后一个有效位置接手，禁止跳回此前的固定锚点。
-            clear();
-            weight = 1;
+            // 制动或反向时相位时钟可能在滚入、滚出中途消失。保持当前水平位置，
+            // 按离锁定边界还剩的时间落下，不能在失去片段的那一帧把脚砸到地面。
+            if (clip != null) {
+                settleLift = lift;
+                settleProgress = 0;
+                clip = null;
+                exitX = exitZ = 0;
+                limited = false;
+            }
             anchorX = st.targetX;
             anchorZ = st.targetZ;
+            if (settleLift > 0 && settleSeconds > 0) {
+                settleProgress = Math.min(1, settleProgress + plan.stepSeconds / settleSeconds);
+                lift = settleLift * (1 - smoothstep(settleProgress));
+                st.targetTipY = st.targetGroundY + in.tipAboveSole + lift;
+            }
+            if (!(lift > 0)) {
+                clear();
+                weight = 1;
+            }
+            // 从静止、转步或另一片段继承的支点也可能被迫等另一脚落地。行进时从
+            // 可达边界退让，避免在解锁瞬间才把一个腿长以外的旧支点投影回摆动轨迹。
+            if (plan.travelling()) constrain(in, st, anchorX, anchorZ);
             return;
         }
         weight = lockWeight(clock);
         double x = anchorX, z = anchorZ;
-        // 跨触地事件的摆动已有水平余程。等它结束后再接手，避免同一段回撤计算两次。
-        if (weight == 1) {
-            sampleRoll(plan, in, clock, true);
-        } else if (clock > start && (approach == 0 || clock - start >= fade)) {
-            sampleRoll(plan, in, clock, false);
-            double c = Math.cos(st.plantedYaw), s = Math.sin(st.plantedYaw);
-            x += (c * rollX - s * rollZ) * (1 - weight);
-            z += (s * rollX + c * rollZ) * (1 - weight);
-        }
         lift = 0;
+        if (weight == 1) {
+            releaseX = plan.rootX;
+            releaseZ = plan.rootZ;
+        }
         if (approach > 0 && weight < 1) {
             float age = Math.min(span, (float) (clock - start));
             float left = Math.max(0, fade - Math.min(age, span - age));
+            settleSeconds = left * clip.period() / plan.rate();
             float tail = left / (swingSpan + fade);
             if (age < fade) {
-                float portion = smoothstep(left / (pathSpan + fade)) / smoothstep(fade / (pathSpan + fade));
-                x += remainingX * portion;
-                z += remainingZ * portion;
+                st.path.arrive(age, swingSpan);
+                float remaining = smoothstep(left / fade);
+                x = st.path.x + correctionX * remaining;
+                z = st.path.z + correctionZ * remaining;
+            } else if (released) {
+                // 下一步仍未获准，不能再用整段等待时间的位移继续拖动支点。
+                x = st.targetX;
+                z = st.targetZ;
+                exitX = exitZ = 0;
+            } else if (left > 0) {
+                // 解锁后已有净空，但下一步还没有选定落点。仅用这段时间内已发生的根位移，
+                // 让原片无法表达的侧向、反向运动从静止平滑过渡到随根移动。
+                released = age == span;
+                st.path.release(plan.rootX - releaseX, plan.rootZ - releaseZ, plan.yaw);
+                float u = left / fade;
+                // 积分 smoothstep 速度得到位移，交接时的切线以米/相位保存。
+                double fraction = u * u * (1 - 0.5 * u);
+                x += st.path.x * fraction;
+                z += st.path.z * fraction;
+                double rate = smoothstep(u) / left;
+                exitX = st.path.x * rate;
+                exitZ = st.path.z * rate;
             }
             float height = (float) Math.max(0, in.animY - st.targetGroundY - in.tipAboveSole);
             lift = clearanceHeight(peakLift * (float) Math.sin(Math.PI * tail), (1 - weight) * height);
         }
         st.targetTipY = st.targetGroundY + in.tipAboveSole + lift;
-        // 用真实髋高复核。带踝点的链检查近端可达球，球足和轮心直接检查末端。
+        constrain(in, st, x, z);
+    }
+
+    /** 用真实髋高复核。带踝点的链检查近端可达球，球足和轮心直接检查末端。 */
+    private void constrain(FootInput in, FootState st, double x, double z) {
         double cx = in.hipX, cz = in.hipZ, height = in.hipY - st.targetTipY;
         double reach = in.chainLength;
         if (in.proximalReach > 0 && Float.isFinite(st.plantedYaw)) {
@@ -139,6 +160,7 @@ final class WalkContact {
         double horizontal = dx * dx + dz * dz;
         double budget = reach * reach - height * height;
         limited = horizontal > budget;
+        if (limited) exitX = exitZ = 0;
         if (limited && horizontal > 0) {
             double scale = Math.sqrt(Math.max(0, budget) / horizontal);
             x = cx + dx * scale;
@@ -149,6 +171,7 @@ final class WalkContact {
         if (!Float.isFinite(floor) || Math.abs(floor - st.targetGroundY) > WalkSwingPlanner.FLAT_THRESHOLD) {
             // 不沿释放轨迹滑下台阶，旧踏面失效由协调器处理。
             limited = true;
+            exitX = exitZ = 0;
             return;
         }
         st.targetX = x;

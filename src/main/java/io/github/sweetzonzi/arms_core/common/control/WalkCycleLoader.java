@@ -347,6 +347,9 @@ final class WalkCycleLoader {
                     scale, (float) Math.sqrt(maxLength2), supportTravel));
             speed += stance.naturalSpeed();
         }
-        return feet.isEmpty() ? null : new WalkCycle(period, speed / feet.size(), feet);
+        if (feet.isEmpty()) return null;
+        speed /= feet.size();
+        float stride = period * speed;
+        return new WalkCycle(period, speed, feet, along(name, stride, 0), along(name, 0, stride));
     }
 }

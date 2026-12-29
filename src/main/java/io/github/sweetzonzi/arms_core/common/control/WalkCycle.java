@@ -14,15 +14,22 @@ import java.util.List;
  * @param naturalSpeed 各脚支撑期自然速度的算术平均值（m/s），用于估算播放倍率
  * @param feet 参与 WALK 的各脚轨迹，所有脚按同一组相位采样
  * @param events 装配加载时编排的接触与起摆组，按片段内相位排序
+ * @param travelX 原片每周期隐含的根位移 X（m），与 {@link Sample} 使用同一坐标系
+ * @param travelZ 原片每周期隐含的根位移 Z（m）
  */
-public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<EventGroup> events) {
+public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<EventGroup> events,
+                        float travelX, float travelZ) {
     public WalkCycle {
         feet = List.copyOf(feet);
         events = List.copyOf(events);
     }
 
     public WalkCycle(float period, float naturalSpeed, List<Foot> feet) {
-        this(period, naturalSpeed, feet, groupEvents(feet));
+        this(period, naturalSpeed, feet, 0, -period * naturalSpeed);
+    }
+
+    WalkCycle(float period, float naturalSpeed, List<Foot> feet, float travelX, float travelZ) {
+        this(period, naturalSpeed, feet, groupEvents(feet), travelX, travelZ);
     }
 
     /** 序号是该腿在本片段内按触地相位排列的支撑窗下标，跨零的起摆仍指向同一窗。 */
