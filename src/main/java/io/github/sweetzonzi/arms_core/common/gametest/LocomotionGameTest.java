@@ -577,7 +577,7 @@ public final class LocomotionGameTest {
 
             // 创造飞行在水下（inWater=true）仍应保留 HOVER 能力位。
             core.writeConditionSnapshot(new MechaConditionSnapshot(
-                    WorldDirection.NONE, WorldDirection.NONE, Vec3.ZERO, Vec3.ZERO,
+                    WorldDirection.NONE, WorldDirection.NONE, Vec3.ZERO, Vec3.ZERO, Vec3.ZERO,
                     false, false, false, false, false, false,
                     true, false, false, false, false, false, false));
             int underwaterCreative = core.getMechaControl().refreshAvailableLocomotionModes();

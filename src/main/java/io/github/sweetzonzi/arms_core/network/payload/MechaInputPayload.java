@@ -29,6 +29,7 @@ import java.util.UUID;
  * @param eventSeq 同一批事件的序号，重发期间保持不变
  * @param eventBits 事件位集，位序取 {@link MechaEvent#ordinal()}
  * @param dodgeWorld 闪避触发瞬间的世界水平单位方向，与连续移动独立
+ * @param flightPitch 飞行视线俯仰角（度），向下为正，仅随飞行驾驶输入发送
  */
 public record MechaInputPayload(
         UUID coreId,
@@ -39,8 +40,18 @@ public record MechaInputPayload(
         int keyFlags,
         int eventSeq,
         int eventBits,
-        WorldDirection dodgeWorld
+        WorldDirection dodgeWorld,
+        float flightPitch
 ) implements CustomPacketPayload {
+
+    /** 主线程创建无独立俯仰指令的输入包，轴向、按键和事件单位与主构造器一致。 */
+    public MechaInputPayload(UUID coreId, WorldDirection moveWorld, WorldDirection facingWorld, Vec3 lookWorld,
+                             Vec3 glanceWorld, int keyFlags, int eventSeq, int eventBits, WorldDirection dodgeWorld) {
+        this(coreId, moveWorld, facingWorld, lookWorld, glanceWorld, keyFlags, eventSeq, eventBits, dodgeWorld, 0);
+    }
+
+    /** 飞行时水平朝向和俯仰共同表达驾驶视线，武器继续使用眼位射线。 */
+    public static final int BIT_FLIGHT_VIEW = 1 << 10;
 
     /** 载荷 id */
     public static final Type<MechaInputPayload> TYPE = new Type<>(
@@ -88,7 +99,8 @@ public record MechaInputPayload(
                     int eventBits = buffer.readVarInt();
                     WorldDirection dodge = (eventBits & (1 << MechaEvent.DODGE.ordinal())) == 0
                             ? WorldDirection.NONE : new WorldDirection(buffer.readFloat(), buffer.readFloat());
-                    return new MechaInputPayload(coreId, move, facing, look, glance, keyFlags, eventSeq, eventBits, dodge);
+                    return new MechaInputPayload(coreId, move, facing, look, glance, keyFlags, eventSeq, eventBits, dodge,
+                            (keyFlags & BIT_FLIGHT_VIEW) == 0 ? 0f : buffer.readFloat());
                 }
 
                 @Override
@@ -111,6 +123,7 @@ public record MechaInputPayload(
                         buffer.writeFloat(value.dodgeWorld.x());
                         buffer.writeFloat(value.dodgeWorld.z());
                     }
+                    if ((value.keyFlags() & BIT_FLIGHT_VIEW) != 0) buffer.writeFloat(value.flightPitch());
                 }
             };
 

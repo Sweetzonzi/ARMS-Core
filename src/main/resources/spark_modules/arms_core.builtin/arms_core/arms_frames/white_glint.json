@@ -23,6 +23,16 @@
       "steering_speed": 200.0,
       "step_height": 0.6
     },
+    "flight": {
+      "max_load_g": 4,
+      "max_aoa": 35,
+      "max_sideslip": 30,
+      "steering_torque": 1600,
+      "steering_speed": 180,
+      "transitions": [
+        { "slide": "q.input_forward() < -0.1 && q.air_speed() < 12" }
+      ]
+    },
     "hover_deployment_time": 2.125
   },
   "parts": {

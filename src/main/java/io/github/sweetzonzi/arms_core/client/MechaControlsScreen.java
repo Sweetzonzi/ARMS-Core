@@ -20,7 +20,7 @@ import java.util.Map;
 /** 模组列表中的操控设置。切页和缩放保留草稿，只有按下完成才写入配置。 */
 final class MechaControlsScreen extends Screen {
     private static final List<LocomotionMode> MODES = List.of(
-            LocomotionMode.WALK, LocomotionMode.DRIVE, LocomotionMode.SLIDE, LocomotionMode.SKIM, LocomotionMode.HOVER);
+            LocomotionMode.WALK, LocomotionMode.DRIVE, LocomotionMode.SLIDE, LocomotionMode.SKIM, LocomotionMode.HOVER, LocomotionMode.FLIGHT);
     private static final List<CombatPose> POSES = List.of(CombatPose.values());
     private static final int GAP = 4;
     private final Screen parent;
@@ -57,7 +57,8 @@ final class MechaControlsScreen extends Screen {
             addRenderableWidget(button);
         }
         for (int i = 0; i < POSES.size(); i++) addRow(POSES.get(i), top + 69 + 25 * i);
-        hint = MultiLineLabel.create(font, text(mode == LocomotionMode.DRIVE ? "drive_hint" : "hint"), span);
+        hint = MultiLineLabel.create(font, text(mode == LocomotionMode.DRIVE ? "drive_hint"
+                : mode == LocomotionMode.FLIGHT ? "flight_hint" : "hint"), span);
 
         addRenderableWidget(CycleButton.onOffBuilder(autoLock)
                 .create(left, top + 167, span, 20, text("auto_lock"), (button, value) -> autoLock = value));

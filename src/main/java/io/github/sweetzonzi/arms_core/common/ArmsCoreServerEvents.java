@@ -195,7 +195,8 @@ public final class ArmsCoreServerEvents {
         return new MechaControl.LogicStateSnapshot(posture, gait, vertical, data.get(ArmsCore.DATA_ENERGY),
                 mode, data.get(ArmsCore.DATA_LOCOMOTION_MODES), data.get(ArmsCore.DATA_AIR_CONFIRMED),
                 DodgeDirection.fromId(data.get(ArmsCore.DATA_DODGE_DIRECTION)), operatorMode,
-                CombatPose.fromId(data.get(ArmsCore.DATA_COMBAT_POSE)), data.get(ArmsCore.DATA_HOVER_DEPLOYMENT));
+                CombatPose.fromId(data.get(ArmsCore.DATA_COMBAT_POSE)), data.get(ArmsCore.DATA_HOVER_DEPLOYMENT),
+                data.get(ArmsCore.DATA_FLIGHT_INPUT));
     }
 
     /** 以根部件的主线程位置为准，同一次换算同时用于宿主和网络同步。 */
@@ -236,6 +237,7 @@ public final class ArmsCoreServerEvents {
             core.getSyncedData().set(ArmsCore.DATA_OPERATOR_MODE, state.operatorMode().molangName());
             core.getSyncedData().set(ArmsCore.DATA_COMBAT_POSE, state.combatPose().id());
             core.getSyncedData().set(ArmsCore.DATA_HOVER_DEPLOYMENT, state.hoverDeployment());
+            core.getSyncedData().set(ArmsCore.DATA_FLIGHT_INPUT, state.flightInput());
         }
 
         // 宿主实体的冲刺旗标与逻辑层同源：原版对它的三处消费（视野缩放、攻击击退、疾跑速度修饰符）

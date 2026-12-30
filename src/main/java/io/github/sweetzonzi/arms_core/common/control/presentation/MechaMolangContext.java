@@ -464,6 +464,30 @@ public class MechaMolangContext extends MechMolangContext {
     // 逻辑状态（变量容器）
     // ==========================================
 
+    /** 呈现线程读取飞行俯仰输入。
+     * @return 归一化值 [-1,1]，抬头为正，飞行外为零
+     */
+    @QueryBinding("pitch_input")
+    public double pitchInput() {
+        return variables == null ? 0 : variables.get(MechaStateVariableKeys.FLIGHT_INPUT).getX();
+    }
+
+    /** 呈现线程读取飞行偏航输入。
+     * @return 归一化值 [-1,1]，右转为正，飞行外为零
+     */
+    @QueryBinding("yaw_input")
+    public double yawInput() {
+        return variables == null ? 0 : variables.get(MechaStateVariableKeys.FLIGHT_INPUT).getY();
+    }
+
+    /** 呈现线程读取飞行滚转输入。
+     * @return 归一化值 [-1,1]，右滚为正，飞行外为零
+     */
+    @QueryBinding("roll_input")
+    public double rollInput() {
+        return variables == null ? 0 : variables.get(MechaStateVariableKeys.FLIGHT_INPUT).getZ();
+    }
+
     /** 与权威侧喷口授权共用的机构进度，未绑定时保持收拢。 */
     @QueryBinding("hover_deployment")
     public double hoverDeployment() {

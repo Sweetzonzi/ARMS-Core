@@ -165,6 +165,11 @@ public final class MechaInputHandler {
                 .trySprint((payload.keyFlags() & MechaInputPayload.BIT_TRY_SPRINT) != 0)
                 .tryWalk((payload.keyFlags() & MechaInputPayload.BIT_TRY_WALK) != 0)
                 .tryCrouch((payload.keyFlags() & MechaInputPayload.BIT_TRY_CROUCH) != 0);
+        if ((payload.keyFlags() & MechaInputPayload.BIT_FLIGHT_VIEW) != 0) {
+            builder.flightView(payload.facingWorld().present() && Float.isFinite(payload.flightPitch())
+                    ? Vec3.directionFromRotation(Math.clamp(payload.flightPitch(), -90f, 90f),
+                    payload.facingWorld().yawDegrees()) : Vec3.ZERO);
+        }
         if (controller == null) {
             // 控制者已离开（例如换维度途中），环境按最保守的静止形态给出
             return builder.build();

@@ -81,6 +81,13 @@
             "subsystem.arms_core.jet_side": 1
           }
         },
+        "flight": {
+          "thrusters": {
+            "default": {
+              "subsystem.arms_core.jet_side": 1
+            }
+          }
+        },
         "hover": {
           "thrusters": {
             "default": {
@@ -180,6 +187,13 @@
         "thrusters": {
           "dodge": {
             "subsystem.arms_core.jet_side": 1
+          }
+        },
+        "flight": {
+          "thrusters": {
+            "default": {
+              "subsystem.arms_core.jet_side": 1
+            }
           }
         },
         "hover": {

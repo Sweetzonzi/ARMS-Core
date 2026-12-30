@@ -29,6 +29,8 @@ public record MechaConditionSnapshot(
         Vec3 lookWorld,
         /** 自由回望的候选世界方向，零表示不回望。只影响头部姿态。 */
         Vec3 glanceWorld,
+        /** 飞行驾驶的世界系单位方向，缺省取观察方向，零表示滑翔时允许自由观察。 */
+        Vec3 flightView,
         /** 玩家主动精瞄。指定水平朝向也可用于普通转身。 */
         boolean aiming,
         /** 交互期间及短暂收尾时允许身体协助转向。 */
@@ -63,6 +65,29 @@ public record MechaConditionSnapshot(
         if (facingWorld == null) facingWorld = WorldDirection.NONE;
         lookWorld = unit(lookWorld);
         glanceWorld = unit(glanceWorld);
+        flightView = flightView == null ? lookWorld : unit(flightView);
+    }
+
+    /**
+     * 物理线程在相机水平基准中还原飞行驾驶轴。仰视或俯视时保留输入包中的偏航。
+     * @return [-1, 1]，前推为正
+     */
+    float flightThrottle() {
+        if (facingWorld.present()) return moveWorld.x() * facingWorld.x() + moveWorld.z() * facingWorld.z();
+        double length = flightView.horizontalDistance();
+        return length > 1e-6 ? (float) ((moveWorld.x() * flightView.x + moveWorld.z() * flightView.z) / length)
+                : moveWorld.z();
+    }
+
+    /**
+     * 物理线程在相机水平基准中还原飞行侧移轴。
+     * @return [-1, 1]，向右为正
+     */
+    float flightStrafe() {
+        if (facingWorld.present()) return moveWorld.z() * facingWorld.x() - moveWorld.x() * facingWorld.z();
+        double length = flightView.horizontalDistance();
+        return length > 1e-6 ? (float) ((moveWorld.z() * flightView.x - moveWorld.x() * flightView.z) / length)
+                : -moveWorld.x();
     }
 
     /** @param v 输入源提供的世界方向，可空。非有限分量和近零向量按无意图处理。 */

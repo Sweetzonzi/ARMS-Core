@@ -406,4 +406,114 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
         assertEquals(Vertical.HOVER, variables.get(VERTICAL));
         assertOneHotConsistency();
     }
+
+    @Test
+    void flightNeedsAirAndAuthorityAndSharesTheGroundReturnWithHover() {
+        int ground = LocomotionMode.WALK.bit() | LocomotionMode.SLIDE.bit();
+        int all = ground | LocomotionMode.HOVER.bit() | LocomotionMode.FLIGHT.bit();
+        variables.set(LOCOMOTION_MODES, all);
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        progress(1);
+        variables.set(EVENT_TOGGLE_DRIVE, false);
+        variables.set(EVENT_TOGGLE_FLIGHT, true);
+        progress(1);
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
+        setEnvironment(false, false, false);
+        variables.set(LOCOMOTION_MODES, ground);
+        progress(1);
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
+        variables.set(LOCOMOTION_MODES, all);
+        progress(1);
+        variables.set(EVENT_TOGGLE_FLIGHT, false);
+        assertEquals(LocomotionMode.FLIGHT, variables.get(LOCOMOTION_MODE));
+        assertEquals(Vertical.FLY, variables.get(VERTICAL));
+        assertEquals("flight", machine.snapshotStates().get("logic.locomotion"));
+        assertFinalPermissions(true, false);
+        variables.set(EVENT_TOGGLE_FLY, true);
+        progress(1);
+        variables.set(EVENT_TOGGLE_FLY, false);
+        assertEquals(LocomotionMode.HOVER, variables.get(LOCOMOTION_MODE));
+        assertEquals(Vertical.HOVER, variables.get(VERTICAL));
+        variables.set(EVENT_TOGGLE_FLIGHT, true);
+        progress(1);
+        assertEquals(LocomotionMode.FLIGHT, variables.get(LOCOMOTION_MODE));
+        assertEquals(LocomotionMode.SLIDE, variables.get(RETURN_MODE));
+        progress(1);
+        variables.set(EVENT_TOGGLE_FLIGHT, false);
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
+        assertEquals(Vertical.FALL, variables.get(VERTICAL));
+    }
+
+    @Test
+    void configuredFlightEdgesRespectLandingAndLossOfPower() {
+        configureModes("""
+                {"walk":{"transitions":[{"flight":"event.launch"}]},
+                 "flight":{"transitions":[{"hover":"event.hold"}]}}
+                """);
+        int modes = LocomotionMode.WALK.bit() | LocomotionMode.HOVER.bit() | LocomotionMode.FLIGHT.bit();
+        variables.set(LOCOMOTION_MODES, modes);
+        machine.broadcastEvent("launch");
+        progress(1);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        setEnvironment(false, false, false);
+        progress(1);
+        machine.broadcastEvent("launch");
+        progress(1);
+        assertEquals(LocomotionMode.FLIGHT, variables.get(LOCOMOTION_MODE));
+        machine.broadcastEvent("hold");
+        progress(1);
+        assertEquals(LocomotionMode.HOVER, variables.get(LOCOMOTION_MODE));
+        variables.set(EVENT_TOGGLE_FLIGHT, true);
+        progress(1);
+        variables.set(EVENT_TOGGLE_FLIGHT, false);
+        variables.set(LOCOMOTION_MODES, modes & ~LocomotionMode.FLIGHT.bit());
+        progress(1);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        assertEquals(Vertical.FALL, variables.get(VERTICAL));
+        variables.set(LOCOMOTION_MODES, modes);
+        machine.broadcastEvent("launch");
+        progress(1);
+        assertEquals(Vertical.FLY, variables.get(VERTICAL));
+        setEnvironment(true, false, false);
+        progress(1);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        assertFalse(variables.get(IS_FLYING));
+    }
+
+    @Test void speedExitReadsCurrentReverseInputAndGivesManualModeRequestsPriority() {
+        configureModes("""
+                {"flight":{"transitions":[{"slide":"q.input_forward() < -0.2 && q.air_speed() < 10"}]}}
+                """);
+        int modes = LocomotionMode.WALK.bit() | LocomotionMode.SLIDE.bit()
+                | LocomotionMode.FLIGHT.bit() | LocomotionMode.HOVER.bit();
+        variables.set(LOCOMOTION_MODES, modes);
+        setEnvironment(false, false, false);
+        variables.set(EVENT_TOGGLE_FLIGHT, true);
+        progress(1);
+        variables.set(EVENT_TOGGLE_FLIGHT, false);
+        setMovement(true, false, false, 6);
+        progress(1);
+        assertEquals(LocomotionMode.FLIGHT, variables.get(LOCOMOTION_MODE));
+        variables.set(StateVariableKeys.VERTICAL_SPEED, -8f);
+        variables.set(StateVariableKeys.INPUT_FORWARD, -1f);
+        progress(1);
+        assertEquals(LocomotionMode.FLIGHT, variables.get(LOCOMOTION_MODE));
+        variables.set(StateVariableKeys.VERTICAL_SPEED, 0f);
+        variables.set(EVENT_TOGGLE_FLY, true);
+        progress(1);
+        assertEquals(LocomotionMode.HOVER, variables.get(LOCOMOTION_MODE));
+        variables.set(EVENT_TOGGLE_FLY, false);
+        variables.set(EVENT_TOGGLE_FLIGHT, true);
+        progress(1);
+        assertEquals(LocomotionMode.FLIGHT, variables.get(LOCOMOTION_MODE));
+        variables.set(EVENT_TOGGLE_FLIGHT, false);
+        variables.set(LOCOMOTION_MODES, modes & ~LocomotionMode.SLIDE.bit());
+        progress(1);
+        assertEquals(LocomotionMode.FLIGHT, variables.get(LOCOMOTION_MODE));
+        variables.set(LOCOMOTION_MODES, modes);
+        progress(1);
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
+        assertEquals(Vertical.FALL, variables.get(VERTICAL));
+        assertEquals(LocomotionMode.SLIDE, variables.get(RETURN_MODE));
+    }
 }

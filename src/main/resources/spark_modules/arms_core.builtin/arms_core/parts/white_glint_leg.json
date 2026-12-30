@@ -44,6 +44,16 @@
             "subsystem.arms_core.jet_calf": 1
           }
         },
+        "flight": {
+          "thrusters": {
+            "default": {
+              "subsystem.arms_core.jet_retro": 1,
+              "subsystem.arms_core.jet_thigh_upper_retro": 1,
+              "subsystem.arms_core.jet_thigh_lower_retro": 1,
+              "subsystem.arms_core.jet_calf": 1
+            }
+          }
+        },
         "hover": {
           "thrusters": {
             "default": {
@@ -223,6 +233,16 @@
             "subsystem.arms_core.jet_thigh_upper_retro": 1,
             "subsystem.arms_core.jet_thigh_lower_retro": 1,
             "subsystem.arms_core.jet_calf": 1
+          }
+        },
+        "flight": {
+          "thrusters": {
+            "default": {
+              "subsystem.arms_core.jet_retro": 1,
+              "subsystem.arms_core.jet_thigh_upper_retro": 1,
+              "subsystem.arms_core.jet_thigh_lower_retro": 1,
+              "subsystem.arms_core.jet_calf": 1
+            }
           }
         },
         "hover": {

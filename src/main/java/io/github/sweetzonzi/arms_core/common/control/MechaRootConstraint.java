@@ -14,6 +14,7 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame.Locomotion;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame.Mode;
+import jme3utilities.math.MyQuaternion;
 import lombok.Getter;
 
 /**
@@ -39,6 +40,8 @@ public final class MechaRootConstraint {
     private final Vector3f targetAngles = new Vector3f();
     private final Matrix3f relativeRotation = new Matrix3f();
     private final Quaternion targetRotation = new Quaternion();
+    private final Quaternion exitRotation = new Quaternion();
+    private float recovery;
     /**
      * 本步写进锚点的线速度 / 角速度副本。
      * <p>
@@ -160,7 +163,13 @@ public final class MechaRootConstraint {
         anchor.setAngularVelocity(anchorAngularVelocity);
     }
 
-    /** 恢复受限前重新启用偏航伺服；其余轴的限位由本步写入恢复。 */
+    /** 物理线程把三轴控制交给飞控，记录离开飞行时需要逐步接回直立限位。 */
+    void freeFlight() {
+        suspend();
+        recovery = 1;
+    }
+
+    /** 物理线程接回偏航伺服，其余各轴由本步写入限位。 */
     private void resume() {
         if (!suspended) return;
         suspended = false;
@@ -255,6 +264,20 @@ public final class MechaRootConstraint {
      */
     public void followControllerStep(Transform localPose, float minRootY, float surfaceVy,
                                      LocomotionMode mode, float horizontalSpeed) {
+        followControllerStep(localPose, minRootY, surfaceVy, mode, horizontalSpeed, 0);
+    }
+
+    /**
+     * 物理线程按模拟时间从退出飞行的实际根姿态逐步收回直立约束。
+     * @param localPose 当前动画根姿态
+     * @param minRootY 根最低支撑高度（m），无支撑用 NaN
+     * @param surfaceVy 承载面竖直速度（m/s）
+     * @param mode 当前地面或悬浮驱动
+     * @param horizontalSpeed 相对水平速率（m/s）
+     * @param dt 当前物理步长（秒），零表示直接就位
+     */
+    void followControllerStep(Transform localPose, float minRootY, float surfaceVy,
+                              LocomotionMode mode, float horizontalSpeed, float dt) {
         resume();
         var root = rootJoint.getBodyB();
         support(Float.isFinite(minRootY));
@@ -268,6 +291,15 @@ public final class MechaRootConstraint {
         anchor.setPhysicsTransform(targetPose);
         anchorLinearVelocity.set(0f, supporting ? surfaceVy : 0f, 0f);
         anchor.setLinearVelocity(anchorLinearVelocity);
+        if (recovery > 0f) {
+            if (recovery == 1f) {
+                root.getPhysicsRotation(exitRotation);
+                BODY_FACING.mult(exitRotation, exitRotation).normalizeLocal();
+            }
+            recovery = dt > 0 ? Math.max(0f, recovery - dt / .35f) : 0f;
+            if (MyQuaternion.dot(targetRotation, exitRotation) < 0) exitRotation.multLocal(-1);
+            MyQuaternion.slerp(recovery, targetRotation, exitRotation, targetRotation);
+        }
         targetRotation.toRotationMatrix(relativeRotation);
         RotationOrder.ZXY.matrixToEuler(relativeRotation, targetAngles);
         for (int axis = 0; axis < 3; axis++) {

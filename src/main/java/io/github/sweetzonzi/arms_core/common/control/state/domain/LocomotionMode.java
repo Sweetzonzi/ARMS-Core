@@ -12,7 +12,8 @@ public enum LocomotionMode {
     DRIVE("drive", 2),
     HOVER("hover", 4),
     SKIM("skim", 8),
-    SLIDE("slide", 16);
+    SLIDE("slide", 16),
+    FLIGHT("flight", 32);
 
     public static final List<LocomotionMode> GROUND_MODES = List.of(WALK, DRIVE, SLIDE, SKIM);
 
@@ -32,7 +33,7 @@ public enum LocomotionMode {
 
     public String molangName() { return name; }
     public int bit() { return bit; }
-    public boolean isGroundMode() { return this != HOVER; }
+    public boolean isGroundMode() { return this != HOVER && this != FLIGHT; }
     public boolean availableIn(int mask) { return (mask & bit) != 0; }
 
     public static @Nullable LocomotionMode fromMolangName(String name) {
@@ -40,7 +41,7 @@ public enum LocomotionMode {
         return null;
     }
 
-    /** 布放与退出悬浮时优先保留选中的地面支撑方式。无可用地面模式时仍保留被动支撑。 */
+    /** 布放与退出空中模式时优先保留选中的地面支撑方式。无可用地面模式时仍保留被动支撑。 */
     public LocomotionMode groundFallback(int available) {
         var preferred = isGroundMode() ? this : WALK;
         if (preferred.availableIn(available)) return preferred;

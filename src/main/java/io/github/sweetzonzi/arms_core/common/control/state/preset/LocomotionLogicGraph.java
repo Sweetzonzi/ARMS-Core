@@ -28,24 +28,52 @@ public final class LocomotionLogicGraph {
 
     public static StateMachineGraph forFrame(ArmsFrame.Locomotion config) {
         return config.walk().transitions().isEmpty() && config.drive().transitions().isEmpty()
-                && config.slide().transitions().isEmpty() && config.skim().isEmpty() && config.hover().isEmpty() ? GRAPH : build(config);
+                && config.slide().transitions().isEmpty() && config.skim().isEmpty() && config.hover().isEmpty()
+                && config.flight().isEmpty() ? GRAPH : build(config);
     }
 
     private static StateMachineGraph build(ArmsFrame.Locomotion config) {
-        var hover = new ArrayList<StateTransition>();
-        for (var mode : GROUND_MODES) hover.add(land(mode));
-        appendConfigured(hover, config.hover());
         return new StateMachineGraph(ground(WALK, config.walk().transitions()),
                 List.of(ground(DRIVE, config.drive().transitions()), ground(SLIDE, config.slide().transitions()),
-                        ground(SKIM, config.skim()),
-                        new StateNode(HOVER.molangName(), List.copyOf(hover),
-                                List.of(writeVar(LOCOMOTION_MODE, HOVER)), List.of(), Map.of())));
+                        ground(SKIM, config.skim()), air(HOVER, config.hover()),
+                        air(FLIGHT, config.flight().map(ArmsFrame.Flight::transitions).orElse(List.of()))));
+    }
+
+    /** 物理线程切换空中驱动，保留入场时的地面模式。
+     * @param mode 悬浮或飞行
+     * @param configured 素体声明的有序转移
+     * @return 驱动节点
+     */
+    private static StateNode air(LocomotionMode mode, List<StateTransition> configured) {
+        var edges = new ArrayList<StateTransition>();
+        edges.add(enterAir(mode == HOVER ? FLIGHT : HOVER));
+        for (var ground : GROUND_MODES) edges.add(edge(ground, v -> {
+            int available = v.get(LOCOMOTION_MODES);
+            boolean land = mode == HOVER ? v.get(HOVER_LANDED) : v.get(POSTURE) != Posture.AIR;
+            boolean leave = v.get(mode == HOVER ? EVENT_TOGGLE_FLY : EVENT_TOGGLE_FLIGHT);
+            return (!mode.availableIn(available) || land || leave && canSwitch(v)
+                    || v.get(POSTURE) == Posture.RIDING || v.get(POSTURE) == Posture.RAGDOLL)
+                    && v.get(RETURN_MODE).groundFallback(available) == ground;
+        }));
+        appendConfigured(edges, configured);
+        return new StateNode(mode.molangName(), List.copyOf(edges),
+                List.of(writeVar(LOCOMOTION_MODE, mode)), List.of(), Map.of());
+    }
+
+    /** 物理线程只允许已离地的机体进入飞行。
+     * @param mode 目标空中驱动
+     * @return 手动开关对应的转移
+     */
+    private static StateTransition enterAir(LocomotionMode mode) {
+        return edge(mode, v -> v.get(mode == HOVER ? EVENT_TOGGLE_FLY : EVENT_TOGGLE_FLIGHT)
+                && mode.availableIn(v.get(LOCOMOTION_MODES)) && canSwitch(v)
+                && (mode != FLIGHT || v.get(POSTURE) == Posture.AIR));
     }
 
     private static StateNode ground(LocomotionMode mode, List<StateTransition> configured) {
         var transitions = new ArrayList<StateTransition>();
-        transitions.add(edge(HOVER, v -> v.get(EVENT_TOGGLE_FLY) && HOVER.availableIn(v.get(LOCOMOTION_MODES))
-                && canSwitch(v)));
+        transitions.add(enterAir(FLIGHT));
+        transitions.add(enterAir(HOVER));
         for (var other : GROUND_MODES) {
             if (other == mode) continue;
             transitions.add(edge(other, v -> {
@@ -67,6 +95,7 @@ public final class LocomotionLogicGraph {
             var target = java.util.Objects.requireNonNull(LocomotionMode.fromMolangName(edge.getTarget()));
             var allowed = new SimpleVariableCondition(v -> {
                 if (!target.availableIn(v.get(LOCOMOTION_MODES))) return false;
+                if (target == FLIGHT && (v.get(POSTURE) != Posture.AIR || !canSwitch(v))) return false;
                 // 仅获准进入闪避的这一次事件可以联动换形，持续闪避期间锁住其余主动切换。
                 if ("dodge".equals(edge.getEvent())) return v.get(GAIT) == Gait.DODGE;
                 if ("sprint".equals(edge.getEvent()) && target == DRIVE && v.get(DRIVE_STEERING_ONLY)) return false;
@@ -75,17 +104,6 @@ public final class LocomotionLogicGraph {
             edges.add(new StateTransition(edge.getEvent(), edge.getTarget(),
                     new StateCondition.All(List.of(allowed, edge.getCondition()))));
         }
-    }
-
-    /** 主动关闭即刻撤力。被动失效和落地退出不受操作硬直阻塞。 */
-    private static StateTransition land(LocomotionMode mode) {
-        return edge(mode, v -> {
-            int available = v.get(LOCOMOTION_MODES);
-            return (!HOVER.availableIn(available) || v.get(HOVER_LANDED)
-                    || v.get(POSTURE) == Posture.RIDING || v.get(POSTURE) == Posture.RAGDOLL
-                    || v.get(EVENT_TOGGLE_FLY) && canSwitch(v))
-                    && v.get(RETURN_MODE).groundFallback(available) == mode;
-        });
     }
 
     private static boolean canSwitch(StateVariableContainer v) {

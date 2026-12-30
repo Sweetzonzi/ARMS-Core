@@ -13,7 +13,6 @@ import io.github.sweetzonzi.arms_core.common.ArmsGameRules;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
-import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.machine_max.mixin_interface.IEntityMixin;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
@@ -179,7 +178,7 @@ public class PlayerHostMixin implements IArmsHost, BFHitResolver {
                 previous.getMechaControl().setCreativeFlight(false);
                 previous.postEvent(MechaEvent.EXIT_OPERATOR_MODE);
                 var state = previous.getLogicState();
-                wasFlying = state != null && state.locomotionMode() == LocomotionMode.HOVER;
+                wasFlying = state != null && !state.locomotionMode().isGroundMode();
             }
             if (core != null) {
                 core.postEvent(MechaEvent.EXIT_OPERATOR_MODE);

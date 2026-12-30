@@ -859,7 +859,7 @@ public final class LocomotionAssembly {
         return switch (mode) {
             case WALK -> walkGaits;
             case DRIVE -> driveGaits;
-            case SLIDE, SKIM, HOVER -> Gait.ALL_GEARS;
+            case SLIDE, SKIM, HOVER, FLIGHT -> Gait.ALL_GEARS;
         };
     }
 

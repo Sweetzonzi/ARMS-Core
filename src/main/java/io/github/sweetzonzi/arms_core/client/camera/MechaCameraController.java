@@ -204,6 +204,14 @@ public final class MechaCameraController {
         return bindView(mc) ? yaw : mc.player.getYRot();
     }
 
+    /** 客户端主线程读取驾驶员俯仰，独立于锁定修正、武器视差和振动。
+     * @param mc 正在操控机体的客户端
+     * @return 逻辑俯仰角（度），向下为正
+     */
+    public static float inputPitch(Minecraft mc) {
+        return bindView(mc) ? pitch : mc.player.getXRot();
+    }
+
     /**
      * 从原版鼠标处理末端取得增量，灵敏度、平滑和反转已由原版处理。
      * @param right 向右为正的横向鼠标增量，每单位对应 0.15 度

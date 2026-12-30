@@ -16,8 +16,10 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
 import io.github.sweetzonzi.machine_max.common.control.WrenchAllocator;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyDynamics;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.ThrusterSubsystem;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -276,6 +278,7 @@ final class ThrusterDrive {
         yawTarget = 0;
         if (prepareAllocation(direction.x(), direction.z(), vx, vz, mass, dt, boosting)) {
             steer(joint, pose, speed, dt);
+            allocator.subtractKnown(0, 0, 0, 0, -yawTarget, 0);
             allocate();
         }
         controller.settlePhysicsPower();
@@ -496,9 +499,79 @@ final class ThrusterDrive {
         return true;
     }
 
-    /** 物理线程把偏航目标加到已扣除固定燃烧的剩余需求中，联合求解并交付各台油门。 */
+    /**
+     * 物理线程联合求解航迹系三轴力和世界系三轴力矩。沿程需求来自参考油门的推力投影。
+     * 固定燃烧按实际作用点计入，交付后由素体提供受限的姿态力矩。
+     * @param flight 素体飞控，缺失时收油
+     * @param step 当前整机动力学，未就绪时只完成设备结算
+     */
+    void deliverFlight(@Nullable FlightControl flight, @Nullable AssemblyDynamics step) {
+        if (flight == null || step == null || !enabled) {
+            for (Jet jet : jets) if (jet.controlled) jet.device.cutThrottleForStep();
+            controller.settlePhysicsPower();
+            return;
+        }
+        double scale = flight.torqueDemand(step);
+        var torque = flight.torque;
+        var side = flight.side;
+        var normal = flight.normal;
+        allocator.target(flight.force.dot(side), flight.force.dot(normal), 0, torque.x, torque.y, torque.z)
+                .activeRow(1, true).activeRow(2, true)
+                .rowScale(2, 1 + Math.abs(flight.drive.dot(flight.track)));
+        for (int row = 3; row < 6; row++) {
+            allocator.activeRow(row, scale > 0);
+            if (scale > 0) allocator.rowScale(row, scale);
+        }
+        // 按本步驾驶请求在航迹上的投影提高沿程任务权重，配平不能调用反向主推。
+        double along = 0;
+        boolean thrusting = flight.drive.lengthSquared() > 0;
+        boolean adjustable = false;
+        String gait = variables.get(GAIT).molangName();
+        for (int i = 0; i < jets.length; i++) {
+            Jet jet = jets[i];
+            allocator.disable(i).preferred(i, 0);
+            if (!jet.controlled) continue;
+            Gate gate = jet.powered ? jet.limit(gait, Vertical.FLY.molangName()) : null;
+            double max = gate == null ? 0 : Math.clamp(gate.read(), 0, 1);
+            jet.device.worldAxis(jet.axis);
+            jet.device.leverArm(jet.arm);
+            jet.arm.cross(jet.axis, angularAssist);
+            double x = jet.axis.dot(side), y = jet.axis.dot(normal), z = jet.axis.dot(flight.track);
+            double known = jet.device.knownImpulse() / step.seconds();
+            allocator.subtractKnown(known * x, known * y, known * z, known * angularAssist.x,
+                    known * angularAssist.y, known * angularAssist.z);
+            if (max <= 0) {
+                jet.device.cutThrottleForStep();
+                continue;
+            }
+            double thrust = jet.device.availableThrust();
+            if (!thrusting || thrust <= 0 || !flight.permits(jet.axis)) {
+                jet.device.setThrottleForStep(0);
+                continue;
+            }
+            double preferred = max * Math.clamp(2 * jet.axis.dot(flight.drive) - 1, 0, 1);
+            along += preferred * thrust * z;
+            allocator.wrench(i, x * thrust, y * thrust, z * thrust, angularAssist.x * thrust,
+                    angularAssist.y * thrust, angularAssist.z * thrust).limits(i, 0, max).preferred(i, preferred);
+            adjustable = true;
+        }
+        if (adjustable) {
+            allocator.problem().target()[2] += along;
+            allocate();
+        }
+        allocator.rowScale(2, 1).activeRow(3, false).activeRow(5, false);
+        controller.settlePhysicsPower();
+        angularAssist.zero();
+        for (Jet jet : jets) {
+            if (!jet.controlled) continue;
+            float impulse = (float) jet.device.deliveredImpulse();
+            if (impulse > 0) angularAssist.addLocal(jet.arm.cross(jet.axis, linearAssist).multLocal(impulse));
+        }
+        flight.assist(step, angularAssist);
+    }
+
+    /** 物理线程联合求解当前启用的力与力矩行，向设备写入本步油门。 */
     private void allocate() {
-        allocator.subtractKnown(0, 0, 0, 0, -yawTarget, 0);
         var solution = allocator.solve();
         for (int i = 0; i < jets.length; i++) {
             if (!jets[i].controlled || allocator.problem().upperBounds()[i] == 0) continue;

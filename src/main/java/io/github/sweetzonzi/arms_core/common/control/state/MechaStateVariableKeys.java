@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.control.state;
 
 import cn.solarmoon.spark_core.state_machine.graph.StateVariableKey;
+import net.minecraft.core.Rotations;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
@@ -96,6 +97,9 @@ public final class MechaStateVariableKeys {
 
     /** 悬浮机构展开量，0 为收拢到位，1 为展开到位。 */
     public static final StateVariableKey<Float> HOVER_DEPLOYMENT = key("arms_core:hover_deployment", 0f);
+    /** 飞行作动器归一化输入，依次是抬头、右偏航、右滚，范围均为 [-1,1]。 */
+    public static final StateVariableKey<Rotations> FLIGHT_INPUT =
+            key("arms_core:flight_input", new Rotations(0, 0, 0));
 
     /** 当前能量值（用于 sprint 消耗和 dodge 消耗） */
     public static final StateVariableKey<Float> ENERGY =
@@ -302,7 +306,11 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Boolean> EVENT_TOGGLE_DRIVE =
             key("arms_core:event_toggle_drive", false);
 
-    /** 本帧是否有飞行切换事件 */
+    /** 本步切换航迹跟随飞行。 */
+    public static final StateVariableKey<Boolean> EVENT_TOGGLE_FLIGHT =
+            key("arms_core:event_toggle_flight", false);
+
+    /** 本帧是否有悬浮切换事件 */
     public static final StateVariableKey<Boolean> EVENT_TOGGLE_FLY =
             key("arms_core:event_toggle_fly", false);
 

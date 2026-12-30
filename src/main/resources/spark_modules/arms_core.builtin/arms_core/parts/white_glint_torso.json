@@ -51,6 +51,14 @@
           }
         },
         "subsystems": {
+          "subsystem.arms_core.flight_lift": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_flight_lift",
+            "locator": "waist_socket",
+            "direction": [0, 0.848048, 0.529919],
+            "apply_to": "assembly",
+            "force_at": "center"
+          },
           "subsystem.arms_core.waist_driver": {
             "type": "machine_max:joint_driver",
             "definition": "arms_core:regular_waist_driver",
@@ -547,6 +555,45 @@
       }
     },
     "locomotion": {
+      "flight": {
+        "thrusters": {
+          "default": {
+            "subsystem.arms_core.flight_lift": "q.input_forward() <= 0 ? 1 : math.max(0.175, 1 - q.ground_speed() / 75)",
+            "subsystem.arms_core.jet_back_1": 1,
+            "subsystem.arms_core.jet_back_2": 1,
+            "subsystem.arms_core.jet_left_wb_u_open_1": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wb_u_open_2": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wb_u_open_3": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wing_u_1": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wing_u_2": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wing_u_3": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wb_d_open_1": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wb_d_open_2": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wb_d_open_3": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wing_d_1": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wing_d_2": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wing_d_3": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wing_d_4": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wb_u_open_1": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wb_u_open_2": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wb_u_open_3": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wing_u_1": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wing_u_2": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wing_u_3": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wb_d_open_1": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wb_d_open_2": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wb_d_open_3": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wing_d_1": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wing_d_2": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wing_d_3": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_right_wing_d_4": "q.hover_deployment() >= 1",
+            "subsystem.arms_core.jet_left_wb_u_fold": "q.hover_deployment() == 0",
+            "subsystem.arms_core.jet_left_wb_d_fold": "q.hover_deployment() == 0",
+            "subsystem.arms_core.jet_right_wb_u_fold": "q.hover_deployment() == 0",
+            "subsystem.arms_core.jet_right_wb_d_fold": "q.hover_deployment() == 0"
+          }
+        }
+      },
       "hover": {
         "lift_force": 1370,
         "down_force": 350,

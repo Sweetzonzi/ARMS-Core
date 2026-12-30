@@ -31,6 +31,30 @@ public final class LogicMolangContext extends SparkMolangContext<IAnimatable<?>>
     @QueryBinding("is_vertical")
     public double isVertical(String name) { return variables.get(VERTICAL).molangName().equals(name) ? 1 : 0; }
 
+    /** 物理线程读取飞行俯仰输入。
+     * @return 归一化值 [-1,1]，抬头为正，飞行外为零
+     */
+    @QueryBinding("pitch_input")
+    public double pitchInput() {
+        return variables.get(FLIGHT_INPUT).getX();
+    }
+
+    /** 物理线程读取飞行偏航输入。
+     * @return 归一化值 [-1,1]，右转为正，飞行外为零
+     */
+    @QueryBinding("yaw_input")
+    public double yawInput() {
+        return variables.get(FLIGHT_INPUT).getY();
+    }
+
+    /** 物理线程读取飞行滚转输入。
+     * @return 归一化值 [-1,1]，右滚为正，飞行外为零
+     */
+    @QueryBinding("roll_input")
+    public double rollInput() {
+        return variables.get(FLIGHT_INPUT).getZ();
+    }
+
     @QueryBinding("hover_deployment")
     public double hoverDeployment() { return variables.get(HOVER_DEPLOYMENT); }
 
@@ -51,6 +75,20 @@ public final class LogicMolangContext extends SparkMolangContext<IAnimatable<?>>
 
     @QueryBinding("ground_speed")
     public double groundSpeed() { return variables.get(StateVariableKeys.SPEED); }
+
+    /**
+     * 物理线程读取这一步的驾驶纵轴。
+     * @return [-1, 1]，正值前推，负值反推，未输入为零
+     */
+    @QueryBinding("input_forward")
+    public double inputForward() { return variables.get(StateVariableKeys.INPUT_FORWARD); }
+
+    /**
+     * 物理线程读取合速度，飞行时采用对地速度近似静风空速。
+     * @return 三维速率（m/s），包含爬升和下落
+     */
+    @QueryBinding("air_speed")
+    public double airSpeed() { return Math.hypot(groundSpeed(), verticalSpeed()); }
 
     @QueryBinding("vertical_speed")
     public double verticalSpeed() { return variables.get(StateVariableKeys.VERTICAL_SPEED); }

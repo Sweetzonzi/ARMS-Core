@@ -142,7 +142,8 @@ public final class MechaLogicStateMachine {
         // air_vert 可能刚在姿态转换时启动，本步就要选到驱动图对应的空中状态。
         if (after == Posture.AIR) {
             var mode = variables.get(LOCOMOTION_MODE);
-            if ((mode == LocomotionMode.HOVER) != variables.get(IS_HOVERING)) {
+            if ((mode == LocomotionMode.HOVER) != variables.get(IS_HOVERING)
+                    || (mode == LocomotionMode.FLIGHT) != variables.get(IS_FLYING)) {
                 childMachines.get("air_vert").triggerEvent("propulsion");
             } else if (previousMode != mode || before != after) {
                 // 离地或切换地面驱动时，按目标模式的喷口权限判定本步持续助推。

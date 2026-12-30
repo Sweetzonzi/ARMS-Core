@@ -17,9 +17,10 @@ import java.util.Optional;
 /** 单个身体变体授予的运动能力。支撑点名称只在该变体内有效。 */
 public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, Mode<Drive> driving,
                              Mode<Slide> sliding, Mode<Skim> skimming, Mode<Hover> hovering,
+                             Optional<ThrusterRules> flight,
                              PushOff pushOff, ThrusterRules thrusters) {
     public static final LocomotionAttr NONE = new LocomotionAttr(
-            Map.of(), Mode.empty(), Mode.empty(), Mode.empty(), Mode.empty(), Mode.empty(), PushOff.NONE, ThrusterRules.NONE);
+            Map.of(), Mode.empty(), Mode.empty(), Mode.empty(), Mode.empty(), Mode.empty(), Optional.empty(), PushOff.NONE, ThrusterRules.NONE);
 
     /** 各模式的驱动能力与喷口授权独立。纯授权块只含 thrusters，不构造带默认牵引和支撑的驱动件。 */
     public record Mode<T>(Optional<T> drive, ThrusterRules jets) {
@@ -53,6 +54,7 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
             case SLIDE -> sliding.jets;
             case SKIM -> skimming.jets;
             case HOVER -> hovering.jets;
+            case FLIGHT -> flight.orElse(ThrusterRules.NONE);
         };
     }
 
@@ -260,6 +262,8 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
             Mode.field("slide", Slide.CODEC).forGetter(LocomotionAttr::sliding),
             Mode.field("skim", SKIM_CODEC).forGetter(LocomotionAttr::skimming),
             Mode.field("hover", HOVER_CODEC).forGetter(LocomotionAttr::hovering),
+            ThrusterRules.CODEC.optionalFieldOf("thrusters", ThrusterRules.NONE).codec()
+                    .optionalFieldOf("flight").forGetter(LocomotionAttr::flight),
             PUSH_OFF_CODEC.optionalFieldOf("push_off", PushOff.NONE).forGetter(LocomotionAttr::pushOff),
             ThrusterRules.CODEC.optionalFieldOf("thrusters", ThrusterRules.NONE).forGetter(LocomotionAttr::thrusters)
     ).apply(i, LocomotionAttr::new)).validate(attr -> {
@@ -290,7 +294,7 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
         return DataResult.success(new LocomotionAttr(Map.of(),
                 new Mode<>(legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG)), ThrusterRules.NONE),
                 new Mode<>(legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of(), Drive.DEFAULT)), ThrusterRules.NONE),
-                Mode.empty(), Mode.empty(), Mode.empty(), PushOff.NONE, ThrusterRules.NONE));
+                Mode.empty(), Mode.empty(), Mode.empty(), Optional.empty(), PushOff.NONE, ThrusterRules.NONE));
     }, attr -> DataResult.success(Pair.of(attr.isEmpty() ? Optional.empty() : Optional.of(attr), Optional.empty())));
 
     public boolean isEmpty() {
@@ -301,7 +305,7 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
 
     /** 声明过运动能力的机体在末件损毁后保持失能，纯喷口部件不影响兼容腿。 */
     public boolean hasDrive() {
-        return walk().isPresent() || drive().isPresent() || slide().isPresent() || skim().isPresent() || hover().isPresent();
+        return walk().isPresent() || drive().isPresent() || slide().isPresent() || skim().isPresent() || hover().isPresent() || flight.isPresent();
     }
 
     public int mask() {
@@ -309,7 +313,8 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
                 | (drive().isPresent() ? LocomotionMode.DRIVE.bit() : 0)
                 | (slide().isPresent() ? LocomotionMode.SLIDE.bit() : 0)
                 | (skim().filter(s -> s.skim().providesLift()).isPresent() ? LocomotionMode.SKIM.bit() : 0)
-                | (hover().filter(h -> h.hover().providesLift()).isPresent() ? LocomotionMode.HOVER.bit() : 0);
+                | (hover().filter(h -> h.hover().providesLift()).isPresent() ? LocomotionMode.HOVER.bit() : 0)
+                | (flight.isPresent() ? LocomotionMode.FLIGHT.bit() : 0);
     }
 
     public void validate(String variantName, VariantAttr variant) {

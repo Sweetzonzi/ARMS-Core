@@ -207,6 +207,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public static final EntityDataAccessor<Float> DATA_HOVER_DEPLOYMENT =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.FLOAT);
 
+    /** 跟随呈现快照交付飞行作动器的三轴控制量。 */
+    public static final EntityDataAccessor<Rotations> DATA_FLIGHT_INPUT =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.ROTATIONS);
+
     /** 随控制器速度交接的世界水平意图，按整机在方向变化时发送。 */
     public static final EntityDataAccessor<Integer> DATA_MOVE_INTENT =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.INT);
@@ -233,6 +237,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         DEFAULT_VALUES.put(DATA_OPERATOR_MODE, OperatorMode.EXPLORE.molangName());
         DEFAULT_VALUES.put(DATA_COMBAT_POSE, (byte) 0);
         DEFAULT_VALUES.put(DATA_HOVER_DEPLOYMENT, 0f);
+        DEFAULT_VALUES.put(DATA_FLIGHT_INPUT, new Rotations(0, 0, 0));
         DEFAULT_VALUES.put(DATA_MOVE_INTENT, WorldDirection.NONE.packed());
     }
 

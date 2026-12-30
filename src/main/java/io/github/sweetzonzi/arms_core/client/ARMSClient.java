@@ -115,6 +115,7 @@ public final class ARMSClient {
     private static WorldDirection lastFacing;
     private static Vec3 lastLook = Vec3.ZERO;
     private static Vec3 lastGlance = Vec3.ZERO;
+    private static float lastFlightPitch;
     /** 交互收尾维持六个游戏刻，正常刻速下约 300 毫秒。 */
     private static final int INTERACTION_HOLD = 6;
     private static int interactionTicks;
@@ -464,6 +465,11 @@ public final class ARMSClient {
                 queueEvent(MechaEvent.TOGGLE_FLY);
             }
         }
+        while (ARMSKeyMappings.TOGGLE_FLIGHT.consumeClick()) {
+            if (accept && targetCoreId != null && mc.player != null && !mc.player.isPassenger()) {
+                queueEvent(MechaEvent.TOGGLE_FLIGHT);
+            }
+        }
         while (ARMSKeyMappings.TOGGLE_OPERATOR_MODE.consumeClick()) {
             // 短/长按分流由 tickWeaponSelectorTab 统一轮询处理，此处只排空点击队列防止积压。
             suppressVanillaPlayerList(mc);
@@ -704,9 +710,17 @@ public final class ARMSClient {
         boolean mainHeld = weapons && ARMSKeyMappings.FIRE_MAIN.isDown();
         hipInput.tick(active != null && isLocalCombatMode(), mainHeld);
         var profile = controls(active, mainHeld);
+        boolean flight = active != null && (LocomotionMode.FLIGHT.molangName().equals(
+                active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODE)) || events.justQueued(MechaEvent.TOGGLE_FLIGHT));
+        boolean coast = flight && !firstPerson && profile.facing() == ControlProfile.Facing.MOVEMENT
+                && !keys.moving() && !jumpDown && (keyFlags & MechaInputPayload.BIT_TRY_CROUCH) == 0;
+        float flightPitch = flight && !coast ? MechaCameraController.inputPitch(mc) : 0f;
+        if (flight) keyFlags |= MechaInputPayload.BIT_FLIGHT_VIEW;
         var move = keys.movement(profile.movementYaw(yaw, bodyYaw));
-        var facing = active == null ? WorldDirection.relative(yaw, 1, 0)
-                : profile.requestedFacing(firstPerson, yaw, bodyYaw, look);
+        WorldDirection facing;
+        if (coast) facing = WorldDirection.NONE;
+        else if (active == null || flight) facing = WorldDirection.relative(yaw, 1, 0);
+        else facing = profile.requestedFacing(firstPerson, yaw, bodyYaw, look);
         if (active == null || mc.screen != null) interactionTicks = 0;
         else if (player.isUsingItem() || mc.gameMode != null && mc.gameMode.isDestroying()) interactionTicks = INTERACTION_HOLD;
         boolean interacting = interactionTicks > 0;
@@ -726,7 +740,7 @@ public final class ARMSClient {
 
         boolean changed = !hasSentOnce || !move.equals(lastMove) || !facing.equals(lastFacing)
                 || look.distanceToSqr(lastLook) > 1e-6 || glance.distanceToSqr(lastGlance) > 1e-6
-                || keyFlags != lastKeyFlags;
+                || flightPitch != lastFlightPitch || keyFlags != lastKeyFlags;
         lastMove = move;
         lastFacing = facing;
         lastKeyFlags = keyFlags;
@@ -743,7 +757,8 @@ public final class ARMSClient {
 
         PacketDistributor.sendToServer(new MechaInputPayload(
                 coreId, move, facing, look, glance,
-                keyFlags, events.sequence(), eventBits, events.dodgeWorld()));
+                keyFlags, events.sequence(), eventBits, events.dodgeWorld(), flightPitch));
+        lastFlightPitch = flightPitch;
 
         lastLook = look;
         lastGlance = glance;

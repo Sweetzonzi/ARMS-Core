@@ -20,6 +20,7 @@ import io.github.sweetzonzi.machine_max.common.mech.subsystem.ThrusterSubsystem;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -487,6 +488,67 @@ public final class ThrusterDriveGameTest {
             core.prePhysicsTick(STEP_SECONDS);
             if (control.snapshotLogicState().vertical() != Vertical.FALL)
                 throw new AssertionError("失去升力喷口后应回到无动力飞行");
+        });
+    }
+
+    /**
+     * 服务端主线程安排空中交接，物理线程验证模式、作动量和喷口出力。
+     * @param helper 本次测试的场景与完成条件
+     */
+    @GameTest(template = "empty_platform", batch = "armsThruster", timeoutTicks = 300)
+    public static void flightControl(GameTestHelper helper) {
+        scenario(helper, 342, false, core -> {
+            var control = core.getMechaControl();
+            var jets = core.getSubsystemController().getThrusters();
+            var front = new WorldDirection(0, 1);
+            var forward = MechaConditionSnapshot.builder().moveWorld(front).facingWorld(front)
+                    .flightView(new Vec3(0, 0, 1)).build();
+            core.writeConditionSnapshot(forward);
+            core.postEvent(MechaEvent.TOGGLE_FLIGHT);
+            core.prePhysicsTick(STEP_SECONDS);
+            if (control.getCurrentLocomotionMode() != LocomotionMode.FLIGHT
+                    || control.snapshotLogicState().vertical() != Vertical.FLY)
+                throw new AssertionError("飞行接管与空中动作应在同一物理步生效");
+            int deploy = (int) Math.ceil(core.getControlAttr().locomotion().hoverDeploymentTime() / STEP_SECONDS);
+            boolean open = false;
+            for (int i = 0; i <= deploy + 2; i++) {
+                core.prePhysicsTick(STEP_SECONDS);
+                float extension = control.snapshotLogicState().hoverDeployment();
+                for (var jet : jets) {
+                    if (jet.deliveredImpulse() <= 0) continue;
+                    if (jet.name.endsWith("_fold") && extension > 0) throw new AssertionError("展开时收拢面应关闭");
+                    if (jet.name.contains("_open_")) {
+                        if (extension < 1) throw new AssertionError("机构到位后才可启用展开面");
+                        open = true;
+                    }
+                }
+            }
+            if (!open) throw new AssertionError("飞行前推应调度已展开的主推");
+            core.writeConditionSnapshot(forward.toBuilder().flightView(new Vec3(-1, 0, 1)).build());
+            core.prePhysicsTick(STEP_SECONDS);
+            var turn = control.snapshotLogicState().flightInput();
+            if (!(turn.getY() > 0 && turn.getZ() > 0)) throw new AssertionError("向右转弯时应请求右偏航和右滚转");
+            core.writeConditionSnapshot(forward.toBuilder().moveWorld(new WorldDirection(0, -1)).build());
+            for (int i = 0; i < 100; i++) core.prePhysicsTick(STEP_SECONDS);
+            double along = 0;
+            var axis = new Vector3f();
+            // 此处没有引擎积分，打开动力学采样窗口读取同一姿态的轴线及最近一次交付量。
+            var controller = core.getSubsystemController();
+            controller.beginPhysicsStep(core, STEP_SECONDS);
+            try {
+                for (var jet : jets) {
+                    jet.worldAxis(axis);
+                    along += jet.deliveredImpulse() * axis.z;
+                }
+            } finally {
+                controller.endPhysicsStep();
+            }
+            if (!(along < 0)) throw new AssertionError("反推时合冲量应朝后，实际纵向冲量 " + along);
+            core.postEvent(MechaEvent.TOGGLE_FLY);
+            core.prePhysicsTick(STEP_SECONDS);
+            var state = control.snapshotLogicState();
+            if (state.vertical() != Vertical.HOVER || state.hoverDeployment() != 1 || state.flightInput().getZ() != 0)
+                throw new AssertionError("悬浮接管时应维持展开状态并释放飞行舵量");
         });
     }
 }

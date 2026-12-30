@@ -79,4 +79,18 @@ class ThrusterRulesTest {
         assertEquals(0, aux.mask());
         assertTrue(aux.rules(LocomotionMode.SLIDE).actions().containsKey("default"));
     }
+
+    @Test void flightGrantsItsOwnModeAndIsolatesJetLimits() {
+        var codec = LocomotionAttr.FIELDS.codec();
+        var input = JsonParser.parseString("""
+                {"locomotion":{"flight":{"thrusters":{"default":{"nozzle":0.7}}},
+                               "hover":{"thrusters":{"default":{"nozzle":0.2}}}}}
+                """);
+        var attr = codec.parse(JsonOps.INSTANCE, input).getOrThrow();
+        assertEquals(LocomotionMode.FLIGHT.bit(), attr.mask());
+        assertTrue(attr.hasDrive());
+        assertEquals(.7, attr.rules(LocomotionMode.FLIGHT).actions().get("default").get("nozzle").left().orElseThrow());
+        assertEquals(.2, attr.rules(LocomotionMode.HOVER).actions().get("default").get("nozzle").left().orElseThrow());
+        assertEquals(attr, codec.parse(JsonOps.INSTANCE, codec.encodeStart(JsonOps.INSTANCE, attr).getOrThrow()).getOrThrow());
+    }
 }

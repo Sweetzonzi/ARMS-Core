@@ -280,4 +280,20 @@ class ARMSNetworkCodecTest {
         assertEquals(input, MechaInputPayload.STREAM_CODEC.decode(buffer));
         assertEquals(42, buffer.readInt());
     }
+
+    @Test
+    void flightPitchIsIndependentOfWeaponAimAndDodge() {
+        var packet = new MechaInputPayload(UUID.randomUUID(), WorldDirection.NONE, new WorldDirection(1, 0),
+                new Vec3(0, 0, 1), Vec3.ZERO, MechaInputPayload.BIT_FLIGHT_VIEW, 8,
+                (1 << MechaEvent.TOGGLE_FLIGHT.ordinal()) | (1 << MechaEvent.DODGE.ordinal()),
+                new WorldDirection(0, -1), -67.5f);
+        var buffer = newBuffer();
+        try {
+            MechaInputPayload.STREAM_CODEC.encode(buffer, packet);
+            assertEquals(packet, MechaInputPayload.STREAM_CODEC.decode(buffer));
+            assertEquals(0, buffer.readableBytes());
+        } finally {
+            buffer.release();
+        }
+    }
 }

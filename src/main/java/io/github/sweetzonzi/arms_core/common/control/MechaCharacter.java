@@ -711,7 +711,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         }
         boolean stepping = mode == LocomotionMode.WALK;
         boolean enabled = active && supported && deckSupport == null && Float.isFinite(smoothGroundY)
-                && mode != LocomotionMode.HOVER && mode != LocomotionMode.SKIM
+                && mode.isGroundMode() && mode != LocomotionMode.SKIM
                 && gait != Gait.DODGE && !jumpHeld && !isBoosting();
         var intent = moveIntent;
         idleFeet = enabled && stepping && standing && !intent.present()
@@ -788,6 +788,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         sliding = mode == LocomotionMode.SLIDE;
         boolean skimming = mode == LocomotionMode.SKIM;
         boolean hovering = mode == LocomotionMode.HOVER;
+        boolean flying = mode == LocomotionMode.FLIGHT;
         if (!skimming && !hovering && !hoverPartStates.isEmpty()) {
             hoverPartStates.clear();
         }
@@ -824,7 +825,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                 && controllerBottomY >= rootY && initialRootHeight > GroundProbe.EPSILON;
         if (rebaseSole) controllerBottomY = rootY - initialRootHeight;
         center.y = controllerBottomY + controllerHalfHeight;
-        boolean adapt = active && riding == null && !hovering && !skimming;
+        boolean adapt = active && riding == null && !hovering && !skimming && !flying;
         float stepHeight = controlAttr.stepHeight(mode);
         List<WheelDrive.Leg> wheels = active && driving && canDrive && wheelInput != null
                 ? wheelInput.assembly.poweredWheels(comStart, wheelInput.forward) : List.of();
@@ -854,9 +855,9 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (thrusters != null) departureDeck.set(deckVelocity);
         boolean legDodge = active && dodgeRequest.present() && (thrusters == null || canDodge());
         if (legDodge) updateDodge(motion);
-        boolean handleJump = active && !dodgeRequest.present() && !hovering;
+        boolean handleJump = active && !dodgeRequest.present() && !hovering && !flying;
         boolean launched = handleJump && updateJump(dt, motion, !skimming && canDrive && riding == null);
-        if (thrusters != null) {
+        if (thrusters != null && !flying) {
             var intent = moveIntent;
             if (driving && wheelInput != null) {
                 float throttle = wheelInput.enabled ? wheelInput.throttle : 0;
@@ -893,7 +894,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                     if (canDrive && riding == null) updateHover(dt, motion);
                 }
             }
-            if (hovering || skimming || !supported && !trackingDriveStep()) blockLowWall(motion, dt);
+            if (hovering || flying || skimming || !supported && !trackingDriveStep()) blockLowWall(motion, dt);
         }
 
         if (adapt && (supported || trackingDriveStep()) && deckSupport == null) {
@@ -972,7 +973,8 @@ public class MechaCharacter extends PhysicsRigidBody {
         center.y = controllerBottomY + controllerHalfHeight;
         lastMinRootY = minRootY;
         lastDriving = driving;
-        if (active) joint.followControllerStep(pose, minRootY, deckVelocity.y, mode, getHSpeed());
+        if (active && flying) joint.freeFlight();
+        else if (active) joint.followControllerStep(pose, minRootY, deckVelocity.y, mode, getHSpeed(), dt);
         else joint.suspend();
         updateInvulnerability(dt);
         // 只更新物理线程读口，跨线程样本等求解完成后再发布。
