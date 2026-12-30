@@ -1,11 +1,12 @@
 package io.github.sweetzonzi.arms_core.client.camera;
 
-import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.client.ARMSClient;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.presentation.MechaMotionInputs;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import io.github.sweetzonzi.machine_max.client.event.ComputeCameraPosEvent;
 import io.github.sweetzonzi.machine_max.client.input.CameraController;
@@ -55,8 +56,8 @@ public final class MechaCameraController {
     private Vec3 previous;
     private final FollowSpring horizontal = new FollowSpring();
     private final FollowSpring vertical = new FollowSpring();
-    /** 上一帧呈现中心的世界速度（格/秒）。 */
-    private Vec3 velocity = Vec3.ZERO;
+    /** 上一帧使用的运动快照，首个有效样本只建立速度基准。 */
+    private MechaMotionInputs.@Nullable Sample previousMotion;
     private long lastTime;
     private double shoulder = side;
     private double aim;
@@ -360,10 +361,11 @@ public final class MechaCameraController {
     }
 
     /**
+     * 客户端渲染线程按呈现位置构图，用同一时间轴上的世界速度变化驱动跟随弹簧。
      * @param mc 客户端，提供画幅和玩家设置的垂直视场角
      * @param camera 已应用本帧观察角的镜头
      * @param center 呈现中心的世界坐标（格）
-     * @param dt 两个呈现样本间的秒数，暂停时为零
+     * @param dt 渲染帧间隔（秒），首次定位或暂停时为零
      * @return 避障后的世界机位（格）
      */
     private Vec3 update(Minecraft mc, Camera camera, Vec3 center, double dt) {
@@ -371,7 +373,6 @@ public final class MechaCameraController {
         Vec3 right = new Vec3(camera.getLeftVector()).reverse();
         Vec3 forward = new Vec3(camera.getLookVector());
         Vec3 up = new Vec3(camera.getUpVector());
-        Vec3 delta = center.subtract(previous);
         previous = center;
         boolean aiming = ARMSClient.isAiming(owner);
         aim = Mth.lerp(1 - Math.exp(-dt / (aiming ? AIM : COMBAT).response()), aim, aiming ? 1 : 0);
@@ -388,16 +389,19 @@ public final class MechaCameraController {
         double screenHeight = 2 * distance * Math.tan(Math.toRadians(fov) / 2);
         double screenWidth = screenHeight * aspect;
 
+        var motion = owner.getPresentedMotion();
+        var last = previousMotion;
+        previousMotion = motion;
         if (dt > 0) {
-            // 在世界空间求速度变化，再投影到同一帧的右轴，避免转镜头时产生虚假的侧向加速。
-            Vec3 next = delta.scale(1 / dt);
-            Vec3 change = next.subtract(velocity);
-            velocity = next;
+            // 同一快照可跨多帧，速度变化只作用一次，弹簧每帧继续收敛。
+            Vec3 change = motion == null || last == null || motion == last ? Vec3.ZERO
+                    : new Vec3(motion.x() - last.x(), motion.y() - last.y(), motion.z() - last.z());
             horizontal.step(change.dot(right), Mth.lerp(aim, 7, 18), screenWidth * Mth.lerp(aim, .13, .04), dt);
             vertical.step(change.y, Mth.lerp(aim, 10, 22), screenHeight * Mth.lerp(aim, .10, .04), dt);
             if (LATERAL_LOOK_AHEAD) {
                 // 可选前瞻仅调整构图，不参与弹簧运动。
-                double lateral = velocity.dot(right);
+                double lateral = motion == null ? 0
+                        : motion.x() * right.x + motion.y() * right.y + motion.z() * right.z;
                 double target = Mth.clamp(lateral / 5, -1, 1) * (Math.signum(lateral) == side ? .035 : .055);
                 lead = Mth.lerp(1 - Math.exp(-dt / .22), lead, target);
             }
@@ -427,11 +431,11 @@ public final class MechaCameraController {
         private double speed;
 
         /**
-         * 以帧内匀速运动的跟随点为参考系，解析推进相对运动。
-         * @param velocityChange 机体相邻帧速度之差（格/秒），横向沿当前镜头右轴，垂向沿世界正 Y 轴
+         * 客户端渲染线程以帧内匀速运动的跟随点为参考系，解析推进相对运动。
+         * @param velocityChange 呈现快照的速度变化量（格/秒），横向沿当前镜头右轴，垂向沿世界正 Y 轴
          * @param omega 自然角频率（弧度/秒），阻尼比固定为一
          * @param limit 当前构图下该轴允许的最大绝对偏移（格）
-         * @param dt 两次呈现采样间隔（秒），须为正值
+         * @param dt 渲染帧间隔（秒），须为正值
          */
         private void step(double velocityChange, double omega, double limit, double dt) {
             // 机体变速瞬间相机保留原速度。匀速时相对误差自行收敛，无需区分运动来源。
