@@ -1,0 +1,15 @@
+{
+  "type": "machine_max:thruster",
+  "basic_durability": 40,
+  "control_inputs": [],
+  "max_thrust": 190,
+  "response_time": 0,
+  "ignition": {
+    "impulse": 66
+  },
+  "particles": {
+    "on_ignite": [
+      "machine_max:thruster_flash"
+    ]
+  }
+}

@@ -1,0 +1,368 @@
+{
+  "type": "arms_core:body",
+  "gravity_factor": 1.25,
+  "variants": {
+    "left": {
+      "model": "arms_core:white_glint",
+      "animations": "arms_core:white_glint",
+      "scale": 0.58,
+      "textures": "arms_core:textures/part/white_glint.png",
+      "tags": [
+        "arms_core:regular/leg",
+        "arms_core:regular/left"
+      ],
+      "locomotion": {
+        "push_off": {
+          "horizontal_impulse": 190,
+          "vertical_impulse": 138,
+          "boost_force": 130,
+          "dodge_angle": 7
+        },
+        "supports": {
+          "sole": {
+            "sub_part": "shin",
+            "hit_box": "LeftShinHitBox"
+          }
+        },
+        "walk": {
+          "supports": [
+            "sole"
+          ],
+          "max_force": 350,
+          "lift_power": 300,
+          "drag_limit": 40,
+          "walk_speed": 1.6,
+          "jog_speed": 4.317,
+          "brake_assist": 1.0,
+          "brake_force": 180
+        },
+        "thrusters": {
+          "dodge": {
+            "subsystem.arms_core.jet_retro": 1,
+            "subsystem.arms_core.jet_thigh_upper_retro": 1,
+            "subsystem.arms_core.jet_thigh_lower_retro": 1,
+            "subsystem.arms_core.jet_calf": 1
+          }
+        },
+        "hover": {
+          "thrusters": {
+            "default": {
+              "subsystem.arms_core.jet_retro": 1,
+              "subsystem.arms_core.jet_thigh_upper_retro": 1,
+              "subsystem.arms_core.jet_thigh_lower_retro": 1,
+              "subsystem.arms_core.jet_calf": 1
+            },
+            "sprint": {
+              "subsystem.arms_core.jet_retro": 0.8,
+              "subsystem.arms_core.jet_thigh_upper_retro": 1,
+              "subsystem.arms_core.jet_thigh_lower_retro": 1,
+              "subsystem.arms_core.jet_calf": 1
+            }
+          }
+        },
+        "slide": {
+          "supports": [
+            "sole"
+          ],
+          "thrusters": {
+            "default": {
+              "subsystem.arms_core.jet_retro": 0.4,
+              "subsystem.arms_core.jet_thigh_upper_retro": 0.8,
+              "subsystem.arms_core.jet_thigh_lower_retro": 0.8,
+              "subsystem.arms_core.jet_calf": 0.5
+            },
+            "sprint": {
+              "subsystem.arms_core.jet_retro": 0.8,
+              "subsystem.arms_core.jet_thigh_upper_retro": 1,
+              "subsystem.arms_core.jet_thigh_lower_retro": 1,
+              "subsystem.arms_core.jet_calf": 1
+            }
+          }
+        }
+      },
+      "sub_parts": {
+        "thigh": {
+          "start_bone": "ARMS_LeftThigh",
+          "block_collision": "false",
+          "mass": 7,
+          "hit_boxes": {
+            "LeftThighHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_hip_plug": {
+              "locator": "left_hip_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:regular/torso"
+                ]
+              }
+            },
+            "left_knee_socket": {
+              "locator": "left_knee_socket",
+              "definition": "arms_core:ragdoll_left_knee",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.left_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:regular_knee_driver",
+              "connector": "left_knee_socket"
+            },
+            "subsystem.arms_core.jet_thigh_upper_retro": {
+              "type": "machine_max:thruster",
+              "definition": "arms_core:white_glint_vernier",
+              "locator": "jet_thigh_upper_retro",
+              "direction": [
+                0,
+                0,
+                1
+              ],
+              "apply_to": "assembly",
+              "force_at": "locator"
+            },
+            "subsystem.arms_core.jet_thigh_lower_retro": {
+              "type": "machine_max:thruster",
+              "definition": "arms_core:white_glint_vernier",
+              "locator": "jet_thigh_lower_retro",
+              "direction": [
+                0,
+                0,
+                1
+              ],
+              "apply_to": "assembly",
+              "force_at": "locator"
+            }
+          }
+        },
+        "shin": {
+          "start_bone": "ARMS_LeftShin",
+          "block_collision": "false",
+          "mass": 4,
+          "hit_boxes": {
+            "LeftShinHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "left_knee_plug": {
+              "locator": "left_knee_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.jet_retro": {
+              "type": "machine_max:thruster",
+              "definition": "arms_core:white_glint_reverse",
+              "locator": "jet_retro",
+              "direction": [
+                0,
+                0,
+                1
+              ],
+              "apply_to": "assembly",
+              "force_at": "locator"
+            },
+            "subsystem.arms_core.jet_calf": {
+              "type": "machine_max:thruster",
+              "definition": "arms_core:white_glint_calf",
+              "locator": "jet_calf",
+              "direction": [
+                0,
+                1,
+                0
+              ],
+              "apply_to": "assembly",
+              "force_at": "locator"
+            }
+          }
+        }
+      }
+    },
+    "right": {
+      "model": "arms_core:white_glint",
+      "animations": "arms_core:white_glint",
+      "scale": 0.58,
+      "textures": "arms_core:textures/part/white_glint.png",
+      "tags": [
+        "arms_core:regular/leg",
+        "arms_core:regular/right"
+      ],
+      "locomotion": {
+        "push_off": {
+          "horizontal_impulse": 190,
+          "vertical_impulse": 138,
+          "boost_force": 130,
+          "dodge_angle": 7
+        },
+        "supports": {
+          "sole": {
+            "sub_part": "shin",
+            "hit_box": "RightShinHitBox"
+          }
+        },
+        "walk": {
+          "supports": [
+            "sole"
+          ],
+          "max_force": 350,
+          "lift_power": 300,
+          "drag_limit": 40,
+          "walk_speed": 1.6,
+          "jog_speed": 4.317,
+          "brake_assist": 1.0,
+          "brake_force": 180
+        },
+        "thrusters": {
+          "dodge": {
+            "subsystem.arms_core.jet_retro": 1,
+            "subsystem.arms_core.jet_thigh_upper_retro": 1,
+            "subsystem.arms_core.jet_thigh_lower_retro": 1,
+            "subsystem.arms_core.jet_calf": 1
+          }
+        },
+        "hover": {
+          "thrusters": {
+            "default": {
+              "subsystem.arms_core.jet_retro": 1,
+              "subsystem.arms_core.jet_thigh_upper_retro": 1,
+              "subsystem.arms_core.jet_thigh_lower_retro": 1,
+              "subsystem.arms_core.jet_calf": 1
+            },
+            "sprint": {
+              "subsystem.arms_core.jet_retro": 0.8,
+              "subsystem.arms_core.jet_thigh_upper_retro": 1,
+              "subsystem.arms_core.jet_thigh_lower_retro": 1,
+              "subsystem.arms_core.jet_calf": 1
+            }
+          }
+        },
+        "slide": {
+          "supports": [
+            "sole"
+          ],
+          "thrusters": {
+            "default": {
+              "subsystem.arms_core.jet_retro": 0.4,
+              "subsystem.arms_core.jet_thigh_upper_retro": 0.8,
+              "subsystem.arms_core.jet_thigh_lower_retro": 0.8,
+              "subsystem.arms_core.jet_calf": 0.5
+            },
+            "sprint": {
+              "subsystem.arms_core.jet_retro": 0.8,
+              "subsystem.arms_core.jet_thigh_upper_retro": 1,
+              "subsystem.arms_core.jet_thigh_lower_retro": 1,
+              "subsystem.arms_core.jet_calf": 1
+            }
+          }
+        }
+      },
+      "sub_parts": {
+        "thigh": {
+          "start_bone": "ARMS_RightThigh",
+          "block_collision": "false",
+          "mass": 7,
+          "hit_boxes": {
+            "RightThighHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_hip_plug": {
+              "locator": "right_hip_plug",
+              "definition": "arms_core:regular_plug",
+              "overwrite": {
+                "required_tags": [
+                  "arms_core:regular/torso"
+                ]
+              }
+            },
+            "right_knee_socket": {
+              "locator": "right_knee_socket",
+              "definition": "arms_core:ragdoll_right_knee",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.right_knee_driver": {
+              "type": "machine_max:joint_driver",
+              "definition": "arms_core:regular_knee_driver",
+              "connector": "right_knee_socket"
+            },
+            "subsystem.arms_core.jet_thigh_upper_retro": {
+              "type": "machine_max:thruster",
+              "definition": "arms_core:white_glint_vernier",
+              "locator": "jet_thigh_upper_retro",
+              "direction": [
+                0,
+                0,
+                1
+              ],
+              "apply_to": "assembly",
+              "force_at": "locator"
+            },
+            "subsystem.arms_core.jet_thigh_lower_retro": {
+              "type": "machine_max:thruster",
+              "definition": "arms_core:white_glint_vernier",
+              "locator": "jet_thigh_lower_retro",
+              "direction": [
+                0,
+                0,
+                1
+              ],
+              "apply_to": "assembly",
+              "force_at": "locator"
+            }
+          }
+        },
+        "shin": {
+          "start_bone": "ARMS_RightShin",
+          "block_collision": "false",
+          "mass": 4,
+          "hit_boxes": {
+            "RightShinHitBox": {
+              "type": "box"
+            }
+          },
+          "connectors": {
+            "right_knee_plug": {
+              "locator": "right_knee_plug",
+              "definition": "arms_core:regular_plug",
+              "internal": true
+            }
+          },
+          "subsystems": {
+            "subsystem.arms_core.jet_retro": {
+              "type": "machine_max:thruster",
+              "definition": "arms_core:white_glint_reverse",
+              "locator": "jet_retro",
+              "direction": [
+                0,
+                0,
+                1
+              ],
+              "apply_to": "assembly",
+              "force_at": "locator"
+            },
+            "subsystem.arms_core.jet_calf": {
+              "type": "machine_max:thruster",
+              "definition": "arms_core:white_glint_calf",
+              "locator": "jet_calf",
+              "direction": [
+                0,
+                1,
+                0
+              ],
+              "apply_to": "assembly",
+              "force_at": "locator"
+            }
+          }
+        }
+      }
+    }
+  }
+}

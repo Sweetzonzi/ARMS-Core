@@ -1,0 +1,699 @@
+{
+  "type": "arms_core:body",
+  "gravity_factor": 1.25,
+  "variants": {
+    "model": "arms_core:white_glint",
+    "animations": "arms_core:white_glint",
+    "scale": 0.58,
+    "textures": "arms_core:textures/part/white_glint.png",
+    "tags": [
+      "arms_core:regular/torso"
+    ],
+    "sub_parts": {
+      "abdomen": {
+        "start_bone": "ARMS_Abdomen",
+        "end_bones": [
+          "ARMS_LeftThigh",
+          "ARMS_RightThigh"
+        ],
+        "block_collision": "ground",
+        "mass": 16,
+        "hit_boxes": {
+          "AbdomenHitBox": {
+            "type": "box"
+          }
+        },
+        "connectors": {
+          "waist_socket": {
+            "locator": "waist_socket",
+            "definition": "arms_core:ragdoll_waist",
+            "internal": true
+          },
+          "left_hip_socket": {
+            "locator": "left_hip_socket",
+            "definition": "arms_core:ragdoll_left_hip",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:regular/leg",
+                "arms_core:regular/left"
+              ]
+            }
+          },
+          "right_hip_socket": {
+            "locator": "right_hip_socket",
+            "definition": "arms_core:ragdoll_right_hip",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:regular/leg",
+                "arms_core:regular/right"
+              ]
+            }
+          }
+        },
+        "subsystems": {
+          "subsystem.arms_core.waist_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_waist_driver",
+            "connector": "waist_socket"
+          },
+          "subsystem.arms_core.left_hip_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_hip_driver",
+            "connector": "left_hip_socket"
+          },
+          "subsystem.arms_core.right_hip_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_hip_driver",
+            "connector": "right_hip_socket"
+          },
+          "subsystem.arms_core.motion_control": {
+            "type": "arms_core:mecha_controller",
+            "definition": "arms_core:regular_control",
+            "control_group_preset": "arms_core:mecha_default",
+            "main_weapon_aim_tolerance_deg": 180.0
+          }
+        }
+      },
+      "chest": {
+        "start_bone": "ARMS_Chest",
+        "end_bones": [
+          "ARMS_LeftUpperArm",
+          "ARMS_RightUpperArm"
+        ],
+        "block_collision": "ground",
+        "mass": 12,
+        "hit_boxes": {
+          "ChestHitBox": {
+            "type": "box"
+          }
+        },
+        "connectors": {
+          "waist_plug": {
+            "locator": "waist_plug",
+            "definition": "arms_core:regular_plug",
+            "internal": true,
+            "overwrite": {
+              "direction": "yn"
+            }
+          },
+          "neck_socket": {
+            "locator": "neck_socket",
+            "definition": "arms_core:ragdoll_neck",
+            "internal": true
+          },
+          "left_shoulder_socket": {
+            "locator": "left_shoulder_socket",
+            "definition": "arms_core:ragdoll_left_shoulder",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:regular/arm",
+                "arms_core:regular/left"
+              ]
+            }
+          },
+          "right_shoulder_socket": {
+            "locator": "right_shoulder_socket",
+            "definition": "arms_core:ragdoll_right_shoulder",
+            "overwrite": {
+              "required_tags": [
+                "arms_core:regular/arm",
+                "arms_core:regular/right"
+              ]
+            }
+          }
+        },
+        "subsystems": {
+          "subsystem.arms_core.neck_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_neck_driver",
+            "connector": "neck_socket"
+          },
+          "subsystem.arms_core.left_shoulder_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_shoulder_driver",
+            "connector": "left_shoulder_socket"
+          },
+          "subsystem.arms_core.right_shoulder_driver": {
+            "type": "machine_max:joint_driver",
+            "definition": "arms_core:regular_shoulder_driver",
+            "connector": "right_shoulder_socket"
+          },
+          "subsystem.arms_core.jet_back_1": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_main",
+            "locator": "jet_back_1",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_back_2": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_main",
+            "locator": "jet_back_2",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wb_u_fold": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_fold",
+            "locator": "jet_left_wb_u_fold",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wb_u_open_1": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_left_wb_u_open_1",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wb_u_open_2": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_left_wb_u_open_2",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wb_u_open_3": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_left_wb_u_open_3",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wing_u_1": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_left_wing_u_1",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wing_u_2": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_left_wing_u_2",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wing_u_3": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_left_wing_u_3",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wb_d_fold": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_fold",
+            "locator": "jet_left_wb_d_fold",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wb_d_open_1": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_left_wb_d_open_1",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wb_d_open_2": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_left_wb_d_open_2",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wb_d_open_3": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_left_wb_d_open_3",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wing_d_1": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_left_wing_d_1",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wing_d_2": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_left_wing_d_2",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wing_d_3": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_left_wing_d_3",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_left_wing_d_4": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_left_wing_d_4",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wb_u_fold": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_fold",
+            "locator": "jet_right_wb_u_fold",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wb_u_open_1": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_right_wb_u_open_1",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wb_u_open_2": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_right_wb_u_open_2",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wb_u_open_3": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_right_wb_u_open_3",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wing_u_1": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_right_wing_u_1",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wing_u_2": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_right_wing_u_2",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wing_u_3": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_right_wing_u_3",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wb_d_fold": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_fold",
+            "locator": "jet_right_wb_d_fold",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wb_d_open_1": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_right_wb_d_open_1",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wb_d_open_2": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_right_wb_d_open_2",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wb_d_open_3": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing_lift",
+            "locator": "jet_right_wb_d_open_3",
+            "direction": [
+              0,
+              0,
+              1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wing_d_1": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_right_wing_d_1",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wing_d_2": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_right_wing_d_2",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wing_d_3": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_right_wing_d_3",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          },
+          "subsystem.arms_core.jet_right_wing_d_4": {
+            "type": "machine_max:thruster",
+            "definition": "arms_core:white_glint_wing",
+            "locator": "jet_right_wing_d_4",
+            "direction": [
+              0,
+              0,
+              -1
+            ],
+            "apply_to": "assembly",
+            "force_at": "locator"
+          }
+        }
+      },
+      "head": {
+        "start_bone": "ARMS_Head",
+        "block_collision": "true",
+        "mass": 5,
+        "hit_boxes": {
+          "HeadHitBox": {
+            "type": "box",
+            "subsystem": "subsystem.arms_core.motion_control"
+          }
+        },
+        "connectors": {
+          "neck_plug": {
+            "locator": "neck_plug",
+            "definition": "arms_core:regular_plug",
+            "internal": true,
+            "overwrite": {
+              "direction": "yn"
+            }
+          }
+        }
+      }
+    },
+    "locomotion": {
+      "hover": {
+        "lift_force": 1370,
+        "down_force": 350,
+        "climb_speed": 9,
+        "max_force": 0,
+        "max_tilt_angle": 0,
+        "thrusters": {
+          "default": {
+            "subsystem.arms_core.jet_back_1": 0.85,
+            "subsystem.arms_core.jet_back_2": 0.85,
+            "subsystem.arms_core.jet_left_wb_u_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_u_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_u_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_u_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_u_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_u_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_d_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_d_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_d_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_4": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_u_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_u_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_u_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_u_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_u_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_u_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_d_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_d_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_d_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_4": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')"
+          },
+          "sprint": {
+            "subsystem.arms_core.jet_back_1": 1,
+            "subsystem.arms_core.jet_back_2": 1,
+            "subsystem.arms_core.jet_left_wb_u_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_u_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_u_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_u_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_u_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_u_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_d_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_d_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_d_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_4": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_u_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_u_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_u_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_u_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_u_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_u_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_d_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_d_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_d_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_4": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')"
+          },
+          "dodge": {
+            "subsystem.arms_core.jet_back_1": 1,
+            "subsystem.arms_core.jet_back_2": 1,
+            "subsystem.arms_core.jet_left_wb_u_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_u_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_u_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_u_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_u_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_u_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_d_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_d_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wb_d_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_left_wing_d_4": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_u_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_u_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_u_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_u_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_u_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_u_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_d_open_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_d_open_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wb_d_open_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_1": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_2": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_3": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')",
+            "subsystem.arms_core.jet_right_wing_d_4": "q.hover_deployment() >= 1 && q.is_locomotion_mode('hover')"
+          }
+        }
+      },
+      "thrusters": {
+        "dodge": {
+          "subsystem.arms_core.jet_back_1": 1,
+          "subsystem.arms_core.jet_back_2": 1,
+          "subsystem.arms_core.jet_left_wb_u_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')",
+          "subsystem.arms_core.jet_left_wb_d_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')",
+          "subsystem.arms_core.jet_right_wb_u_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')",
+          "subsystem.arms_core.jet_right_wb_d_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')"
+        },
+        "jump": {
+          "subsystem.arms_core.jet_left_wb_u_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')",
+          "subsystem.arms_core.jet_left_wb_d_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')",
+          "subsystem.arms_core.jet_right_wb_u_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')",
+          "subsystem.arms_core.jet_right_wb_d_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')"
+        },
+        "jump_boost": {
+          "subsystem.arms_core.jet_left_wb_u_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.3",
+          "subsystem.arms_core.jet_left_wb_d_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.3",
+          "subsystem.arms_core.jet_right_wb_u_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.3",
+          "subsystem.arms_core.jet_right_wb_d_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.3"
+        },
+        "air_boost": {
+          "subsystem.arms_core.jet_left_wb_u_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')",
+          "subsystem.arms_core.jet_left_wb_d_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')",
+          "subsystem.arms_core.jet_right_wb_u_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')",
+          "subsystem.arms_core.jet_right_wb_d_fold": "q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')"
+        }
+      },
+      "slide": {
+        "thrusters": {
+          "default": {
+            "subsystem.arms_core.jet_back_1": 0.8,
+            "subsystem.arms_core.jet_back_2": 0.8,
+            "subsystem.arms_core.jet_left_wb_u_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.15",
+            "subsystem.arms_core.jet_left_wb_d_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.15",
+            "subsystem.arms_core.jet_right_wb_u_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.15",
+            "subsystem.arms_core.jet_right_wb_d_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.15"
+          },
+          "sprint": {
+            "subsystem.arms_core.jet_back_1": 1,
+            "subsystem.arms_core.jet_back_2": 1,
+            "subsystem.arms_core.jet_left_wb_u_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.3",
+            "subsystem.arms_core.jet_left_wb_d_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.3",
+            "subsystem.arms_core.jet_right_wb_u_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.3",
+            "subsystem.arms_core.jet_right_wb_d_fold": "(q.hover_deployment() == 0 && !q.is_locomotion_mode('hover')) * 0.3"
+          }
+        }
+      }
+    }
+  }
+}

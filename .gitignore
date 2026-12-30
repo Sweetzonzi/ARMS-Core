@@ -34,3 +34,8 @@ Thumbs.db
 
 # Local discovery link to the tracked skills directory
 /.agents/skills
+
+# 白闪美术资源仅授权本地试验，禁止提交或分发
+/src/main/resources/spark_modules/arms_core.builtin/arms_core/models/part/white_glint.json
+/src/main/resources/spark_modules/arms_core.builtin/arms_core/textures/part/white_glint.png
+/src/main/resources/spark_modules/arms_core.builtin/arms_core/animations/part/white_glint/

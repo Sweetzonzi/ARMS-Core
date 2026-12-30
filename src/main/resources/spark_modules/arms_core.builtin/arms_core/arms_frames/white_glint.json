@@ -1,0 +1,99 @@
+{
+  "core": "torso",
+  "camera": {
+    "first_person_offset_y": 0.58,
+    "third_person_offset_y": 0.5,
+    "eye": {
+      "sub_part": "head",
+      "locator": "viewpoint"
+    }
+  },
+  "locomotion": {
+    "walk": {
+      "steering_torque": 500.0,
+      "steering_speed": 200.0,
+      "step_height": 0.6,
+      "transitions": [
+        { "slide": "event.sprint" },
+        { "slide": "event.dodge" }
+      ]
+    },
+    "slide": {
+      "steering_torque": 500.0,
+      "steering_speed": 200.0,
+      "step_height": 0.6
+    },
+    "hover_deployment_time": 2.125
+  },
+  "parts": {
+    "torso": {
+      "part": "arms_core:white_glint_torso"
+    },
+    "left_arm": {
+      "part": "arms_core:white_glint_arm",
+      "variant": "left"
+    },
+    "right_arm": {
+      "part": "arms_core:white_glint_arm",
+      "variant": "right"
+    },
+    "left_leg": {
+      "part": "arms_core:white_glint_leg",
+      "variant": "left"
+    },
+    "right_leg": {
+      "part": "arms_core:white_glint_leg",
+      "variant": "right"
+    }
+  },
+  "connections": [
+    {
+      "a": {
+        "member": "torso",
+        "sub_part": "chest",
+        "connector": "left_shoulder_socket"
+      },
+      "b": {
+        "member": "left_arm",
+        "sub_part": "upper_arm",
+        "connector": "left_shoulder_plug"
+      }
+    },
+    {
+      "a": {
+        "member": "torso",
+        "sub_part": "chest",
+        "connector": "right_shoulder_socket"
+      },
+      "b": {
+        "member": "right_arm",
+        "sub_part": "upper_arm",
+        "connector": "right_shoulder_plug"
+      }
+    },
+    {
+      "a": {
+        "member": "torso",
+        "sub_part": "abdomen",
+        "connector": "left_hip_socket"
+      },
+      "b": {
+        "member": "left_leg",
+        "sub_part": "thigh",
+        "connector": "left_hip_plug"
+      }
+    },
+    {
+      "a": {
+        "member": "torso",
+        "sub_part": "abdomen",
+        "connector": "right_hip_socket"
+      },
+      "b": {
+        "member": "right_leg",
+        "sub_part": "thigh",
+        "connector": "right_hip_plug"
+      }
+    }
+  ]
+}
