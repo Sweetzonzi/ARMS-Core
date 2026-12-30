@@ -18,7 +18,7 @@ import org.jetbrains.annotations.Nullable;
 /**
  * 机娘的 MoLang 求值上下文 —— 把内容包用到的 {@code query.*} 落到 ARMS-Core 的真实数据上。
  * <p>
- * 在 Machine-Max 的 {@link MechMolangContext} 零件上下文上补充机娘运动与姿态查询；
+ * 继承 Machine-Max 的 {@link MechMolangContext} 零件上下文，提供机娘运动与姿态查询。
  * 中央素体动画与每个 Part 共用这些值，但仍各自保留动画体绑定。
  *
  * <h3>绑定对象</h3>
@@ -253,7 +253,7 @@ public class MechaMolangContext extends MechMolangContext {
     }
 
     /**
-     * 注入逻辑层与表现层共用的变量容器，由表现层编排器在建立四台姿态机之前调一次。
+     * 表现层编排器先注入逻辑层与表现层共用的变量容器，再建立四台姿态机。
      * <p>
      * 注入的容器只在物理线程读写（逻辑层写、本类的绑定方法读），因此这里只发布引用本身。
      *
@@ -464,6 +464,12 @@ public class MechaMolangContext extends MechMolangContext {
     // 逻辑状态（变量容器）
     // ==========================================
 
+    /** 与权威侧喷口授权共用的机构进度，未绑定时保持收拢。 */
+    @QueryBinding("hover_deployment")
+    public double hoverDeployment() {
+        return variables == null ? 0 : variables.get(MechaStateVariableKeys.HOVER_DEPLOYMENT);
+    }
+
     /** 已提交的整机运动模式，装配能力和输入意图各自独立。 */
     @QueryBinding("is_locomotion_mode")
     public double queryIsLocomotionMode(String name) {
@@ -509,6 +515,15 @@ public class MechaMolangContext extends MechMolangContext {
     public double queryIsVertical(String name) {
         var vars = variables;
         return vars != null && vars.get(MechaStateVariableKeys.VERTICAL).molangName().equals(name) ? 1 : 0;
+    }
+
+    /**
+     * 物理线程查询机构是否应朝起跳方向偏转，包含起跳首步和持续助推。
+     * @return 需要跳跃姿态时为 1，未绑定或未请求时为 0
+     */
+    @QueryBinding("is_jump_drive")
+    public double queryIsJumpDrive() {
+        return flag(MechaStateVariableKeys.JUMP_DRIVE);
     }
 
     /** 水中姿态。 */

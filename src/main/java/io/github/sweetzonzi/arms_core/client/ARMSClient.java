@@ -101,8 +101,6 @@ public final class ARMSClient {
 
     /** 上帧跳跃键状态，用于检测松开边沿 */
     private static boolean wasJumpDown;
-    private static final int JUMP_WINDOW_TICKS = 7;
-    private static int jumpWindowTicks;
 
     private static final GaitInput gaitInput = new GaitInput();
     private static final HipInput hipInput = new HipInput();
@@ -269,7 +267,6 @@ public final class ARMSClient {
         combatLock = null;
         MechaCameraController.resetTargetFollow();
         events.clear();
-        jumpWindowTicks = 0;
         aimOwner = null;
         hasSentOnce = wasJumpDown = lastWalkToggle = false;
         gaitInput.clear();
@@ -461,6 +458,11 @@ public final class ARMSClient {
         }
         while (ARMSKeyMappings.CYCLE_LOCOMOTION.consumeClick()) {
             if (accept && targetCoreId != null) queueEvent(MechaEvent.TOGGLE_DRIVE);
+        }
+        while (ARMSKeyMappings.TOGGLE_HOVER.consumeClick()) {
+            if (accept && targetCoreId != null && mc.player != null && !mc.player.isPassenger()) {
+                queueEvent(MechaEvent.TOGGLE_FLY);
+            }
         }
         while (ARMSKeyMappings.TOGGLE_OPERATOR_MODE.consumeClick()) {
             // 短/长按分流由 tickWeaponSelectorTab 统一轮询处理，此处只排空点击队列防止积压。
@@ -669,19 +671,6 @@ public final class ARMSClient {
 
         // ── 连续输入 ──
         boolean jumpDown = mc.options.keyJump.isDown();
-        if (jumpWindowTicks > 0) jumpWindowTicks--;
-        boolean canToggleHover = active != null
-                && LocomotionMode.HOVER.availableIn(active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODES));
-        if (!canToggleHover || player.isPassenger() || mc.screen != null || mc.getOverlay() != null) {
-            jumpWindowTicks = 0;
-        } else if (!wasJumpDown && (jumpDown || events.justQueued(MechaEvent.JUMP_PRESS))) {
-            if (jumpWindowTicks > 0) {
-                queueEvent(MechaEvent.TOGGLE_FLY);
-                jumpWindowTicks = 0;
-            } else {
-                jumpWindowTicks = JUMP_WINDOW_TICKS;
-            }
-        }
         boolean jumpReleased = wasJumpDown && !jumpDown;
         wasJumpDown = jumpDown;
 

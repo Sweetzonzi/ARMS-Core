@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.control.attr;
 
 import com.mojang.datafixers.util.Pair;
+import com.mojang.datafixers.util.Either;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
@@ -14,10 +15,47 @@ import java.util.Map;
 import java.util.Optional;
 
 /** 单个身体变体授予的运动能力。支撑点名称只在该变体内有效。 */
-public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk, Optional<Drive> drive,
-                             Optional<Skim> skim, Optional<Hover> hover, PushOff pushOff) {
+public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, Mode<Drive> driving,
+                             Mode<Slide> sliding, Mode<Skim> skimming, Mode<Hover> hovering,
+                             PushOff pushOff, ThrusterRules thrusters) {
     public static final LocomotionAttr NONE = new LocomotionAttr(
-            Map.of(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), PushOff.NONE);
+            Map.of(), Mode.empty(), Mode.empty(), Mode.empty(), Mode.empty(), Mode.empty(), PushOff.NONE, ThrusterRules.NONE);
+
+    /** 各模式的驱动能力与喷口授权独立。纯授权块只含 thrusters，不构造带默认牵引和支撑的驱动件。 */
+    public record Mode<T>(Optional<T> drive, ThrusterRules jets) {
+        static <T> Mode<T> empty() { return new Mode<>(Optional.empty(), ThrusterRules.NONE); }
+
+        static <T> MapCodec<Mode<T>> field(String key, Codec<T> codec) {
+            var jetsOnly = Codec.unboundedMap(Codec.STRING, ThrusterRules.CODEC)
+                    .validate(m -> m.size() == 1 && m.containsKey("thrusters") && !m.get("thrusters").actions().isEmpty()
+                            ? DataResult.success(m) : DataResult.error(() -> key + " 纯辅助项需要 thrusters"));
+            var drive = Codec.mapPair(MapCodec.assumeMapUnsafe(codec),
+                    ThrusterRules.CODEC.optionalFieldOf("thrusters", ThrusterRules.NONE)).codec();
+            return Codec.either(jetsOnly, drive).<Mode<T>>xmap(
+                    v -> v.map(m -> new Mode<>(Optional.empty(), m.get("thrusters")),
+                            p -> new Mode<>(Optional.of(p.getFirst()), p.getSecond())),
+                    m -> m.drive.isPresent() ? Either.right(Pair.of(m.drive.get(), m.jets))
+                            : Either.left(Map.of("thrusters", m.jets))).optionalFieldOf(key, empty());
+        }
+    }
+
+    public Optional<Walk> walk() { return walking.drive; }
+    public Optional<Drive> drive() { return driving.drive; }
+    public Optional<Slide> slide() { return sliding.drive; }
+    public Optional<Skim> skim() { return skimming.drive; }
+    public Optional<Hover> hover() { return hovering.drive; }
+
+    /** 取本模式的覆盖层，缺少的动作由本件通用表提供。 */
+    public ThrusterRules rules(LocomotionMode mode) {
+        return switch (mode) {
+            case WALK -> walking.jets;
+            case DRIVE -> driving.jets;
+            case SLIDE -> sliding.jets;
+            case SKIM -> skimming.jets;
+            case HOVER -> hovering.jets;
+        };
+    }
+
     public static final LegDriveAttr DEFAULT_LEG = new LegDriveAttr(350f, 350f, 1.6f, 4.317f, 5.612f, 1f, 350f, 300f);
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "支撑点引用不能为空") : DataResult.success(name));
@@ -93,6 +131,13 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
                 legFields(DEFAULT_LEG, Codec.floatRange(0f, Float.MAX_VALUE)
                         .optionalFieldOf("lift_power", DEFAULT_LEG.liftPower())).forGetter(Walk::leg)
         ).apply(i, Walk::new));
+    }
+
+    /** 滑行只提供接地支撑。水平主动出力取喷口授权，阻力取承重碰撞箱的材质。 */
+    public record Slide(List<String> supports) {
+        static final Codec<Slide> CODEC = NAME.listOf().validate(names -> names.isEmpty()
+                ? DataResult.error(() -> "slide 需要至少一个支撑点") : DataResult.success(names))
+                .fieldOf("supports").xmap(Slide::new, Slide::supports).codec();
     }
 
     /** 一个部件的全部接地轮履共享一份动力。 */
@@ -210,19 +255,22 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
     private static final Codec<LocomotionAttr> CODEC = RecordCodecBuilder.<LocomotionAttr>create(i -> i.group(
             Codec.unboundedMap(NAME, Support.CODEC).optionalFieldOf("supports", Map.of())
                     .forGetter(LocomotionAttr::supports),
-            Walk.CODEC.optionalFieldOf("walk").forGetter(LocomotionAttr::walk),
-            Drive.CODEC.optionalFieldOf("drive").forGetter(LocomotionAttr::drive),
-            SKIM_CODEC.optionalFieldOf("skim").forGetter(LocomotionAttr::skim),
-            HOVER_CODEC.optionalFieldOf("hover").forGetter(LocomotionAttr::hover),
-            PUSH_OFF_CODEC.optionalFieldOf("push_off", PushOff.NONE).forGetter(LocomotionAttr::pushOff)
+            Mode.field("walk", Walk.CODEC).forGetter(LocomotionAttr::walking),
+            Mode.field("drive", Drive.CODEC).forGetter(LocomotionAttr::driving),
+            Mode.field("slide", Slide.CODEC).forGetter(LocomotionAttr::sliding),
+            Mode.field("skim", SKIM_CODEC).forGetter(LocomotionAttr::skimming),
+            Mode.field("hover", HOVER_CODEC).forGetter(LocomotionAttr::hovering),
+            PUSH_OFF_CODEC.optionalFieldOf("push_off", PushOff.NONE).forGetter(LocomotionAttr::pushOff),
+            ThrusterRules.CODEC.optionalFieldOf("thrusters", ThrusterRules.NONE).forGetter(LocomotionAttr::thrusters)
     ).apply(i, LocomotionAttr::new)).validate(attr -> {
-        if (attr.isEmpty()) return DataResult.error(() -> "locomotion 缺少 walk、drive、skim 或 hover");
-        if (!attr.pushOff.equals(PushOff.NONE) && attr.walk.isEmpty() && attr.drive.isEmpty()) {
-            return DataResult.error(() -> "push_off 需要 walk 或 drive");
+        if (attr.isEmpty()) return DataResult.error(() -> "locomotion 缺少驱动能力或喷口授权");
+        if (!attr.pushOff.equals(PushOff.NONE) && attr.walk().isEmpty() && attr.drive().isEmpty() && attr.slide().isEmpty()) {
+            return DataResult.error(() -> "push_off 需要 walk、drive 或 slide");
         }
-        for (var refs : List.of(attr.walk.map(Walk::supports).orElse(List.of()),
-                attr.drive.map(Drive::supports).orElse(List.of()),
-                attr.skim.map(Skim::supports).orElse(List.of()))) {
+        for (var refs : List.of(attr.walk().map(Walk::supports).orElse(List.of()),
+                attr.drive().map(Drive::supports).orElse(List.of()),
+                attr.slide().map(Slide::supports).orElse(List.of()),
+                attr.skim().map(Skim::supports).orElse(List.of()))) {
             for (var name : refs) {
                 if (!attr.supports.containsKey(name)) return DataResult.error(() -> "未定义支撑点 " + name);
             }
@@ -236,27 +284,38 @@ public record LocomotionAttr(Map<String, Support> supports, Optional<Walk> walk,
         var legacy = pair.getSecond();
         if (legacy.isEmpty()) return DataResult.success(pair.getFirst().orElse(NONE));
         if (pair.getFirst().isPresent()) return DataResult.error(() -> "不能同时声明 locomotion 和 locomotion_modes");
-        if (legacy.get().contains(LocomotionMode.HOVER) || legacy.get().contains(LocomotionMode.SKIM)) {
-            return DataResult.error(() -> "部件不能通过 locomotion_modes 授予悬浮能力");
+        if (legacy.get().stream().anyMatch(m -> m != LocomotionMode.WALK && m != LocomotionMode.DRIVE)) {
+            return DataResult.error(() -> "locomotion_modes 只支持 walk 和 drive");
         }
         return DataResult.success(new LocomotionAttr(Map.of(),
-                legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG)),
-                legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of(), Drive.DEFAULT)),
-                Optional.empty(), Optional.empty(), PushOff.NONE));
+                new Mode<>(legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG)), ThrusterRules.NONE),
+                new Mode<>(legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of(), Drive.DEFAULT)), ThrusterRules.NONE),
+                Mode.empty(), Mode.empty(), Mode.empty(), PushOff.NONE, ThrusterRules.NONE));
     }, attr -> DataResult.success(Pair.of(attr.isEmpty() ? Optional.empty() : Optional.of(attr), Optional.empty())));
 
     public boolean isEmpty() {
-        return walk.isEmpty() && drive.isEmpty() && skim.isEmpty() && hover.isEmpty();
+        return !hasDrive() && thrusters.actions().isEmpty() && walking.jets.actions().isEmpty()
+                && driving.jets.actions().isEmpty() && sliding.jets.actions().isEmpty()
+                && skimming.jets.actions().isEmpty() && hovering.jets.actions().isEmpty();
+    }
+
+    /** 声明过运动能力的机体在末件损毁后保持失能，纯喷口部件不影响兼容腿。 */
+    public boolean hasDrive() {
+        return walk().isPresent() || drive().isPresent() || slide().isPresent() || skim().isPresent() || hover().isPresent();
     }
 
     public int mask() {
-        return (walk.isPresent() ? LocomotionMode.WALK.bit() : 0)
-                | (drive.isPresent() ? LocomotionMode.DRIVE.bit() : 0)
-                | (skim.filter(s -> s.skim().providesLift()).isPresent() ? LocomotionMode.SKIM.bit() : 0)
-                | (hover.filter(h -> h.hover().providesLift()).isPresent() ? LocomotionMode.HOVER.bit() : 0);
+        return (walk().isPresent() ? LocomotionMode.WALK.bit() : 0)
+                | (drive().isPresent() ? LocomotionMode.DRIVE.bit() : 0)
+                | (slide().isPresent() ? LocomotionMode.SLIDE.bit() : 0)
+                | (skim().filter(s -> s.skim().providesLift()).isPresent() ? LocomotionMode.SKIM.bit() : 0)
+                | (hover().filter(h -> h.hover().providesLift()).isPresent() ? LocomotionMode.HOVER.bit() : 0);
     }
 
     public void validate(String variantName, VariantAttr variant) {
+        thrusters.validate(variantName + "/locomotion", variant);
+        for (var mode : LocomotionMode.values())
+            rules(mode).validate(variantName + "/locomotion/" + mode.molangName(), variant);
         supports.forEach((name, support) -> {
             var part = variant.subParts.get(support.subPart);
             String path = variantName + "/locomotion/supports/" + name;

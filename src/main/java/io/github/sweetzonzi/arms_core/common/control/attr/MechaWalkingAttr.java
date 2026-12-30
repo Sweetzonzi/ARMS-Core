@@ -1,7 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.control.attr;
 
 /**
- * 行走物理参数（硬编码，后续改为数据驱动）
+ * 行走控制器的物理常量与无支撑材质时的默认值。
  * <p>
  * 全部采用国际单位制。
  *
@@ -32,27 +32,10 @@ public final class MechaWalkingAttr {
     /** 本体最大出力 (N)，{@code F_max}——低速区间力上限 */
     public static final float F_MAX = 700.0f;
 
-    /**
-     * 裸足摩擦系数（<b>角色侧</b>），{@code μ_naked}——无助力腿时兜底。
-     * <p>
-     * 它写进控制器刚体的 {@code setFriction}，与地形侧摩擦相乘才是引擎实际使用的组合摩擦。
-     * 取 2.0 时组合值 {@code 2.0 × 0.5 = 1.0}，
-     * 爬坡上限 {@code atan(1.0) = 45°}，
-     * 要 35° 就取 1.4。
-     * <p>
-     * <b>取值 2.0 而不是 1.0 是必须的。</b>组合摩擦同时是控制力的饱和上限
-     * {@code μ_eff·N}：{@code m·g = 686.7 N} 在 μ_eff = 0.5 时上限只有 343 N，比
-     * {@code F_MAX = 700 N} 低一半，于是低速区的驱动力被锥截一半、起步加速度只有解析值的一半。
-     */
+    /** 未声明足底支撑几何时的角色侧摩擦，与承载面系数组合后限制基础牵引。 */
     public static final float MU_NAKED = 2.0f;
 
-    /**
-     * 地形侧摩擦系数（配置常量）。
-     * <p>
-     * 取 Bullet {@code btCollisionObject} 的默认值 0.5：全仓没有任何一处对地形调用
-     * {@code setFriction}，因此引擎用的就是它。逐方块材质接入之后这个常量会被
-     * 按接触对写入的实际值取代，组合摩擦的形式不变。
-     */
+    /** 物理空间无方块材质快照时采用的地形摩擦系数，匹配 Bullet 静态体的默认值。 */
     public static final float TERRAIN_FRICTION = 0.5f;
 
     /**
@@ -86,7 +69,7 @@ public final class MechaWalkingAttr {
      /**
      * WALK 模式的默认越障高度 (m)，对应素体 locomotion 配置中的 {@code walk.step_height}。
       * <p>
-     * 内容包可在素体 locomotion 中单独调整 WALK 与 DRIVE 的步高。默认 0.6 m 可越过半砖，
+     * 内容包可在素体 locomotion 中分别调整 WALK、DRIVE 和 SLIDE 的步高。默认 0.6 m 可越过半砖，
      * 但低于完整方块高度。
       */
     public static final float STEP_HEIGHT_BASE = 0.6f;

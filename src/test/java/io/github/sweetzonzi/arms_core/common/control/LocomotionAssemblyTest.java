@@ -46,4 +46,13 @@ class LocomotionAssemblyTest {
         assertEquals(0.2f, wheel.footprintReach(true), 1e-6f);
         assertEquals(0.2f, wheel.footprintReach(false), 1e-6f);
     }
+
+    @Test
+    void footMaterialUsesTheLocalDirectionWithoutAmplifyingDiagonalMotion() {
+        assertEquals(2, LocomotionAssembly.directionalFriction(Vector3f.UNIT_X, 2, 1, 0));
+        assertEquals(0, LocomotionAssembly.directionalFriction(Vector3f.UNIT_Z, 2, 1, 0));
+        assertEquals(1, LocomotionAssembly.directionalFriction(new Vector3f(-4, 0, 4), 2, 1, 0));
+        assertEquals(0.5, LocomotionAssembly.directionalFriction(Vector3f.UNIT_Y, 2, .5, 0));
+        assertEquals(0, LocomotionAssembly.directionalFriction(Vector3f.UNIT_X, -2, 1, 0));
+    }
 }

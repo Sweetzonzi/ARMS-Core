@@ -8,6 +8,7 @@ import cn.solarmoon.spark_core.animation.anim.BlendMode;
 import net.minecraft.core.Rotations;
 import cn.solarmoon.spark_core.animation.anim.AnimState;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimation;
+import cn.solarmoon.spark_core.animation.anim.origin.Loop;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
 import cn.solarmoon.spark_core.animation.model.ModelController;
 import cn.solarmoon.spark_core.animation.model.ModelIndex;
@@ -183,6 +184,7 @@ public final class MechaAnimPresenter {
 
     /** 常驻层实例；与姿态机同寿命，资源失效时一并清空 */
     private final List<AnimInstance> persistentInstances = new ArrayList<>();
+    private final List<AnimInstance> deployments = new ArrayList<>();
 
     /** 建立时观察到的资源对象：每个目标绑定的动画集与模型 */
     private final Map<IAnimatable<?>, ResourceStamp> resourceStamps = new IdentityHashMap<>();
@@ -296,6 +298,10 @@ public final class MechaAnimPresenter {
         boolean entering = !started;
         transitions.advance(variables, dt, events, reset || entering);
         if (!started) start(current, standard);
+        for (int i = 0; i < deployments.size(); i++) {
+            var anim = deployments.get(i);
+            anim.setTime(anim.getMaxLength() * variables.get(MechaStateVariableKeys.HOVER_DEPLOYMENT));
+        }
 
         syncPartContexts(current);
         OperatorMode mode = variables.get(MechaStateVariableKeys.OPERATOR_MODE);
@@ -547,33 +553,47 @@ public final class MechaAnimPresenter {
         }
     }
 
-    /**
-     * 建常驻并行动画层：一槽位一层，每层一个实例。
-     * <p>
-     * 起一次即完成，不需要每步干预——动画自身的循环设置让它持续播放，永不结束。
-     * <p>
-     * 槽位缺失静默跳过：查找走返回可空值的入口，不用找不到即抛异常的构造器；
-     * 资源侧的若干个 {@code pre_parallel} 槽位是空占位，替换资源包时也可能整体缺席。
-     * <p>
-     * 这里是经 {@code AnimInstance#enter()} 投递到物理线程的，而任务在本次物理步的事件处理
-     * 返回之后才被消费，因此新建实例的第一个 {@code physTick} 发生在下一个物理步，属预期。
-     */
+    /** 自带部件动画按声明顺序分层。整机人形动画只向缺少同名片段的目标补充预设层。 */
     private void startPersistentLayers(List<IAnimatable<?>> readyTargets, @Nullable OAnimationSet fallbackAnimations) {
-        for (Map.Entry<Integer, String> slot : MechaAnimPreset.PERSISTENT_SLOT_ANIMATIONS.entrySet()) {
-            int layer = AnimGroups.INSTANCE.persistent(slot.getKey());
-            for (IAnimatable<?> target : readyTargets) {
-                OAnimation animation = findAnimation(target, slot.getValue(), fallbackAnimations);
-                if (animation == null) continue;
-
-                AnimInstance instance = new AnimInstance(target, animation);
-                instance.setGroup(layer);
-                instance.setWeight(1f);
-                instance.setInTransitionTime(MechaAnimPreset.PERSISTENT_BLEND_SECONDS);
-                instance.setOutTransitionTime(MechaAnimPreset.PERSISTENT_BLEND_SECONDS);
-                instance.enter();
-                persistentInstances.add(instance);
+        for (var target : readyTargets) {
+            var controller = target.getAnimController();
+            var clips = controller.getOriginAnimations().getAnimations();
+            if (target instanceof AbstractPart<?>) {
+                // 悬浮展开的时间游标由整机进度驱动，切换方向时从当前姿态反向采样。
+                var deployment = clips.get("hover_deploy");
+                if (deployment != null && !controller.getControllerAnimations().contains("hover_deploy")) {
+                    var instance = startLoop(target, deployment, AnimGroups.OVERRIDE, BlendMode.OVERRIDE);
+                    instance.setSpeed(0);
+                    deployments.add(instance);
+                }
+                int before = -clips.size();
+                int after = AnimGroups.OVERRIDE + 1;
+                for (var entry : clips.entrySet()) {
+                    String name = entry.getKey();
+                    if (entry.getValue().getLoop() != Loop.TRUE || controller.getControllerAnimations().contains(name)) continue;
+                    if (name.startsWith("pre_parallel")) startLoop(target, entry.getValue(), before++, BlendMode.OVERRIDE);
+                    else if (name.startsWith("parallel")) startLoop(target, entry.getValue(), after++, BlendMode.ADDITIVE);
+                }
+            }
+            if (fallbackAnimations == null) continue;
+            for (var slot : MechaAnimPreset.PERSISTENT_SLOT_ANIMATIONS.entrySet()) {
+                if (target instanceof AbstractPart<?> && clips.containsKey(slot.getValue())) continue;
+                var animation = fallbackAnimations.getAnimation(slot.getValue());
+                if (animation != null) startLoop(target, animation, AnimGroups.INSTANCE.persistent(slot.getKey()), BlendMode.OVERRIDE);
             }
         }
+    }
+
+    private AnimInstance startLoop(IAnimatable<?> target, OAnimation animation, int group, BlendMode mode) {
+        target.getAnimController().getLayers().computeIfAbsent(group, ignored -> new AnimLayer()).setBlendMode(mode);
+        AnimInstance instance = new AnimInstance(target, animation);
+        instance.setGroup(group);
+        instance.setWeight(1f);
+        instance.setInTransitionTime(0f);
+        instance.setOutTransitionTime(0f);
+        instance.enter();
+        persistentInstances.add(instance);
+        return instance;
     }
 
     /**
@@ -693,6 +713,7 @@ public final class MechaAnimPresenter {
         machines.clear();
         recovering.clear();
         persistentInstances.clear();
+        deployments.clear();
         resourceStamps.clear();
         humanoidAnimations = OAnimationSet.getEMPTY();
         molangContext = null;

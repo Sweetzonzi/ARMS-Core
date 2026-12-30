@@ -390,6 +390,64 @@ class MechaControlTest {
     }
 
     @Test
+    void hoverInterpolatesMoveAndFacingIndependentlyAcrossTheYawSeam() {
+        available |= LocomotionMode.HOVER.bit();
+        var start = MechaConditionSnapshot.builder().moveWorld(WorldDirection.relative(175, 1, 0))
+                .facingWorld(WorldDirection.relative(50, 1, 0)).build();
+        control.applyConditionSnapshot(start);
+        control.postEvent(MechaEvent.TOGGLE_FLY);
+        control.frameLogic(.01f);
+        assertEquals(LocomotionMode.HOVER, control.getCurrentLocomotionMode());
+        assertEquals(start.moveWorld(), kcc.getMoveIntent());
+        var end = start.toBuilder().moveWorld(WorldDirection.relative(-175, 1, 0))
+                .facingWorld(WorldDirection.relative(30, 1, 0)).build();
+        for (int i = 1; i <= 5; i++) {
+            control.applyConditionSnapshot(end);
+            control.frameLogic(.01f);
+            var expected = WorldDirection.relative(175 + 2 * i, 1, 0);
+            assertEquals(expected.x(), kcc.getMoveIntent().x(), 1e-5);
+            assertEquals(expected.z(), kcc.getMoveIntent().z(), 1e-5);
+            assertEquals(50 - 4 * i, Math.toDegrees(kcc.getCurrentYaw()), .001);
+        }
+        assertEquals(end.moveWorld(), kcc.getMoveIntent());
+    }
+
+    @Test
+    void slideRetargetsFromCurrentAngleAndSnapsOnReleaseReversalAndWarp() {
+        available |= LocomotionMode.SLIDE.bit();
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        var start = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).build();
+        control.applyConditionSnapshot(start);
+        control.frameLogic(.01f);
+        assertEquals(LocomotionMode.SLIDE, control.getCurrentLocomotionMode());
+        control.applyConditionSnapshot(start.toBuilder().moveWorld(WorldDirection.relative(20, 1, 0)).build());
+        control.frameLogic(.025f);
+        assertEquals(10, kcc.getMoveIntent().yawDegrees(), .001);
+        control.applyConditionSnapshot(start.toBuilder().moveWorld(WorldDirection.relative(5, 1, 0)).build());
+        control.frameLogic(.01f);
+        assertEquals(9, kcc.getMoveIntent().yawDegrees(), .001);
+        assertEquals(9, Math.toDegrees(kcc.getCurrentYaw()), .001);
+        control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
+        control.frameLogic(.01f);
+        assertEquals(WorldDirection.NONE, kcc.getMoveIntent());
+        control.applyConditionSnapshot(start);
+        control.frameLogic(.01f);
+        assertEquals(start.moveWorld(), kcc.getMoveIntent());
+        var diagonal = WorldDirection.relative(45, 1, 0);
+        control.applyConditionSnapshot(start.toBuilder().moveWorld(diagonal).build());
+        control.frameLogic(.01f);
+        assertEquals(diagonal, kcc.getMoveIntent());
+        var back = new WorldDirection(0, -1);
+        control.applyConditionSnapshot(start.toBuilder().moveWorld(back).build());
+        control.frameLogic(.01f);
+        assertEquals(back, kcc.getMoveIntent());
+        var warp = WorldDirection.relative(168, 1, 0);
+        control.applyConditionSnapshot(start.toBuilder().moveWorld(warp).build());
+        control.beginPhysicsStep(.01f, true, ControllerState.ACTIVE);
+        assertEquals(warp, kcc.getMoveIntent());
+    }
+
+    @Test
     void hoverRequiresCreativeGrantAndConsumesJumpUntilReleased() {
         kcc.supportedForTest = false;
         control.postEvent(MechaEvent.TOGGLE_FLY);

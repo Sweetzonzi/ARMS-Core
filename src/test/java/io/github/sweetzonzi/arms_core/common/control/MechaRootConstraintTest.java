@@ -298,4 +298,105 @@ class MechaRootConstraintTest {
         var difference = expected.clone().inverse().mult(actual);
         assertEquals(1f, Math.abs(difference.getW()), 5e-4f, () -> expected + " vs " + actual);
     }
+
+    /** 物理线程验证转向使用世界 Y 轴，单向喷口可出力，根电机保留完整基础力矩。 */
+    @Test
+    void oneSidedYawKeepsBaseSpeedAndFullServoTorque() {
+        var mode = new ArmsFrame.Mode(40, 2);
+        var constraint = new MechaRootConstraint(controller, root, new ArmsFrame.Locomotion(mode, mode));
+        var pose = new Transform(Vector3f.ZERO, new Quaternion().fromAngles(.5f, 0, -.25f));
+        var local = new Quaternion(0, 1, 0, 0).mult(pose.getRotation());
+        root.setPhysicsRotation(local);
+        var walk = LocomotionMode.WALK;
+        assertEquals(0, constraint.yawDemand(pose, walk, 0, 1, .01f, 40, 0), .001);
+        controller.setPhysicsRotation(new Quaternion().fromAngles(0, .8f, 0));
+        assertEquals(40, constraint.yawDemand(pose, walk, 0, 1, .01f, 40, 0), .001);
+        assertEquals(0, constraint.yawDemand(pose, walk, 0, 0, .01f, 40, 40));
+        root.setAngularVelocity(new Vector3f(0, 2, 0));
+        assertEquals(0, constraint.yawDemand(pose, walk, 0, 1, .01f, 40, 0), .001);
+        root.setAngularVelocity(new Vector3f(0, 2.1f, 0));
+        assertEquals(0, constraint.yawDemand(pose, walk, 0, 1, .01f, 40, 0), .001);
+        assertEquals(-10, constraint.yawDemand(pose, walk, 0, 1, .01f, 0, 40), .001);
+        constraint.followControllerStep(pose, Float.NaN, 0, walk, 0);
+        var motor = assertInstanceOf(New6Dof.class, root.listJoints()[0]).getRotationMotor(1);
+        assertEquals(40, motor.get(MotorParam.MaxMotorForce));
+        assertEquals(2, motor.get(MotorParam.TargetVelocity));
+        constraint.followControllerStep(pose, Float.NaN, 0, walk, 0);
+        assertEquals(40, motor.get(MotorParam.MaxMotorForce));
+        constraint.release();
+    }
+
+    /** 双向能力由弱侧限制。伺服只放行实际达到的同向角速度，并且只在本步生效。 */
+    @Test
+    void boostFollowsWeakerDirectionAndOnlyReleasesActualYaw() {
+        var mode = new ArmsFrame.Mode(40, 2);
+        var constraint = new MechaRootConstraint(controller, root, new ArmsFrame.Locomotion(mode, mode));
+        var motor = assertInstanceOf(New6Dof.class, root.listJoints()[0]).getRotationMotor(1);
+        var hover = LocomotionMode.HOVER;
+        var pose = Transform.IDENTITY;
+        root.setPhysicsRotation(new Quaternion(0, 1, 0, 0));
+        for (int sign : new int[]{1, -1}) {
+            controller.setPhysicsRotation(new Quaternion().fromAngles(0, sign, 0));
+            root.setAngularVelocity(Vector3f.ZERO);
+            double positive = sign > 0 ? 160 : 120;
+            double negative = sign > 0 ? 120 : 160;
+            assertEquals(sign * 160, constraint.yawDemand(pose, hover, 0, 1, .01, positive, negative), 1e-6);
+            constraint.followControllerStep(pose, Float.NaN, 0, hover, 0);
+            assertEquals(2, motor.get(MotorParam.TargetVelocity));
+            root.setAngularVelocity(new Vector3f(0, 3 * sign, 0));
+            assertEquals(sign * 100, constraint.yawDemand(pose, hover, 0, 1, .01, positive, negative), 1e-6);
+            constraint.followControllerStep(pose, Float.NaN, 0, hover, 0);
+            assertEquals(3, motor.get(MotorParam.TargetVelocity));
+            assertEquals(40, motor.get(MotorParam.MaxMotorForce));
+            constraint.followControllerStep(pose, Float.NaN, 0, hover, 0);
+            assertEquals(2, motor.get(MotorParam.TargetVelocity));
+
+            root.setAngularVelocity(new Vector3f(0, 5 * sign, 0));
+            assertEquals(-sign * 100, constraint.yawDemand(pose, hover, 0, 1, .01, positive, negative), 1e-6);
+            constraint.followControllerStep(pose, Float.NaN, 0, hover, 0);
+            assertEquals(4, motor.get(MotorParam.TargetVelocity));
+            root.setAngularVelocity(new Vector3f(0, -5 * sign, 0));
+            constraint.yawDemand(pose, hover, 0, 1, .01, positive, negative);
+            constraint.followControllerStep(pose, Float.NaN, 0, hover, 0);
+            assertEquals(2, motor.get(MotorParam.TargetVelocity));
+        }
+        constraint.release();
+    }
+
+    /** 基础力矩为零时喷口独立驱动，零转速禁止主动转向，轮履的侧向过载上限始终生效。 */
+    @Test
+    void zeroBaseTorqueAndDriveOverloadStayBounded() {
+        var walk = new ArmsFrame.Mode(0, 2);
+        var drive = new ArmsFrame.DriveMode(40, 2, 1, .5f);
+        var slide = new ArmsFrame.Mode(40, 0);
+        var modes = new ArmsFrame.Locomotion(walk, drive, slide, java.util.List.of(), java.util.List.of(), 0);
+        var constraint = new MechaRootConstraint(controller, root, modes);
+        var motor = assertInstanceOf(New6Dof.class, root.listJoints()[0]).getRotationMotor(1);
+        root.setPhysicsRotation(new Quaternion(0, 1, 0, 0));
+        controller.setPhysicsRotation(new Quaternion().fromAngles(0, 1, 0));
+        var pose = Transform.IDENTITY;
+        assertEquals(50, constraint.yawDemand(pose, LocomotionMode.WALK, 0, 1, .01, 50, 50));
+        constraint.followControllerStep(pose, Float.NaN, 0, LocomotionMode.WALK, 0);
+        assertEquals(0, motor.get(MotorParam.MaxMotorForce));
+        root.setAngularVelocity(new Vector3f(0, 2, 0));
+        assertEquals(0, constraint.yawDemand(pose, LocomotionMode.WALK, 0, 1, .01, 50, 50));
+        assertEquals(0, constraint.yawDemand(pose, LocomotionMode.SLIDE, 0, 1, .01, 50, 50));
+        assertEquals(0, constraint.yawDemand(pose, LocomotionMode.DRIVE, 0, 1, .01, 0, 0));
+        double cap = 9.80665 / 4;
+        assertEquals((cap - 2) * 100, constraint.yawDemand(pose, LocomotionMode.DRIVE, 4, 1, .01, 120, 120), 1e-4);
+        root.setAngularVelocity(new Vector3f(0, 4, 0));
+        constraint.followControllerStep(pose, Float.NaN, 0, LocomotionMode.DRIVE, 10);
+        assertEquals(9.80665 / 10, motor.get(MotorParam.TargetVelocity), 1e-5);
+        constraint.release();
+    }
+
+    /** 物理线程验证跨越正负半周边界时取短弧。 */
+    @Test
+    void yawCrossesHalfTurnOnShortestArc() {
+        var constraint = new MechaRootConstraint(controller, root);
+        root.setPhysicsRotation(new Quaternion().fromAngles(0, -.1f, 0));
+        controller.setPhysicsRotation(new Quaternion().fromAngles(0, (float) -Math.PI + .1f, 0));
+        assertTrue(constraint.yawDemand(Transform.IDENTITY, LocomotionMode.WALK, 0, 1, .01f, 10, 10) > 0);
+        constraint.release();
+    }
 }

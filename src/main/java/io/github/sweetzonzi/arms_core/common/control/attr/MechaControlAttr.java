@@ -3,6 +3,7 @@ package io.github.sweetzonzi.arms_core.common.control.attr;
 import com.jme3.bullet.PhysicsSpace;
 import com.jme3.bullet.collision.shapes.CylinderCollisionShape;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 
 /**
  * 控制器圆柱的半径与全高、刚体质量、最大步高和根关节的偏航伺服参数。单位为 m、kg、N·m 与 °/s。
@@ -32,10 +33,15 @@ public record MechaControlAttr(float radius, float height, float mass, float wal
         java.util.Objects.requireNonNull(locomotion, "locomotion");
     }
 
-    /** 保留旧调用方的步高读取语义，对应 WALK 模式。 */
+    /** 步行模式的越障高度（m）。 */
     public float stepHeight() { return walkStepHeight; }
 
     public float stepHeight(boolean driving) { return driving ? driveStepHeight : walkStepHeight; }
+
+    /** 物理线程读取当前模式可越过的最大步高（m）。 */
+    public float stepHeight(LocomotionMode mode) {
+        return mode == LocomotionMode.SLIDE ? locomotion.slide().stepHeight() : stepHeight(mode == LocomotionMode.DRIVE);
+    }
 
     public CylinderCollisionShape newBodyShape() {
         return new CylinderCollisionShape(radius, height, PhysicsSpace.AXIS_Y);

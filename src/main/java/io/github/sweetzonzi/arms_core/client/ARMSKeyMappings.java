@@ -45,6 +45,11 @@ public final class ARMSKeyMappings {
             "key." + ARMS.MOD_ID + ".cycle_locomotion", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G, CATEGORY);
 
+    /** 开启或退出自由悬浮，默认 Y。 */
+    public static final KeyMapping TOGGLE_HOVER = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".toggle_hover", KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_Y, CATEGORY);
+
     /** 后置第三人称换肩，默认 H。 */
     public static final KeyMapping SWAP_SHOULDER = new KeyMapping(
             "key." + ARMS.MOD_ID + ".swap_shoulder", KeyConflictContext.IN_GAME,
@@ -83,6 +88,7 @@ public final class ARMSKeyMappings {
         event.register(TOGGLE_PRONE);
         event.register(TOGGLE_WALK);
         event.register(CYCLE_LOCOMOTION);
+        event.register(TOGGLE_HOVER);
         event.register(TOGGLE_OPERATOR_MODE);
         event.register(FIRE_MAIN);
         event.register(FIRE_OFFHAND);

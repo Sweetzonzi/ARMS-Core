@@ -203,6 +203,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     public static final EntityDataAccessor<Byte> DATA_COMBAT_POSE =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.BYTE);
 
+    /** 服务端机构行程，0 为收拢，1 为完全展开。首次跟踪也使用同一读数。 */
+    public static final EntityDataAccessor<Float> DATA_HOVER_DEPLOYMENT =
+            SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.FLOAT);
+
     /** 随控制器速度交接的世界水平意图，按整机在方向变化时发送。 */
     public static final EntityDataAccessor<Integer> DATA_MOVE_INTENT =
             SynchedEntityData.defineId(ArmsCore.class, EntityDataSerializers.INT);
@@ -228,6 +232,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         DEFAULT_VALUES.put(DATA_WALK_RATE, 1f);
         DEFAULT_VALUES.put(DATA_OPERATOR_MODE, OperatorMode.EXPLORE.molangName());
         DEFAULT_VALUES.put(DATA_COMBAT_POSE, (byte) 0);
+        DEFAULT_VALUES.put(DATA_HOVER_DEPLOYMENT, 0f);
         DEFAULT_VALUES.put(DATA_MOVE_INTENT, WorldDirection.NONE.packed());
     }
 
@@ -518,6 +523,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     private void refreshBodyBindings() {
         mechaControl.getLocomotion().bind(getRootSubPart(), topology,
                 List.of(LocomotionAttr.DEFAULT_LEG, LocomotionAttr.DEFAULT_LEG));
+        if (authoritative) mechaControl.bindThrusters(subsystemController);
         List<IAnimatable<?>> targets = new ArrayList<>();
         if (bodyAnimation != null) targets.add(bodyAnimation);
         targets.add(corePart);
@@ -895,7 +901,9 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
                     if (subsystem instanceof WeaponControllerSubsystem weapon) weapon.resetAim();
                 }
             }
-            subsystemController.prePhysicsTick();
+            // 需要实际起跳结果的机体在地面判定后交付本步动力，武器和关节仍在动画采样前接收控制量。
+            if (bodyPhysics != null && control.hasThrusters()) subsystemController.preparePhysicsInputs();
+            else subsystemController.prePhysicsTick();
             boolean active = !warped && controllerState == ControllerState.ACTIVE;
             if (authoritative) control.updateCombatPose(dt, controllerSubsystem.isMainWeaponHeld(), active);
             control.finishPhysicsStep(dt, controllerState);

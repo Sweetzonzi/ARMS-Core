@@ -18,7 +18,7 @@ public final class LogicMolangContext extends SparkMolangContext<IAnimatable<?>>
         this(new StateVariableContainer());
     }
 
-    LogicMolangContext(StateVariableContainer variables) {
+    public LogicMolangContext(StateVariableContainer variables) {
         this.variables = variables;
     }
 
@@ -30,6 +30,9 @@ public final class LogicMolangContext extends SparkMolangContext<IAnimatable<?>>
 
     @QueryBinding("is_vertical")
     public double isVertical(String name) { return variables.get(VERTICAL).molangName().equals(name) ? 1 : 0; }
+
+    @QueryBinding("hover_deployment")
+    public double hoverDeployment() { return variables.get(HOVER_DEPLOYMENT); }
 
     @QueryBinding("is_locomotion_mode")
     public double isMode(String name) { return variables.get(LOCOMOTION_MODE).molangName().equals(name) ? 1 : 0; }

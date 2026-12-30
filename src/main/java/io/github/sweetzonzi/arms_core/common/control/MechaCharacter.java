@@ -30,6 +30,7 @@ import io.github.sweetzonzi.arms_core.util.control.WheelDrive;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
+import net.minecraft.core.BlockPos;
 import org.jetbrains.annotations.Nullable;
 
 import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
@@ -144,6 +145,13 @@ public class MechaCharacter extends PhysicsRigidBody {
     private volatile float moveSpeedModifier = 1.0f;
     final LegPushOff pushOff = new LegPushOff();
     private WorldDirection dodgeRequest = WorldDirection.NONE;
+    @Nullable ThrusterDrive thrusters;
+    private @Nullable LocomotionAssembly groundAssembly;
+    private boolean sliding;
+    private final BlockPos.MutableBlockPos surfacePos = new BlockPos.MutableBlockPos();
+    private float surfaceFriction = MechaWalkingAttr.TERRAIN_FRICTION;
+    private float surfaceRolling = 1f;
+    private final Vector3f departureDeck = new Vector3f();
 
     /** 闪避无敌剩余时长 (s)，物理线程递减 */
     private float dodgeInvulnerableTimer;
@@ -288,7 +296,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         }
     }
     /**
-     * 写入本步的驱动输入。由编排层在 {@link #prePhysicsTick} 之前调用（物理线程）。
+     * 物理线程由编排层先写入本步驱动输入，再调用 {@link #prePhysicsTick}。
      *
      * @param attrs   有效驱动源
      * @param weights 档位权重
@@ -422,7 +430,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     public float getPoseRootHeight() { return controllerHalfHeight + poseRootOffsetY; }
 
-    // 已公开的读口和同步快照保留原有语义。
+    // 脚底与根偏移读数和 SyncState 使用相同的世界高度与站高基准。
     public float getBottomY() { return controllerBottomY; }
     public float getOffsetY() { return poseRootOffsetY; }
     public float getLoadHeight() { return minRootHeight; }
@@ -579,7 +587,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     }
 
     void requestDodgeImpulse(WorldDirection direction) {
-        if (canDodge() && !dodgeRequest.present()) dodgeRequest = direction;
+        if ((canDodge() || thrusters != null) && !dodgeRequest.present()) dodgeRequest = direction;
     }
 
     /** 出生和传送重置支撑历史，不能把跨越的距离当作物理速度。 */
@@ -694,26 +702,27 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     void prepareLegs(LocomotionAssembly assembly, float dt, LocomotionMode mode, Gait gait,
                      boolean active, boolean standing, @Nullable MechaAnimPresenter presenter) {
+        groundAssembly = assembly;
         if (!assembly.hasFeet()) {
             walkSupport.leave();
             legFrame.height.begin();
             idleFeet = false;
             return;
         }
-        boolean driving = mode == LocomotionMode.DRIVE;
+        boolean stepping = mode == LocomotionMode.WALK;
         boolean enabled = active && supported && deckSupport == null && Float.isFinite(smoothGroundY)
                 && mode != LocomotionMode.HOVER && mode != LocomotionMode.SKIM
                 && gait != Gait.DODGE && !jumpHeld && !isBoosting();
         var intent = moveIntent;
-        idleFeet = enabled && !driving && standing && !intent.present()
+        idleFeet = enabled && stepping && standing && !intent.present()
                 && getHSpeed() < (idleFeet ? 0.20f : 0.10f);
-        boolean walking = enabled && !driving && standing && !idleFeet;
+        boolean walking = enabled && stepping && standing && !idleFeet;
         boolean travelling = walking && walkPredictionVelocity(legFrame.walkVelocity);
         if (!travelling) getHorizontalVelocity(legFrame.walkVelocity);
         var drive = driveInput;
         if (walking && drive != null && !drive.attrs().isEmpty()
                 && dt > 0f && Float.isFinite(dt) && mass > 0f && gravity > 0f) {
-            float friction = supportFriction();
+            float friction = walkFriction();
             float slide = slideForce(friction);
             float slope = intent.present() ? slopePathScale(surfaceGradeAlong(intent.x(), intent.z())) : getWalkPathScale();
             assembly.walkTrajectory().drive(drive.attrs(), drive.weights(), GearResponse.GEARS.indexOf(gait),
@@ -731,7 +740,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean acceptHeight = idleFeet || (!followingSteps && !trackingDriveStep());
         boolean checkSoles = active && mode == LocomotionMode.WALK && bottomInitialized;
         legFrame.begin(enabled || checkSoles ? assembly.reference() : null, space, groundProbe, mode, dt, smoothGroundY,
-                controlAttr.stepHeight(driving), driving || idleFeet, walking, presenter, travelling,
+                controlAttr.stepHeight(mode), !stepping || idleFeet, walking, presenter, travelling,
                 walkPathScale, walkClimbRate, acceptHeight, bodyYaw);
         if (checkSoles) {
             boolean continuing = supported && walkSupport.enabled() && !isBoosting();
@@ -758,10 +767,17 @@ public class MechaCharacter extends PhysicsRigidBody {
      * 消费本步动画、移动请求和地面样本。所有刚体读写必须位于物理线程。
      * <p>失能时仍采样支撑以维持探针位置与同步，停止全部主动出力与动作事件，并放开根约束。
      *
+     * @param dt 正物理步长，s
+     * @param motion 控制根所在的连通装配运动
+     * @param root 运动参考根刚体
+     * @param joint 根姿态约束，负责转向目标与剩余伺服额度
+     * @param pose 本步动画混合的根局部位姿
      * @param requestedRootOffsetY 目标根相对探针中心的竖直偏移（m）
      * @param canSupport 身体是否有可用支撑几何，与腿能否主动出力分开
      * @param canDrive 当前模式是否有可用动力
      * @param riding 正在乘坐的装配，不能作为脚下平台
+     * @param mode 本步运动模式
+     * @param state 运动控制器工作状态
      */
     void prePhysicsTick(float dt, AssemblyMotion motion, PhysicsRigidBody root, MechaRootConstraint joint,
                         Transform pose, float requestedRootOffsetY, boolean canSupport, boolean canDrive,
@@ -769,6 +785,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                         ControllerState state) {
         boolean active = state == ControllerState.ACTIVE;
         boolean driving = mode == LocomotionMode.DRIVE;
+        sliding = mode == LocomotionMode.SLIDE;
         boolean skimming = mode == LocomotionMode.SKIM;
         boolean hovering = mode == LocomotionMode.HOVER;
         if (!skimming && !hovering && !hoverPartStates.isEmpty()) {
@@ -808,7 +825,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (rebaseSole) controllerBottomY = rootY - initialRootHeight;
         center.y = controllerBottomY + controllerHalfHeight;
         boolean adapt = active && riding == null && !hovering && !skimming;
-        float stepHeight = controlAttr.stepHeight(driving);
+        float stepHeight = controlAttr.stepHeight(mode);
         List<WheelDrive.Leg> wheels = active && driving && canDrive && wheelInput != null
                 ? wheelInput.assembly.poweredWheels(comStart, wheelInput.forward) : List.of();
         boolean powered = canDrive && (wheelInput == null || !wheels.isEmpty());
@@ -834,9 +851,22 @@ public class MechaCharacter extends PhysicsRigidBody {
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
         boolean beforeJump = grounded;
-        boolean launched = false;
-        if (active && dodgeRequest.present()) updateDodge(motion);
-        else if (active && !hovering) launched = updateJump(dt, motion, !skimming && canDrive && riding == null);
+        if (thrusters != null) departureDeck.set(deckVelocity);
+        boolean legDodge = active && dodgeRequest.present() && (thrusters == null || canDodge());
+        if (legDodge) updateDodge(motion);
+        boolean handleJump = active && !dodgeRequest.present() && !hovering;
+        boolean launched = handleJump && updateJump(dt, motion, !skimming && canDrive && riding == null);
+        if (thrusters != null) {
+            var intent = moveIntent;
+            if (driving && wheelInput != null) {
+                float throttle = wheelInput.enabled ? wheelInput.throttle : 0;
+                intent = new WorldDirection(wheelInput.forward.x * throttle, wheelInput.forward.z * throttle);
+            }
+            if (thrusters.deliver(motion, velocity, departureDeck, intent, dodgeRequest,
+                    legDodge, launched, isBoosting(), dt, joint, pose, getHSpeed())) confirmDodge();
+        } else if (legDodge) confirmDodge();
+        // 腿和喷口共用本步的蹬伸窗口，交付后再扣时，避免交接空中推进时中断一帧。
+        if (handleJump && isBoosting()) jumpBoostRemainingS -= dt;
         dodgeRequest = WorldDirection.NONE;
         if (riding != null) resetFlight();
         else if (active) flight.advance(dt, beforeJump, landingSpeed, launched);
@@ -852,6 +882,9 @@ public class MechaCharacter extends PhysicsRigidBody {
                 case WALK -> updateWalk(dt, motion);
                 case DRIVE -> {
                     if (supported && !wheels.isEmpty() && !isBoosting()) updateWheels(dt, motion, root, wheels);
+                }
+                case SLIDE -> {
+                    if (supported && !isBoosting() && riding == null) updateSlide(dt, motion);
                 }
                 case SKIM -> {
                     if (canDrive && riding == null) updateSkim(dt, motion, launched);
@@ -1028,7 +1061,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         }
         var intent = moveIntent;
         return intent.present() && intent.x() * dx + intent.z() * dz > 0f
-                && driveInput != null && !driveInput.attrs().isEmpty();
+                && (sliding || driveInput != null && !driveInput.attrs().isEmpty());
     }
 
     /** 下行必须从上一已确认的静态支撑出发。被动移动不能发起下阶。 */
@@ -1336,6 +1369,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     private void finishGroundSample(boolean mayHold, float surfaceY, float best) {
         if (Float.isFinite(best)) {
             groundY = surfaceY;
+            sampleSurface();
             groundGap = best;
             grounded = supported = true;
             missedSteps = 0;
@@ -1398,15 +1432,56 @@ public class MechaCharacter extends PhysicsRigidBody {
         var impulse = pushOff.dodge(dodgeRequest, mass, velocity.x - deckVelocity.x, velocity.z - deckVelocity.z, tmp1);
         applyPushOff(motion, impulse.x, impulse.y, impulse.z);
         if (impulse.y > 0f) groundProbeState.decision = "dodge_release";
+    }
+
+    /** 每次被实际冲量确认的闪避只开启一次整机窗口。 */
+    private void confirmDodge() {
         dodgeInvulnerableTimer = MechaControl.DODGE_INVULNERABLE_SECONDS;
         jumpReleased = false;
         cancelBoost();
     }
 
-    /** 将甲板的实际摩擦换入地形基准组合，供步行与轮履共用。 */
-    private float supportFriction() {
-        return deckSupport == null ? getEffectiveFriction()
-                : Math.min(10f, getEffectiveFriction() * deckSupport.getFriction() / MechaWalkingAttr.TERRAIN_FRICTION);
+    /** 物理线程读取本步承载甲板或支撑点下方的方块快照。独立物理空间使用通用地形系数。 */
+    private void sampleSurface() {
+        if (deckSupport != null) {
+            surfaceFriction = Math.max(0f, deckSupport.getFriction());
+            surfaceRolling = Math.max(0f, deckSupport.getRollingFriction());
+            return;
+        }
+        var block = physicsLevel == null ? null : physicsLevel.getTerrainManager().getBlockSnapshotAt(
+                surfacePos.set(center.x, (double) groundY - GroundProbe.EPSILON, center.z));
+        surfaceFriction = block == null ? MechaWalkingAttr.TERRAIN_FRICTION : Math.max(0f, block.getFriction());
+        surfaceRolling = block == null ? 1f : Math.max(0f, block.getRollingFriction());
+    }
+
+    /** 物理线程按给定水平作用方向组合足端与地面摩擦，未声明支撑几何的角色使用裸足值。 */
+    private float footFriction(LocomotionMode mode, float x, float z) {
+        float mu = groundAssembly == null ? Float.NaN : groundAssembly.footFriction(mode, walkSupport, x, z);
+        if (Float.isNaN(mu)) mu = getEffectiveFriction() / MechaWalkingAttr.TERRAIN_FRICTION;
+        return Math.min(10f, mu * surfaceFriction);
+    }
+
+    /** 物理线程让足迹预测和实际步行按同一牵引方向取样，松键时取相对滑动方向。 */
+    private float walkFriction() {
+        var intent = moveIntent;
+        return footFriction(LocomotionMode.WALK,
+                intent.present() ? intent.x() : velocity.x - deckVelocity.x,
+                intent.present() ? intent.z() : velocity.z - deckVelocity.z);
+    }
+
+    /**
+     * 物理线程只抵消相对支撑面的滑移。坡向重力先计入预测速度，静摩擦和滑动摩擦共用一份载荷。
+     * @param dt 正物理步长（s）
+     * @param motion 本步的连通装配运动
+     */
+    private void updateSlide(float dt, AssemblyMotion motion) {
+        lastEffectiveLoad = mass * gravity * groundNormal.y;
+        float x = velocity.x - deckVelocity.x, z = velocity.z - deckVelocity.z;
+        float slope = gravity * groundNormal.y * dt;
+        float mu = footFriction(LocomotionMode.SLIDE, x + groundNormal.x * slope, z + groundNormal.z * slope);
+        GroundDrive.slideForce(x, z, groundNormal, mu, lastEffectiveLoad, mass, dt, lastAppliedForce);
+        applyGroundForce(dt, motion);
+        motion.velocity(velocity);
     }
 
     /**
@@ -1431,10 +1506,10 @@ public class MechaCharacter extends PhysicsRigidBody {
         lastEffectiveLoad = mass * gravity * groundNormal.y * loadFraction;
         // 轮履档位决定力速曲线。原地差速也需要主动转矩，不能乘上待机的零步速倍率。
         float scale = input.enabled ? Math.clamp(inputScale, 0f, 1f) : 0f;
-        float friction = supportFriction();
+        var grip = input.assembly.wheelGrip(surfaceFriction, surfaceRolling);
         double sideSpeed = -relativeX * front.z + relativeZ * front.x;
         var plan = WheelDrive.evaluate(legs, input.weights, input.throttle, turn, speed, rate,
-                scale, mass, dt, friction, lastEffectiveLoad, sideSpeed);
+                scale, mass, dt, grip, lastEffectiveLoad, sideSpeed);
         lastAppliedForce.set(front).multLocal((float) plan.force())
                 .addLocal(-front.z * (float) plan.sideForce(), 0f, front.x * (float) plan.sideForce());
         double assistedRate = WheelDrive.targetRate(error, limit);
@@ -1456,7 +1531,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                 deckSupport.applyTorqueImpulse(tmp1.set(0f, impulse, 0f));
             }
         }
-        applyGroundForce(dt, motion, friction);
+        applyGroundForce(dt, motion, (float) grip.front());
         motion.velocity(velocity);
     }
 
@@ -1682,7 +1757,7 @@ public class MechaCharacter extends PhysicsRigidBody {
             lastAppliedForce.set((nextX * scale - x) * mass / dt, 0f, (nextZ * scale - z) * mass / dt);
             motion.accelerate(lastAppliedForce.x * dt / mass, 0f, lastAppliedForce.z * dt / mass);
         } else {
-            float friction = supportFriction();
+            float friction = walkFriction();
             lastEffectiveLoad = mass * gravity * groundNormal.y;
             float pathScale = intent.present() ? slopePathScale(surfaceGradeAlong(dx, dz)) : 1f;
             GroundDrive.driveForce(drive.attrs(), drive.weights(), intent.present(), dx, dz, x, z, pathScale,
@@ -1699,10 +1774,15 @@ public class MechaCharacter extends PhysicsRigidBody {
                 : 0f;
     }
 
-    /** 两种模式共用坡向下滑和动态甲板反冲，水平方向施力不改变各段相对速度。 */
+    /** 物理线程给步行与轮履追加超出静摩擦的坡向重力。 */
     private void applyGroundForce(float dt, AssemblyMotion motion, float friction) {
         float slide = slideForce(friction);
         lastAppliedForce.addLocal(groundNormal.x * slide, 0, groundNormal.z * slide);
+        applyGroundForce(dt, motion);
+    }
+
+    /** 物理线程向装配和承载甲板施加相反的水平冲量，保持各段相对速度。 */
+    private void applyGroundForce(float dt, AssemblyMotion motion) {
         react(lastAppliedForce.x * dt, 0, lastAppliedForce.z * dt);
         motion.accelerate(lastAppliedForce.x * dt / mass, 0f, lastAppliedForce.z * dt / mass);
     }
@@ -1873,7 +1953,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (bestFraction >= 1f) return Float.NaN;
 
         // 命中的必须是**立面**：竖直分量超过 {@link #STEP_FACE_MAX_UP} 的面是地面或坡。
-        // 坡交给地面力律（越障是位置写入，底面之前那一点在坡上本来就比脚底高，判据会每步成立）
+        // 坡交给地面力律。上坡时前方地面持续高于脚底，按越障处理会每步写入位置。
         if (nearest.getHitNormalLocal(tmp3).y > STEP_FACE_MAX_UP) return Float.NaN;
         nearest.getHitNormalLocal(faceNormal);
         faceNormal.y = 0f;
@@ -1910,7 +1990,13 @@ public class MechaCharacter extends PhysicsRigidBody {
         return feet + rise;
     }
 
-    /** 起跳冲量按整机质量分配，平台只承受蹬地反冲。持续助推由角色自身提供。 */
+    /**
+     * 物理线程结算起跳与本步腿部助推，平台只承受蹬地反冲。喷口交付后统一扣减蹬伸时间。
+     * @param dt 本步时长，单位秒，正数
+     * @param motion 整机运动样本与冲量施加入口
+     * @param canPushOff 当前驱动与姿态是否允许蹬地
+     * @return 仅实际交付蹬地冲量的首步为真
+     */
     private boolean updateJump(float dt, AssemblyMotion motion, boolean canPushOff) {
         boolean launched = false;
         boolean released = jumpReleased;
@@ -1925,7 +2011,8 @@ public class MechaCharacter extends PhysicsRigidBody {
                 groundProbeState.decision = "jump_release";
                 // 后续物理步已无足底支撑，助推沿用起跳瞬间参与蹬地的腿。
                 jumpBoostForce = pushOff.boostForce;
-                jumpBoostRemainingS = jumpBoostForce > 0f ? MechaJumpAttr.T_BOOST_MAX : 0f;
+                jumpBoostRemainingS = jumpBoostForce > 0f || thrusters != null && thrusters.hasJumpBoost()
+                        ? MechaJumpAttr.T_BOOST_MAX : 0f;
             }
         }
         if (!supported && coyoteRemainingS > 0f) {
@@ -1936,7 +2023,6 @@ public class MechaCharacter extends PhysicsRigidBody {
             float dv = jumpBoostForce * Math.min(dt, jumpBoostRemainingS) / mass;
             motion.accelerate(0f, dv, 0f);
             velocity.y += dv;
-            jumpBoostRemainingS -= dt;
         }
         return launched;
     }

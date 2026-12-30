@@ -58,13 +58,24 @@ class MechaMolangContextTest {
         assertEquals(0, eval(context, "q.has_locomotion_mode('drive')"));
     }
 
+    @Test
+    void jumpDriveCanOrientNozzlesBeforeLeavingTheGround() {
+        var context = new MechaMolangContext();
+        var vars = new StateVariableContainer();
+        context.attachVariables(vars);
+        vars.set(MechaStateVariableKeys.JUMP_DRIVE, true);
+        assertEquals(1, eval(context, "q.is_jump_drive() && q.is_vertical('ground')"));
+        vars.set(MechaStateVariableKeys.JUMP_DRIVE, false);
+        assertEquals(0, eval(context, "q.is_jump_drive()"));
+    }
+
     /** 本上下文提供的全部无参查询 */
     private static final List<String> ALL_QUERIES = List.of(
             "q.ground_speed", "q.vertical_speed", "q.body_y_rotation", "q.yaw_speed",
             "q.local_speed_x", "q.local_speed_y", "q.local_speed_z", "q.local_move_yaw",
             "q.head_x_rotation", "q.head_y_rotation",
             "arms.look_yaw", "arms.look_pitch", "arms.drive_lean", "ysm.head_yaw", "ysm.head_pitch",
-            "q.life_time", "q.is_in_water", "q.is_sneaking");
+            "q.life_time", "q.is_in_water", "q.is_sneaking", "q.is_jump_drive");
 
     private static double eval(MechaMolangContext context, String expression) {
         return MolangContextRegistry.compile(expression, context).evaluate(context);

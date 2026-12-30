@@ -217,7 +217,7 @@ public final class MechaStateActions {
     // ═══════════════════════════════════════════════
 
     /**
-     * 把 vertical 枚举 + 6 个 one-hot 布尔键写进变量容器。
+     * 物理线程写入垂直模式及互斥的表现标记。
      * <p>
      * 与 {@link #postureFlags} 同理，容器级入口是给客户端的下行状态通道用的。
      *
@@ -229,6 +229,7 @@ public final class MechaStateActions {
                 VERTICAL, v,
                 IS_GROUNDED, v == Vertical.GROUND,
                 IS_JUMP_BOOSTING, v == Vertical.JUMP_BOOST,
+                IS_AIR_BOOSTING, v == Vertical.AIR_BOOST,
                 IS_FALLING, v == Vertical.FALL,
                 IS_GLIDING, v == Vertical.GLIDE,
                 IS_HOVERING, v == Vertical.HOVER,
@@ -237,9 +238,10 @@ public final class MechaStateActions {
     }
 
     /**
-     * 写入 vertical 枚举 + 6 个 one-hot 布尔键的状态动作。
+     * 构造物理线程执行的垂直模式与表现标记写入动作。
      *
      * @param v 当前垂直模式
+     * @return 同时写入枚举与表现标记的状态动作
      */
     public static StateAction verticalFlags(Vertical v) {
         return new ContainerWriteAction(vars -> writeVerticalFlags(vars, v));

@@ -1,0 +1,510 @@
+package io.github.sweetzonzi.arms_core.common.control;
+
+import cn.solarmoon.spark_core.molang.MolangContextRegistry;
+import cn.solarmoon.spark_core.molang.runtime.MolangExpression;
+import cn.solarmoon.spark_core.state_machine.graph.StateVariableContainer;
+import com.jme3.math.Transform;
+import com.jme3.math.Vector3f;
+import com.mojang.datafixers.util.Either;
+import io.github.sweetzonzi.arms_core.ARMS;
+import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
+import io.github.sweetzonzi.arms_core.common.control.state.LogicMolangContext;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
+import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
+import io.github.sweetzonzi.arms_core.common.part.BodyPart;
+import io.github.sweetzonzi.machine_max.common.control.WrenchAllocator;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.ThrusterSubsystem;
+
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.Map;
+
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.*;
+
+/** 服务端按安装序绑定本件授权。所有方向、冲量与连续分配工作区由同一权威物理线程持有。 */
+final class ThrusterDrive {
+    /** 相对平移误差的行缩放。主动转向和刹转优先于配平，配平时尽量保留推进参考油门。 */
+    private static final double YAW_PRIORITY = .3, TRIM_PRIORITY = .002;
+    /** 按极限侧推消除剩余侧滑需要达到该时长时，允许动用全部侧推能力，单位为秒。 */
+    private static final double FULL_CORRECTION_SECONDS = 0.3;
+    /** 平衡辅助在弱侧可动用两侧可用出力差的一半。 */
+    private static final double ASSIST = .5;
+    private final SubsystemController controller;
+    private final LocomotionAssembly assembly;
+    private final StateVariableContainer variables;
+    private final LogicMolangContext context;
+    private final Jet[] jets;
+    private final WrenchAllocator.Workspace allocator;
+    private final DodgeImpulse solver;
+    private WorldDirection heading = WorldDirection.NONE;
+    private float cooldown;
+    private boolean enabled;
+    private boolean rejected;
+    private double ux, uz;
+    private final Vector3f linearAssist = new Vector3f(), angularAssist = new Vector3f();
+    private double yawTarget, positiveYaw, negativeYaw;
+    private double forwardX, forwardZ, sideTarget, brakeTarget;
+    private double sideBias, brakeBias;
+
+    ThrusterDrive(SubsystemController controller, LocomotionAssembly assembly, StateVariableContainer variables) {
+        this.controller = controller;
+        this.assembly = assembly;
+        this.variables = variables;
+        context = new LogicMolangContext(variables);
+        var installed = controller.getThrusters();
+        jets = new Jet[installed.size()];
+        var bound = new HashMap<Either<Double, String>, Gate>();
+        for (int i = 0; i < jets.length; i++) jets[i] = new Jet(installed.get(i), bound);
+        allocator = new WrenchAllocator.Workspace(jets.length);
+        // 俯仰与侧滚由根关节限位，实发偏矩交给整机辅助抵消。
+        allocator.activeRow(3, false).activeRow(5, false);
+        solver = new DodgeImpulse(jets.length);
+    }
+
+    /** 常数直接读取。动态表达式只在绑定时编译，失败项关闭并在本次绑定期间只记录一次。 */
+    private final class Gate {
+        private final double constant;
+        private MolangExpression expression;
+
+        Gate(Either<Double, String> source) {
+            constant = source.left().orElse(0d);
+            source.right().ifPresent(code -> {
+                try {
+                    expression = MolangContextRegistry.compile(code, context);
+                } catch (Exception ex) {
+                    ARMS.LOGGER.warn("喷口表达式 {} 编译失败，关闭该项", code, ex);
+                }
+            });
+        }
+
+        double read() {
+            if (expression == null) return constant;
+            try {
+                double v = expression.evaluate(context);
+                return Double.isFinite(v) ? v : 0;
+            } catch (Exception ex) {
+                expression = null;
+                ARMS.LOGGER.warn("喷口表达式求值失败，关闭该项", ex);
+                return 0;
+            }
+        }
+    }
+
+    private final class Jet {
+        final ThrusterSubsystem device;
+        final Vector3f axis = new Vector3f(), arm = new Vector3f();
+        final EnumMap<LocomotionMode, Map<String, Gate>> modes = new EnumMap<>(LocomotionMode.class);
+        Map<String, Gate> gates = Map.of();
+        double start, fixed;
+        boolean powered, controlled, canDodge, liftBurn, lifting;
+        int airBoostModes;
+
+        Jet(ThrusterSubsystem device, Map<Either<Double, String>, Gate> bound) {
+            this.device = device;
+            if (!(device.getSubPart().part instanceof BodyPart part)) return;
+            LocomotionAttr attr = part.type.locomotion(part.variantName);
+            for (var mode : LocomotionMode.values()) {
+                var table = new HashMap<>(attr.thrusters().actions());
+                table.putAll(attr.rules(mode).actions());
+                var selected = new HashMap<String, Gate>();
+                table.forEach((action, entries) -> {
+                    var source = entries.get(device.name);
+                    if (source != null) selected.put(action, bound.computeIfAbsent(source, Gate::new));
+                });
+                controlled |= !selected.isEmpty();
+                canDodge |= selected.containsKey("dodge");
+                var boost = selected.get(Vertical.AIR_BOOST.molangName());
+                if (mode.isGroundMode() && boost != null && (boost.expression != null || boost.constant > 0)) {
+                    airBoostModes |= mode.bit();
+                }
+                modes.put(mode, Map.copyOf(selected));
+            }
+        }
+
+        void sample(LocomotionMode mode) {
+            start = 0;
+            gates = modes.getOrDefault(mode, Map.of());
+            powered = controlled && enabled && assembly.powered(device.getSubPart());
+        }
+
+        double budget(String action) {
+            var gate = gates.get(action);
+            if (!powered || gate == null || gate.read() <= 0) return 0;
+            var preview = device.previewIgnition();
+            if (preview == null || preview.impulse() <= 0) return 0;
+            device.worldAxis(axis);
+            return preview.impulse();
+        }
+
+        Gate limit(String gait, String vertical) {
+            Gate gate = gates.get(vertical);
+            if (gate == null && !gait.equals("dodge")) gate = gates.get(gait);
+            return gate != null ? gate : gates.get("default");
+        }
+    }
+
+    /** 帧首清除一次性结果。机体冷却跨姿态持续，单机多台只占用一次。 */
+    void begin(float dt, boolean active) {
+        enabled = active;
+        rejected = false;
+        cooldown = Math.max(0, cooldown - dt);
+        if (!active) heading = WorldDirection.NONE;
+    }
+
+    /** 事件广播前检查承重腿或具备闪避授权的设备。实际点火在模式转移与动画混合完成后判断。 */
+    boolean canRequest(boolean legs) {
+        if (!enabled || cooldown > 0) return false;
+        if (legs) return true;
+        for (var jet : jets) {
+            if (jet.canDodge && jet.device.isActive() && assembly.powered(jet.device.getSubPart())) return true;
+        }
+        return false;
+    }
+
+    /** 确定本步生效的动作表。需要出力时再向设备请求物理轴。 */
+    void sample(boolean mobile) {
+        enabled &= mobile && variables.get(GAIT) != Gait.STUN && variables.get(GAIT) != Gait.HARD_LAND;
+        var mode = variables.get(LOCOMOTION_MODE);
+        for (var jet : jets) jet.sample(mode);
+        if (!enabled || variables.get(GAIT) != Gait.DODGE) heading = WorldDirection.NONE;
+    }
+
+    /**
+     * 物理线程在状态转移前查询可用喷口的持续推进授权。动态油门随本步选定的垂直状态求值。
+     * @return 可请求空中推进的运动模式位集，无有效装置时为零
+     */
+    int airBoostModes() {
+        if (!enabled) return 0;
+        int modes = 0;
+        for (var jet : jets) {
+            if ((jet.airBoostModes & ~modes) != 0 && jet.device.isActive() && assembly.powered(jet.device.getSubPart())) {
+                modes |= jet.airBoostModes;
+            }
+        }
+        return modes;
+    }
+
+    /** 物理线程在起跳时检查当前模式能否提供按住跳跃的持续授权。 */
+    boolean hasJumpBoost() {
+        for (var jet : jets) if (jet.powered && jet.gates.containsKey("jump_boost")) return true;
+        return false;
+    }
+
+    /**
+     * 物理线程使用当前可调列的双向偏航能力确定转向需求，固定燃烧已计入工作区。
+     * @param joint 控制根关节
+     * @param pose 动画混合后的根局部位姿
+     * @param speed 相对地面水平速率，m/s
+     * @param dt 正物理步长，s
+     */
+    private void steer(MechaRootConstraint joint, Transform pose, float speed, double dt) {
+        allocator.activeRow(4, false);
+        if (!enabled) return;
+        var step = controller.dynamics();
+        if (step == null) return;
+        double inertia = step.effectiveInertia(Vector3f.UNIT_Y);
+        if (!(inertia > 0)) return;
+        yawTarget = joint.yawDemand(pose, variables.get(LOCOMOTION_MODE), speed, inertia, dt, positiveYaw, negativeYaw);
+        double priority = yawTarget == 0 ? TRIM_PRIORITY : YAW_PRIORITY;
+        // 用回转半径把 N·m 换算成等效 N，转向和配平分别指定相对平移任务的误差权重。
+        allocator.activeRow(4, true).rowScale(4, priority / Math.sqrt(inertia / step.mass()));
+    }
+
+    /** 地面蹬地已执行，输入动量包含腿部贡献，单位 N·s。 */
+    private void igniteDodge(WorldDirection direction, double px, double pz) {
+        solver.begin(direction, px, pz);
+        for (var jet : jets) {
+            jet.start = jet.budget("dodge");
+            if (jet.start > 0) solver.add(jet.axis.x, jet.axis.z, jet.start);
+        }
+        boolean found = solver.solve();
+        ux = solver.ux;
+        uz = solver.uz;
+        for (var jet : jets) {
+            if (jet.start <= 0) continue;
+            if (found && solver.selected(jet.axis.x, jet.axis.z) && jet.device.tryIgnite()) jet.liftBurn = false;
+            else jet.start = 0;
+        }
+    }
+
+    /** 实际起跳才点火。升力喷口与竖直轴夹角最多 60 度。 */
+    private void igniteJump() {
+        for (var jet : jets) {
+            double impulse = jet.budget("jump");
+            if (impulse > 0 && jet.axis.y >= .5 && jet.device.tryIgnite()) {
+                jet.start = impulse;
+                jet.liftBurn = true;
+            }
+        }
+    }
+
+    /**
+     * 物理线程在支撑求解后、腿部牵引前执行。先扣除已知燃烧，再由 MM 统一交付。
+     * @param motion 整机连通动态成员
+     * @param velocity 当前世界质心速度，m/s，交付后写回
+     * @param deck 当前支撑面的世界速度，m/s
+     * @param move 当前模式下的移动意图
+     * @param dodge 本步进入闪避的冻结方向
+     * @param legs 本步已由腿蹬地闪避
+     * @param launched 本步主动起跳成功
+     * @param boosting 按住跳跃的持续助推窗口
+     * @param dt 物理步长，s
+     * @param joint 控制根关节
+     * @param pose 动画混合后的根局部位姿
+     * @param speed 相对地面水平速率，m/s
+     * @return 实际闪避成功时为真
+     */
+    boolean deliver(AssemblyMotion motion, Vector3f velocity, Vector3f deck, WorldDirection move, WorldDirection dodge,
+                    boolean legs, boolean launched, boolean boosting, float dt,
+                    MechaRootConstraint joint, Transform pose, float speed) {
+        double mass = motion.mass();
+        double vx = velocity.x - deck.x, vz = velocity.z - deck.z;
+        if (enabled && dodge.present()) {
+            boosting = false;
+            igniteDodge(dodge, vx * mass, vz * mass);
+            double projected = 0;
+            for (var j : jets) projected += j.start * (j.axis.x * ux + j.axis.z * uz);
+            if (legs || projected > 0) heading = dodge;
+            vx += ux * projected / mass;
+            vz += uz * projected / mass;
+        } else if (enabled && launched) igniteJump();
+        var direction = heading.present() ? heading : move;
+        yawTarget = 0;
+        if (prepareAllocation(direction.x(), direction.z(), vx, vz, mass, dt, boosting)) {
+            steer(joint, pose, speed, dt);
+            allocate();
+        }
+        controller.settlePhysicsPower();
+
+        boolean fired = balance(launched, dt);
+        motion.velocity(velocity);
+        if (!dodge.present()) return false;
+        if (legs || fired) {
+            cooldown = GaitSubGraphs.DODGE_DURATION;
+            return true;
+        }
+        heading = WorldDirection.NONE;
+        rejected = true;
+        return false;
+    }
+
+    boolean rejected() { return rejected; }
+
+    /**
+     * 物理线程限制辅助后的轴向交付量。消除背离目标或超过目标的出力，缺额只在弱侧按预算补齐。
+     * @param actual 实际交付的轴向分量
+     * @param target 轴向目标
+     * @param bias 各台正向满开与负向满开能力的有符号和，与目标同单位
+     * @return 保留目标方向的有效出力，目标为零时返回零
+     */
+    static double balanced(double actual, double target, double bias) {
+        double budget = -bias * ASSIST;
+        double assist = Math.clamp(target - actual, Math.min(0, budget), Math.max(0, budget));
+        return Math.clamp(actual + assist, Math.min(0, target), Math.max(0, target));
+    }
+
+    /**
+     * 物理线程按实际交付的冲量分离起步、续燃和油门。起步只保留预定方向，偏心点火的角冲量全量抵消。
+     * 连续推进按意图基补偿平移和偏航，辅助通过整机动力学单独交付。
+     * @param launched 本步是否主动起跳
+     * @param dt 正物理步长，s
+     * @return 至少一台设备交付了请求的起步冲量
+     */
+    private boolean balance(boolean launched, float dt) {
+        double x = 0, y = 0, z = 0, side = 0, forward = 0;
+        double pitch = 0, yaw = 0, roll = 0, continuousYaw = 0;
+        boolean fired = false, deliveredAny = false;
+        for (var j : jets) {
+            if (!j.controlled) continue;
+            double delivered = j.device.deliveredImpulse();
+            if (!(delivered > 0)) continue;
+            deliveredAny = true;
+            var a = j.axis;
+            var r = j.arm;
+            double start = Math.min(j.start, delivered);
+            if (start > 0) {
+                x += start * a.x;
+                z += start * a.z;
+                fired = true;
+            }
+            double continuous = delivered - start;
+            double burn = Math.min(j.fixed, continuous);
+            side += continuous * (a.x * forwardZ - a.z * forwardX);
+            forward += continuous * (a.x * forwardX + a.z * forwardZ);
+            if (!launched) y += start * a.y;
+            if (!j.liftBurn) y += burn * a.y;
+            if (!j.lifting) y += (continuous - burn) * a.y;
+            float armY = r.z * a.x - r.x * a.z;
+            pitch += (r.y * a.z - r.z * a.y) * delivered;
+            yaw += armY * delivered;
+            roll += (r.x * a.y - r.y * a.x) * delivered;
+            continuousYaw += armY * continuous;
+        }
+        if (!deliveredAny) return false;
+        double along = launched ? 0 : x * ux + z * uz;
+        double lateral = balanced(side, sideTarget * dt, sideBias * dt) - side;
+        double brake = brakeTarget >= 0 ? balanced(forward, brakeTarget * dt, brakeBias * dt) - forward : 0;
+        double turn = balanced(continuousYaw, yawTarget * dt, (positiveYaw - negativeYaw) * dt);
+        linearAssist.set((float) (along * ux - x + lateral * forwardZ + brake * forwardX), (float) -y,
+                (float) (along * uz - z - lateral * forwardX + brake * forwardZ));
+        angularAssist.set((float) -pitch, (float) (turn - yaw), (float) -roll);
+        var step = controller.dynamics();
+        if (step != null) step.applyImpulse(linearAssist, angularAssist);
+        return fired;
+    }
+
+    /**
+     * 物理线程限制可调喷口的侧向需求。常规纠偏保持反向分量所在喷口的参考油门，
+     * 按极限侧推消除剩余侧滑所需的时间，逐步允许这些喷口收油。
+     *
+     * @param problem 本步扣除固定燃烧后的分配输入，原地更新横向目标，油门区间从零起
+     * @param netTarget 抵消侧滑所需的整机净力，沿横向轴有符号，单位 N
+     * @param dt 正物理步长，单位 s
+     * @return 供辅助力使用的净目标，单位 N，限于零与本步消除侧滑所需的力之间
+     */
+    static double limitSideDemand(WrenchAllocator.Problem problem, double netTarget, double dt) {
+        double demand = problem.target()[0];
+        if (demand == 0) return netTarget;
+
+        double sign = Math.signum(demand);
+        double maximum = 0, opposing = 0;
+        for (int i = 0; i < problem.columns().length; i++) {
+            double upper = problem.upperBounds()[i];
+            if (upper == 0) continue;
+            double projected = sign * problem.columns()[i][0];
+            if (projected > 0) maximum += projected * upper;
+            else opposing += projected * problem.preferredControls()[i];
+        }
+
+        double limit = maximum;
+        if (maximum > 0) {
+            double normal = Math.max(0, maximum + opposing);
+            double seconds = Math.abs(demand) * dt / maximum;
+            limit = normal + (maximum - normal) * Math.min(1, seconds / FULL_CORRECTION_SECONDS);
+        }
+        if (Math.abs(demand) <= limit) return netTarget;
+
+        double fixed = netTarget - demand;
+        problem.target()[0] = sign * limit;
+        // 固定燃烧可能已经超过净需求，辅助仍须消除多余或反向的侧推。
+        return Math.clamp(fixed + problem.target()[0], Math.min(0, netTarget), Math.max(0, netTarget));
+    }
+
+    /**
+     * 物理线程按喷口与意图的夹角给出参考油门。移动时放开纵向，松键时沿相对速度反向制动。
+     * 侧向、升力和力矩可以使用各台完整的动作授权，参考为零的喷口同样能参与纠偏。
+     *
+     * @param dx 水平单位意图的世界 X 分量，无输入时为零
+     * @param dz 水平单位意图的世界 Z 分量，无输入时为零
+     * @param vx 起步后的相对速度 X，m/s
+     * @param vz 起步后的相对速度 Z，m/s
+     * @param mass 整机质量，kg
+     * @param dt 正物理步长，s
+     * @param boosting 是否处于按住跳跃的持续助推窗口
+     * @return 本步有可调喷口时为真
+     */
+    private boolean prepareAllocation(double dx, double dz, double vx, double vz, double mass, double dt, boolean boosting) {
+        boolean braking = dx == 0 && dz == 0;
+        double speed = braking ? Math.hypot(vx, vz) : 0;
+        if (braking) {
+            if (speed < MechaWalkingAttr.EPSILON) speed = 0;
+            dx = speed > 0 ? -vx / speed : 0;
+            dz = speed > 0 ? -vz / speed : 1;
+        }
+        double scale = mass / dt;
+        double preferredBrake = 0, fixedBrake = 0, lift = 0;
+        boolean adjustable = false;
+        String gait = variables.get(GAIT).molangName();
+        Vertical state = variables.get(VERTICAL);
+        boolean airBoost = state == Vertical.AIR_BOOST && variables.get(IS_AIRBORNE) && !variables.get(IS_DODGING);
+        if (boosting) state = Vertical.JUMP_BOOST;
+        else if (state == Vertical.JUMP_BOOST || state == Vertical.AIR_BOOST && !airBoost) state = Vertical.FALL;
+        String vertical = state.molangName();
+        boolean lifting = boosting || airBoost;
+
+        // 以意图为局部 +Z，竖直为 +Y。力与力臂一起旋转，屏蔽纵向误差时仍保留完整力矩。
+        double side = braking ? 0 : vx * dz - vz * dx;
+        forwardX = dx;
+        forwardZ = dz;
+        sideTarget = -side * scale;
+        brakeTarget = -1;
+        sideBias = brakeBias = positiveYaw = negativeYaw = 0;
+        allocator.target(sideTarget, 0, 0, 0, 0, 0).activeRow(1, lifting).activeRow(2, braking);
+        for (int i = 0; i < jets.length; i++) {
+            Jet j = jets[i];
+            if (!j.controlled) { allocator.disable(i); continue; }
+            Gate gate = j.powered ? j.limit(gait, vertical) : null;
+            double max = gate == null ? 0 : Math.clamp(gate.read(), 0, 1);
+            double thrust = max > 0 ? j.device.availableThrust() : 0;
+            j.lifting = lifting && j.gates.containsKey(vertical);
+            j.fixed = Math.max(0, j.device.knownImpulse() - j.start);
+            var a = j.axis;
+            var r = j.arm;
+            if (j.start > 0 || j.fixed > 0 || thrust > 0 || j.device.deliveredImpulse() > 0) {
+                j.device.worldAxis(a);
+                j.device.leverArm(r);
+            }
+            double ax = a.x * dz - a.z * dx, az = a.x * dx + a.z * dz;
+            double rx = r.x * dz - r.z * dx, rz = r.x * dx + r.z * dz;
+            if (j.fixed > 0) {
+                double fixed = j.fixed / dt;
+                allocator.subtractKnown(ax * fixed, a.y * fixed, az * fixed,
+                        (r.y * az - rz * a.y) * fixed, (rz * ax - rx * az) * fixed,
+                        (rx * a.y - r.y * ax) * fixed);
+                fixedBrake += az * fixed;
+                lift += fixed * a.y;
+            }
+            if (thrust <= 0) {
+                allocator.disable(i).preferred(i, 0);
+                if (max <= 0) j.device.cutThrottleForStep();
+                else j.device.setThrottleForStep(0);
+                continue;
+            }
+            adjustable = true;
+            // 夹角达到 60° 时参考量衰减到零。保留三维轴的水平投影长度。
+            double preferred = braking && speed == 0 ? 0 : max * Math.clamp(2 * az - 1, 0, 1);
+            // 只有垂直动作直接授权的喷口保留升力，步态喷口的竖直分量由整机辅助抵消。
+            allocator.forceAtOffset(i, ax * thrust, j.lifting ? a.y * thrust : 0, az * thrust, rx, r.y, rz)
+                    .limits(i, 0, max).preferred(i, preferred);
+            double capacity = thrust * max;
+            sideBias += ax * capacity;
+            brakeBias += az * capacity;
+            double yaw = (rz * ax - rx * az) * capacity;
+            if (yaw > 0) positiveYaw += yaw;
+            else negativeYaw -= yaw;
+            if (braking) preferredBrake += thrust * preferred * az;
+            if (j.lifting) lift += thrust * max * Math.max(0, a.y);
+        }
+        double brake = 0;
+        if (braking) {
+            // 接近静止时同比收小反推参考量，避免过量制动引起对向喷口同时工作。
+            brake = Math.min(speed * scale, preferredBrake + Math.max(0, fixedBrake));
+            brakeTarget = brake;
+            if (preferredBrake > 0 && brake - fixedBrake < preferredBrake) {
+                double fraction = Math.max(0, (brake - fixedBrake) / preferredBrake);
+                double[] preferred = allocator.problem().preferredControls();
+                for (int i = 0; i < jets.length; i++) preferred[i] *= fraction;
+            }
+        }
+        if (!adjustable) return false;
+        allocator.subtractKnown(0, -lift, -brake, 0, 0, 0);
+        if (!braking) sideTarget = limitSideDemand(allocator.problem(), sideTarget, dt);
+        return true;
+    }
+
+    /** 物理线程把偏航目标加到已扣除固定燃烧的剩余需求中，联合求解并交付各台油门。 */
+    private void allocate() {
+        allocator.subtractKnown(0, 0, 0, 0, -yawTarget, 0);
+        var solution = allocator.solve();
+        for (int i = 0; i < jets.length; i++) {
+            if (!jets[i].controlled || allocator.problem().upperBounds()[i] == 0) continue;
+            // 满量程下一个 float 精度以内的求解残差按零交付，避免静默喷口误报启动。
+            float throttle = (float) solution.control(i);
+            jets[i].device.setThrottleForStep(throttle < Math.ulp(1f) ? 0f : throttle);
+        }
+    }
+}

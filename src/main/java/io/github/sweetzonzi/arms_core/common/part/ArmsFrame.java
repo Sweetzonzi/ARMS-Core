@@ -147,14 +147,23 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
     }
 
     /** 按模式组织行动控制参数和可选出边。配置转移不会授予部件能力。 */
-    public record Locomotion(Mode walk, DriveMode drive, List<StateTransition> skim, List<StateTransition> hover) {
+    public record Locomotion(Mode walk, DriveMode drive, Mode slide,
+                             List<StateTransition> skim, List<StateTransition> hover,
+                             float hoverDeploymentTime) {
         public static final Locomotion DEFAULT = new Locomotion(Mode.DEFAULT, DriveMode.DEFAULT);
         public static final Codec<Locomotion> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 Mode.CODEC.optionalFieldOf("walk", Mode.DEFAULT).forGetter(Locomotion::walk),
                 DriveMode.CODEC.optionalFieldOf("drive", DriveMode.DEFAULT).forGetter(Locomotion::drive),
+                Mode.codec(LocomotionMode.SLIDE).optionalFieldOf("slide", Mode.DEFAULT).forGetter(Locomotion::slide),
                 TransitionCodec.forMode(LocomotionMode.SKIM).codec().optionalFieldOf("skim", List.of()).forGetter(Locomotion::skim),
-                TransitionCodec.forMode(LocomotionMode.HOVER).codec().optionalFieldOf("hover", List.of()).forGetter(Locomotion::hover)
+                TransitionCodec.forMode(LocomotionMode.HOVER).codec().optionalFieldOf("hover", List.of()).forGetter(Locomotion::hover),
+                Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("hover_deployment_time", 0f)
+                        .forGetter(Locomotion::hoverDeploymentTime)
         ).apply(instance, Locomotion::new));
+
+        public Locomotion(Mode walk, DriveMode drive, List<StateTransition> skim, List<StateTransition> hover) {
+            this(walk, drive, Mode.DEFAULT, skim, hover, 0f);
+        }
 
         public Locomotion(Mode walk, DriveMode drive) {
             this(walk, drive, List.of(), List.of());
@@ -169,6 +178,7 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         public Locomotion {
             java.util.Objects.requireNonNull(walk, "walk");
             java.util.Objects.requireNonNull(drive, "drive");
+            java.util.Objects.requireNonNull(slide, "slide");
             skim = List.copyOf(skim);
             hover = List.copyOf(hover);
         }
@@ -186,12 +196,17 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         public Mode(float steeringTorque, float steeringSpeed) {
             this(steeringTorque, steeringSpeed, DEFAULT.stepHeight);
         }
-        public static final Codec<Mode> CODEC = RecordCodecBuilder.<Mode>create(instance -> instance.group(
-                Codec.FLOAT.optionalFieldOf("steering_torque", DEFAULT.steeringTorque).forGetter(Mode::steeringTorque),
-                AngularRateCodec.RADIANS_PER_SECOND.optionalFieldOf("steering_speed", DEFAULT.steeringSpeed).forGetter(Mode::steeringSpeed),
-                Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("step_height", DEFAULT.stepHeight).forGetter(Mode::stepHeight),
-                TransitionCodec.forMode(LocomotionMode.WALK).forGetter(Mode::transitions)
-        ).apply(instance, Mode::new)).validate(value -> value.validate());
+        public static final Codec<Mode> CODEC = codec(LocomotionMode.WALK);
+
+        /** 内容加载时用所属模式校验出边，拒绝指向自身的转移。 */
+        private static Codec<Mode> codec(LocomotionMode source) {
+            return RecordCodecBuilder.<Mode>create(instance -> instance.group(
+                    Codec.FLOAT.optionalFieldOf("steering_torque", DEFAULT.steeringTorque).forGetter(Mode::steeringTorque),
+                    AngularRateCodec.RADIANS_PER_SECOND.optionalFieldOf("steering_speed", DEFAULT.steeringSpeed).forGetter(Mode::steeringSpeed),
+                    Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("step_height", DEFAULT.stepHeight).forGetter(Mode::stepHeight),
+                    TransitionCodec.forMode(source).forGetter(Mode::transitions)
+            ).apply(instance, Mode::new)).validate(value -> value.validate());
+        }
 
         private DataResult<Mode> validate() {
             if (!Float.isFinite(steeringTorque) || steeringTorque < 0f) {
@@ -253,10 +268,16 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
 
         /** 按最大侧向过载收紧轮履转向角速度，输入输出均使用 SI 单位。 */
         public float steeringSpeedAt(float speed) {
-            if (!(speed > 1e-4f)) return steeringSpeed;
-            if (maxLateralG == 0f) return 0f;
-            float lateralLimitedRate = maxLateralG * 9.80665f / speed;
-            return Math.min(steeringSpeed, lateralLimitedRate);
+            return Math.min(steeringSpeed, lateralRateLimit(speed));
+        }
+
+        /**
+         * 物理线程按向心加速度上限计算轮履可用的角速度。
+         * @param speed 相对地面的水平速率，m/s
+         * @return 角速度上限，rad/s，近似静止时不限
+         */
+        public float lateralRateLimit(float speed) {
+            return speed > 1e-4f ? maxLateralG * 9.80665f / speed : Float.POSITIVE_INFINITY;
         }
     }
 

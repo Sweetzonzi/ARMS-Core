@@ -28,14 +28,16 @@ public final class LocomotionLogicGraph {
 
     public static StateMachineGraph forFrame(ArmsFrame.Locomotion config) {
         return config.walk().transitions().isEmpty() && config.drive().transitions().isEmpty()
-                && config.skim().isEmpty() && config.hover().isEmpty() ? GRAPH : build(config);
+                && config.slide().transitions().isEmpty() && config.skim().isEmpty() && config.hover().isEmpty() ? GRAPH : build(config);
     }
 
     private static StateMachineGraph build(ArmsFrame.Locomotion config) {
-        var hover = new ArrayList<>(List.of(land(WALK), land(DRIVE), land(SKIM)));
+        var hover = new ArrayList<StateTransition>();
+        for (var mode : GROUND_MODES) hover.add(land(mode));
         appendConfigured(hover, config.hover());
         return new StateMachineGraph(ground(WALK, config.walk().transitions()),
-                List.of(ground(DRIVE, config.drive().transitions()), ground(SKIM, config.skim()),
+                List.of(ground(DRIVE, config.drive().transitions()), ground(SLIDE, config.slide().transitions()),
+                        ground(SKIM, config.skim()),
                         new StateNode(HOVER.molangName(), List.copyOf(hover),
                                 List.of(writeVar(LOCOMOTION_MODE, HOVER)), List.of(), Map.of())));
     }

@@ -24,6 +24,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
+import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -200,7 +201,8 @@ public final class LocomotionGameTest {
         var start = new BlockPos(89, 180, 73);
         var floor = new HashMap<BlockPos, BlockState>();
         for (int x = -2; x <= 2; x++) {
-            for (int z = -2; z <= 6; z++) {
+            // 闪避后的制动距离由足底和地面材质决定，整段制动都要有连续踏面。
+            for (int z = -2; z <= 16; z++) {
                 var pos = start.offset(x, -1, z);
                 floor.put(pos, level.getBlockState(pos));
                 level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
@@ -236,6 +238,17 @@ public final class LocomotionGameTest {
                         throw new AssertionError(mode + " 收放滑轨应由动画驱动 " + target + " 实际 " + actual);
                     }
                 }
+            }
+
+            /** 物理线程逐步检查减速时的模式和末端，首次进入停车速度区间时必须已经待机。 */
+            void checkBraking() {
+                if (control.getVariables().get(StateVariableKeys.SPEED) > GaitSubGraphs.STOP_SPEED_THRESHOLD) {
+                    check(LocomotionMode.WALK, Gait.DRIFT);
+                    at(1, this::checkBraking);
+                    return;
+                }
+                check(LocomotionMode.WALK, Gait.IDLE);
+                done.complete(null);
             }
 
             void at(int step, Runnable action) {
@@ -285,10 +298,7 @@ public final class LocomotionGameTest {
                             throw new AssertionError("M18 闪避当步未选中步行前闪 " + states);
                         }
                     });
-                    trace.at(380, () -> {
-                        trace.check(LocomotionMode.WALK, Gait.IDLE);
-                        done.complete(null);
-                    });
+                    trace.at(380, trace::checkBraking);
                 }).thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待 M18 切换支撑末端"))
                 .thenExecute(() -> {
                     try {

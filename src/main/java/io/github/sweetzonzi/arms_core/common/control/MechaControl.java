@@ -24,6 +24,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActio
 import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import io.github.sweetzonzi.arms_core.common.part.RootBonePose;
 import io.github.sweetzonzi.arms_core.util.control.GearResponse;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
 import jme3utilities.math.MyQuaternion;
 import lombok.Getter;
@@ -112,7 +113,48 @@ public class MechaControl {
     private final MechaControlAttr attr;
     @Getter
     private final LocomotionAssembly locomotion = new LocomotionAssembly();
+
     private final RootBonePose rootPose = new RootBonePose();
+    private final DirectionRamp movement = new DirectionRamp();
+    private final DirectionRamp facing = new DirectionRamp();
+
+    /** 权威物理线程把相邻的连续方向指令沿短弧展开到一个游戏刻。移动和朝向分别持有进度。 */
+    private static final class DirectionRamp {
+        private static final float DURATION = 1f / 20;
+        private static final float SNAP_COS_45 = .707107f;
+        private WorldDirection target = WorldDirection.NONE;
+        private WorldDirection current = WorldDirection.NONE;
+        private float remaining;
+
+        /**
+         * 物理线程从已交付方向转向最新样本。方向变化达到 45°、起步与松键直接生效。
+         * @param next 本步世界方向，零表示没有输入
+         * @param dt 正物理步长，单位为秒
+         * @return 本步单位方向或零，最后一步精确交付输入样本
+         */
+        WorldDirection step(WorldDirection next, float dt) {
+            if (!target.equals(next)) {
+                float dot = target.x() * next.x() + target.z() * next.z();
+                remaining = dot > SNAP_COS_45 ? DURATION : 0;
+                target = next;
+            }
+            if (remaining <= dt + 1e-6f) {
+                remaining = 0;
+                return current = target;
+            }
+            float yaw = current.yawDegrees();
+            float arc = Mth.wrapDegrees(target.yawDegrees() - yaw);
+            current = WorldDirection.relative(yaw + arc * (dt / remaining), 1, 0);
+            remaining -= dt;
+            return current;
+        }
+
+        /** 物理线程在控制权、运动模式或位姿发生跳变时清空插值。 */
+        void reset() {
+            current = target = WorldDirection.NONE;
+            remaining = 0;
+        }
+    }
 
     /** 独立逻辑单测注入的当步可用运动模式；生产路径为 {@code null}，由装配连通性刷新给出。 */
     private final @Nullable IntSupplier availableModesOverride;
@@ -424,6 +466,7 @@ public class MechaControl {
         variables.set(DODGE_DIRECTION, state.dodgeDirection());
         variables.set(OPERATOR_MODE, state.operatorMode());
         variables.set(COMBAT_POSE, state.combatPose());
+        variables.set(HOVER_DEPLOYMENT, state.hoverDeployment());
     }
 
     /**
@@ -483,7 +526,13 @@ public class MechaControl {
             applySyncedLogicState();
             return;
         }
+        if (warped || state != ControllerState.ACTIVE) {
+            movement.reset();
+            facing.reset();
+        }
+        if (hasThrusters()) body.thrusters.begin(dt, !warped && state == ControllerState.ACTIVE);
         if (state == ControllerState.DISABLED) {
+            if (hasThrusters()) body.thrusters.sample(false);
             pendingEventBuffer.getAndUpdate(EventBatch::drained);
             pendingDodge = WorldDirection.NONE;
             pendingEvents = NO_EVENTS;
@@ -495,6 +544,8 @@ public class MechaControl {
         frameLogic(dt);
         resetPresentation = warped;
         if (resetLocomotion()) body.resetFlight();
+        if (hasThrusters()) body.thrusters.sample(!resetLocomotion() && !variables.get(StateVariableKeys.IS_DEAD)
+                && getCurrentLocomotionMode().availableIn(variables.get(LOCOMOTION_MODES)));
         variables.set(AIR_CONFIRMED, body.isAirConfirmed());
         motionEvents = body.takeMotionEvents();
     }
@@ -535,7 +586,11 @@ public class MechaControl {
         }
     }
 
-    /** 动画与地面驱动共用本步逻辑输出，实际施力要等各部件提交关节目标。 */
+    /**
+     * 物理线程按本步逻辑输出更新机构、动画与地面驱动。各部件提交关节目标后才实际施力。
+     * @param dt 物理步长，单位为秒
+     * @param state 本步控制器的可用状态
+     */
     public void finishPhysicsStep(float dt, ControllerState state) {
         var snap = getConditionSnapshot();
         Rotations look = hasBody()
@@ -544,6 +599,20 @@ public class MechaControl {
         presentation.setLookRotation(look);
         presentation.setHeadRotation(headRotation);
         if (hasBody()) presentation.setWalkSpeedScale(body.getWalkPathScale());
+        if (hasBody() && state == ControllerState.ACTIVE) {
+            // 机构进度与动画采样、点火门控和客户端首次跟踪共用一个权威读数。
+            float stroke = attr.locomotion().hoverDeploymentTime();
+            boolean expand = getCurrentLocomotionMode() == LocomotionMode.HOVER;
+            float progress = variables.get(HOVER_DEPLOYMENT);
+            float delta = stroke > 0 ? dt / stroke : 1f;
+            float next = Math.clamp(progress + (expand ? delta : -delta), 0f, 1f);
+            if (progress != next) variables.set(HOVER_DEPLOYMENT, next);
+        }
+        // 采样前让喷口转向下方。空中再按只驱动机构，不产生起跳事件。
+        boolean airBoost = variables.get(IS_AIRBORNE) && variables.get(IS_AIR_BOOSTING);
+        variables.set(JUMP_DRIVE, hasBody()
+                ? state == ControllerState.ACTIVE && !resetPresentation && (body.isJumpHeld() || airBoost)
+                : motionEvents.contains(MotionEvent.JUMP) || variables.get(IS_JUMP_BOOSTING) || airBoost);
         presentation.progress(dt, motionEvents, resetPresentation);
 
         if (hasBody()) {
@@ -555,6 +624,14 @@ public class MechaControl {
             }
         }
     }
+
+    /** 服务端装配时绑定有序设备列表，重绑后每台只接受所属部件的授权。 */
+    public void bindThrusters(SubsystemController controller) {
+        body.thrusters = controller.getThrusters().isEmpty() ? null : new ThrusterDrive(controller, locomotion, variables);
+    }
+
+    /** @return 权威机体是否需要在支撑求解后提交动力。 */
+    public boolean hasThrusters() { return body != null && body.thrusters != null; }
 
     /** 服务端物理线程，在部件动画开始混合前登记腿部任务。 */
     public void prepareLegs(float dt, boolean active) {
@@ -611,6 +688,11 @@ public class MechaControl {
         body.prePhysicsTick(dt, locomotion.motion, root.body, constraint, pose, rawOffset,
                 canSupport, mode.availableIn(variables.get(LOCOMOTION_MODES)),
                 riddenAssembly, mode, state);
+        if (hasThrusters() && body.thrusters.rejected()) {
+            logicStateMachine.rejectDodge();
+            variables.set(DODGE_DIRECTION, DodgeDirection.NONE);
+            dodgingLastFrame = false;
+        }
         // 仅根约束承重时，肢体的自重需要经关节传给根。悬浮升力按质量直接分配到各刚体。
         if (constraint.isSupporting() && riddenAssembly == null && !resetLocomotion()) {
             locomotion.applyGravityFeedforward();
@@ -711,17 +793,30 @@ public class MechaControl {
         applyLogicOutput();
 
         // —— 4. 按旁路/反向模式转发输入到控制器 ——
-        if (!snap.jumpPressed() || pendingEvents.contains(MechaEvent.JUMP_RELEASE)) waitForJumpRelease = false;
         if (previous == LocomotionMode.HOVER && getCurrentLocomotionMode() != previous) {
             waitForJumpRelease = snap.jumpPressed();
             waitForCrouchRelease = snap.tryCrouch();
         }
-        forwardInput(snap);
-        if (getCurrentLocomotionMode() == LocomotionMode.DRIVE) {
+        var mode = getCurrentLocomotionMode();
+        var move = snap.moveWorld();
+        var heading = snap.facingWorld().present() ? snap.facingWorld() : move;
+        if (mode == LocomotionMode.HOVER || mode == LocomotionMode.SLIDE) {
+            boolean continuous = mode.availableIn(available) && !snap.isDead() && getCurrentGait() != Gait.DODGE;
+            if (previous != mode || !continuous) {
+                movement.reset();
+                facing.reset();
+            }
+            if (continuous) {
+                move = movement.step(move, safeDt);
+                heading = facing.step(heading, safeDt);
+            }
+        }
+        forwardInput(snap, move);
+        if (mode == LocomotionMode.DRIVE) {
             applyDriveFacing(snap);
         } else {
             manualDrive = vehicleSteering = false;
-            applyFacing(snap);
+            applyFacing(snap, heading);
         }
 
         writeMovementAxes(snap);
@@ -775,7 +870,7 @@ public class MechaControl {
     }
 
     /**
-     * 发布步行局部方向或行驶按键分量。手动驾驶时纯转向不会触发前进步态。
+     * 物理线程发布本步移动、起跳和空中推进请求。手动驾驶时纯转向不会触发前进步态。
      * @param mobile 是否具有可用运动模式
      * @param snap 本物理步的连续输入
      */
@@ -805,9 +900,15 @@ public class MechaControl {
         variables.set(StateVariableKeys.SPEED, horizontalSpeed);
         // 落地限位已经消掉入射速度，逻辑层需要看到接触前的相对速度来判断硬直。
         variables.set(StateVariableKeys.VERTICAL_SPEED, body.getLandingSpeed() > 0f ? -body.getLandingSpeed() : stateVelocity.y);
-        variables.set(KCC_JUMP_BOOSTING, body.isBoosting());
+        boolean released = !snap.jumpPressed() || pendingEvents.contains(MechaEvent.JUMP_RELEASE);
+        if (released) waitForJumpRelease = false;
+        variables.set(KCC_JUMP_BOOSTING, body.isBoosting() && !released);
+        boolean airBoost = snap.jumpPressed() && !waitForJumpRelease && !hovering && !snap.isDead()
+                && !body.isOnGround() && !variables.get(KCC_JUMP_BOOSTING) && hasThrusters();
+        variables.set(AIR_BOOST_REQUEST, airBoost ? body.thrusters.airBoostModes() & variables.get(LOCOMOTION_MODES) : 0);
 
-        variables.set(EVENT_DODGE, mobile && pendingEvents.contains(MechaEvent.DODGE) && body.canDodge());
+        variables.set(EVENT_DODGE, mobile && pendingEvents.contains(MechaEvent.DODGE)
+                && (hasThrusters() ? body.thrusters.canRequest(body.canDodge()) : body.canDodge()));
         variables.set(EVENT_TOGGLE_PRONE, pendingEvents.contains(MechaEvent.TOGGLE_PRONE));
         variables.set(EVENT_TOGGLE_DRIVE, pendingEvents.contains(MechaEvent.TOGGLE_DRIVE));
         variables.set(EVENT_TOGGLE_FLY, pendingEvents.contains(MechaEvent.TOGGLE_FLY));
@@ -884,23 +985,23 @@ public class MechaControl {
     }
 
     /**
-     * 显式朝向优先，自由移动时整机对准移动方向，静止或死亡时保留末次朝向。
-     * @param snap 本步的世界方向输入
+     * 物理线程按本步机体朝向驱动根伺服，静止或死亡时保留末次朝向。
+     * @param snap 本步原始输入，瞄准与交互使用即时视线
+     * @param heading 处理后的显式朝向或移动方向，零表示没有指定方向
      */
-    private void applyFacing(MechaConditionSnapshot snap) {
+    private void applyFacing(MechaConditionSnapshot snap, WorldDirection heading) {
         if (snap.isDead()) {
             turningForInteraction = false;
             headRotation = REST_HEAD;
             return;
         }
-        var facing = snap.facingWorld().present() ? snap.facingWorld() : snap.moveWorld();
-        float yaw = facing.present() ? facing.yawDegrees() : (float) Math.toDegrees(body.getCurrentYaw());
+        float yaw = heading.present() ? heading.yawDegrees() : (float) Math.toDegrees(body.getCurrentYaw());
         Vec3 look = snap.lookWorld();
         // 仅水平超限触发协助。持续交互时锁住这一次转身，避免移动方向在相邻物理步抢回控制权。
         turningForInteraction = snap.interacting() && !snap.facingWorld().present()
                 && (turningForInteraction || Math.abs(relativeYaw(look, yaw)) > FOLLOW_YAW);
         if (turningForInteraction && look.horizontalDistanceSqr() > 1e-8) yaw += relativeYaw(look, yaw);
-        if (facing.present() || turningForInteraction) body.setBodyYaw(yaw);
+        if (heading.present() || turningForInteraction) body.setBodyYaw(yaw);
         headRotation = solveHead(yaw, look, snap.interacting() ? Vec3.ZERO : snap.glanceWorld());
     }
 
@@ -985,11 +1086,11 @@ public class MechaControl {
     }
 
     /**
-     * 按运动许可传递世界移动意图，跳跃松键从单帧事件批取出。
-     * @param snap 本步的连续输入
+     * 物理线程按运动许可传递世界移动意图，跳跃松键从单帧事件批取出。
+     * @param snap 本步的原始输入
+     * @param move 本步物理移动方向，零表示松键
      */
-    private void forwardInput(MechaConditionSnapshot snap) {
-        var move = snap.moveWorld();
+    private void forwardInput(MechaConditionSnapshot snap, WorldDirection move) {
         boolean jumpRelease = pendingEvents.contains(MechaEvent.JUMP_RELEASE);
 
         if (!getCurrentLocomotionMode().availableIn(variables.get(LOCOMOTION_MODES))) {
@@ -1000,7 +1101,7 @@ public class MechaControl {
         if (getCurrentLocomotionMode() == LocomotionMode.HOVER) {
             boolean enabled = !snap.isDead() && (bypassObservation || canMove());
             body.setMoveIntent(enabled ? move : WorldDirection.NONE);
-            // 两次短按全部落在支撑期内时也能起飞。离地后只响应按键和速度。
+            // 在支撑面开启悬浮时主动起飞，离地后按升降键控制。
             boolean rise = snap.jumpPressed() || (body.isSupported() && !snap.tryCrouch());
             body.setHoverInput(enabled && rise, enabled && snap.tryCrouch(),
                     enabled && snap.trySprint());
@@ -1024,7 +1125,7 @@ public class MechaControl {
      */
     private void pushDriveInput(float dt, MechaConditionSnapshot snap) {
         var mode = getCurrentLocomotionMode();
-        if (!mode.availableIn(variables.get(LOCOMOTION_MODES))) {
+        if (mode == LocomotionMode.SLIDE || !mode.availableIn(variables.get(LOCOMOTION_MODES))) {
             driveWeights = null;
             body.clearDriveInput();
             return;
@@ -1231,6 +1332,7 @@ public class MechaControl {
      * @param dodgeDirection 闪避生效时冻结的机体相对方向
      * @param operatorMode 当前操作模式
      * @param combatPose 当前持续持枪姿态
+     * @param hoverDeployment 悬浮机构展开比例，范围 [0,1]
      */
     public record LogicStateSnapshot(
             Posture posture,
@@ -1242,8 +1344,16 @@ public class MechaControl {
             boolean airConfirmed,
             DodgeDirection dodgeDirection,
             OperatorMode operatorMode,
-            CombatPose combatPose
+            CombatPose combatPose,
+            float hoverDeployment
     ) {
+        public LogicStateSnapshot(Posture posture, Gait gait, Vertical vertical, float energy,
+                                  LocomotionMode locomotionMode, int availableModes, boolean airConfirmed,
+                                  DodgeDirection dodgeDirection, OperatorMode operatorMode, CombatPose combatPose) {
+            this(posture, gait, vertical, energy, locomotionMode, availableModes, airConfirmed,
+                    dodgeDirection, operatorMode, combatPose, 0f);
+        }
+
         public LogicStateSnapshot(Posture posture, Gait gait, Vertical vertical, float energy,
                                   LocomotionMode locomotionMode, int availableModes, boolean airConfirmed,
                                   DodgeDirection dodgeDirection, OperatorMode operatorMode) {
@@ -1287,7 +1397,7 @@ public class MechaControl {
                 variables.get(ENERGY),
                 variables.get(LOCOMOTION_MODE),
                 variables.get(LOCOMOTION_MODES), variables.get(AIR_CONFIRMED), variables.get(DODGE_DIRECTION),
-                variables.get(OPERATOR_MODE), variables.get(COMBAT_POSE));
+                variables.get(OPERATOR_MODE), variables.get(COMBAT_POSE), variables.get(HOVER_DEPLOYMENT));
     }
 
     /** 当前逻辑树与表现图的状态名快照，仅供物理线程调试采样。 */
@@ -1322,7 +1432,8 @@ public class MechaControl {
         DodgeDirection dodge = variables.get(DODGE_DIRECTION);
         OperatorMode operatorMode = variables.get(OPERATOR_MODE);
         CombatPose combatPose = variables.get(COMBAT_POSE);
-        if (mode == previous.locomotionMode() && available == previous.availableModes()
+        float deployment = variables.get(HOVER_DEPLOYMENT);
+        if (deployment == previous.hoverDeployment() && mode == previous.locomotionMode() && available == previous.availableModes()
                 && confirmed == previous.airConfirmed() && dodge == previous.dodgeDirection()
                 && operatorMode == previous.operatorMode() && combatPose == previous.combatPose()
                 && posture == previous.posture()
@@ -1332,6 +1443,6 @@ public class MechaControl {
             return previous;
         }
         return new LogicStateSnapshot(posture, gait, vertical, energy, mode, available, confirmed, dodge, operatorMode,
-                combatPose);
+                combatPose, deployment);
     }
 }

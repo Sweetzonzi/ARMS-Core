@@ -94,6 +94,9 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Float> MOVE_SPEED_MODIFIER =
             key("arms_core:move_speed_modifier", 0f);
 
+    /** 悬浮机构展开量，0 为收拢到位，1 为展开到位。 */
+    public static final StateVariableKey<Float> HOVER_DEPLOYMENT = key("arms_core:hover_deployment", 0f);
+
     /** 当前能量值（用于 sprint 消耗和 dodge 消耗） */
     public static final StateVariableKey<Float> ENERGY =
             key("arms_core:energy", 0f);
@@ -174,6 +177,10 @@ public final class MechaStateVariableKeys {
     /** 空中蹬伸助推窗口活跃（表现层 one-hot） */
     public static final StateVariableKey<Boolean> IS_JUMP_BOOSTING =
             key("arms_core:is_jump_boosting", false);
+
+    /** 空中持续推进，独立于离地时的蹬伸窗口。 */
+    public static final StateVariableKey<Boolean> IS_AIR_BOOSTING =
+            key("arms_core:is_air_boosting", false);
 
     /** 自然摔落 — 空中无推力阶段（上升与下落统一） */
     public static final StateVariableKey<Boolean> IS_FALLING =
@@ -262,6 +269,14 @@ public final class MechaStateVariableKeys {
     /** KCC 是否处于跳跃助推窗口；作为 vertical 子机的权威输入，不是表现层产出 */
     public static final StateVariableKey<Boolean> KCC_JUMP_BOOSTING =
             key("arms_core:kcc_jump_boosting", false);
+
+    /** 本步按住跳跃且有可用空中推进喷口的运动模式位集。 */
+    public static final StateVariableKey<Integer> AIR_BOOST_REQUEST =
+            key("arms_core:air_boost_request", 0);
+
+    /** 跳跃机构的动画目标。起跳是否成功由物理求解决定。 */
+    public static final StateVariableKey<Boolean> JUMP_DRIVE =
+            key("arms_core:jump_drive", false);
 
     /** 承重腿或起跳宽限内的有效腿能提供竖直冲量。 */
     public static final StateVariableKey<Boolean> HAS_JUMP_IMPULSE =

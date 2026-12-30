@@ -297,6 +297,10 @@ class MechaPresentationGraphsTest {
         machine.progress(DT);
         assertEquals("fall", nodeOf(machine), "助推与下落合并到同一节点");
 
+        setVertical(Vertical.AIR_BOOST);
+        machine.progress(DT);
+        assertEquals("fall", nodeOf(machine), "空中持续推进保留空中姿势");
+
         setVertical(Vertical.GLIDE);
         machine.progress(DT);
         assertEquals("glide", nodeOf(machine));
@@ -576,5 +580,24 @@ class MechaPresentationGraphsTest {
                     where + " 没有动画映射");
             assertEquals(1, node.getOnEntry().size(), where + " 应有且仅有一个播放动作");
         }
+    }
+
+    @Test
+    void slideSelectsItsOwnClipsAndCanCoastIntoWalk() {
+        var machine = start(MechaPresentationGraphs.STAND);
+        setPosture(Posture.STAND);
+        setGait(Gait.JOG);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.SLIDE);
+        machine.progress(DT);
+        assertEquals("slide_run", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
+        setGait(Gait.SPRINT);
+        machine.progress(DT);
+        assertEquals("slide_sprint", MechaAnimPreset.animationOf(Posture.STAND, nodeOf(machine)));
+        setGait(Gait.DRIFT);
+        machine.progress(DT);
+        assertEquals("slide_coast", nodeOf(machine));
+        variables.set(LOCOMOTION_MODE, LocomotionMode.WALK);
+        machine.progress(DT);
+        assertEquals("idle", nodeOf(machine));
     }
 }

@@ -289,7 +289,8 @@ public final class ArmsEntityGameTest {
                     core.writeConditionSnapshot(MechaConditionSnapshot.builder()
                             .moveWorld(new WorldDirection(0, 1)).build());
                     physics.submitDelayedTask(PPhase.POST, 40, () -> {
-                        moved.complete(core.getRootSubPart().getPosition().z > center.z + 0.1f);
+                        // 物理线程核对第 40 步的真实位置，同步位姿只在主线程按刻刷新。
+                        moved.complete(core.getRootSubPart().body.getPhysicsLocation(null).z > center.z + 0.1f);
                         return null;
                     });
                 })

@@ -3,7 +3,7 @@ package io.github.sweetzonzi.arms_core.common.control.state.domain;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * 垂直模式枚举 —— 区分在地面、空中蹬伸助推、空中摔落、滑翔、悬浮、飞行等持久状态。
+ * 垂直模式枚举 —— 区分在地面、起跳助推、空中推进、空中摔落、滑翔、悬浮、飞行等持久状态。
  *
  * <p>
  * 仅 stand 和 air posture 拥有 vertical 子状态机。
@@ -21,6 +21,9 @@ public enum Vertical {
 
     /** 空中蹬伸助推窗口活跃 — 按住跳跃键期间持续施加向上助推 */
     JUMP_BOOST("jump_boost"),
+
+    /** 按住跳跃键调用喷口持续爬升，松开后保留竖直速度。 */
+    AIR_BOOST("air_boost"),
 
     /** 自然摔落 — 无动力的空中上升或下落（全重力），统一为 fall */
     FALL("fall"),

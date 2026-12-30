@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
 
@@ -328,6 +329,81 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
 
         variables.set(StateVariableKeys.IS_DEAD, true);
         machine.progress(TEST_DT);
+        assertOneHotConsistency();
+    }
+
+    @Test
+    void dodgeCarriesItsElapsedTimeAcrossTakeoffAndLandingWithoutRetriggeringModeEdges() {
+        configureModes("""
+                {"walk":{"transitions":[{"slide":"event.dodge"}]},
+                 "slide":{"transitions":[{"walk":"event.dodge"}]}}
+                """);
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.SLIDE.bit());
+        setMovement(true, false, false, 2);
+        machine.progress(TEST_DT);
+        float modifier = variables.get(MOVE_SPEED_MODIFIER);
+        machine.broadcastEvent("dodge");
+        machine.progress(.08f);
+        setEnvironment(false, false, false);
+        machine.progress(.07f);
+        assertState(Posture.AIR, Gait.DODGE, Vertical.FALL);
+        assertEquals(modifier, variables.get(MOVE_SPEED_MODIFIER));
+        setEnvironment(true, false, false);
+        machine.progress(.12f);
+        assertState(Posture.STAND, Gait.DODGE, Vertical.GROUND);
+        assertEquals(modifier, variables.get(MOVE_SPEED_MODIFIER));
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
+        machine.progress(.12f);
+        assertEquals(Gait.DODGE, variables.get(GAIT));
+        machine.progress(.02f);
+        assertState(Posture.STAND, Gait.JOG, Vertical.GROUND);
+    }
+
+    @Test
+    void sustainedBoostFollowsPushOffAndCanResumeWithoutAnotherJump() {
+        variables.set(AIR_BOOST_REQUEST, LocomotionMode.WALK.bit());
+        variables.set(KCC_JUMP_BOOSTING, true);
+        enterPosture(Posture.AIR);
+        assertState(Posture.AIR, Gait.IDLE, Vertical.JUMP_BOOST);
+        variables.set(KCC_JUMP_BOOSTING, false);
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.IDLE, Vertical.AIR_BOOST);
+        assertOneHotConsistency();
+        assertFalse(variables.get(CAN_JUMP));
+        variables.set(AIR_BOOST_REQUEST, 0);
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.IDLE, Vertical.FALL);
+        variables.set(AIR_BOOST_REQUEST, LocomotionMode.WALK.bit());
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.IDLE, Vertical.AIR_BOOST);
+        setEnvironment(true, false, false);
+        machine.progress(TEST_DT);
+        assertState(Posture.STAND, Gait.IDLE, Vertical.GROUND);
+        assertOneHotConsistency();
+    }
+
+    @Test
+    void airBoostHonorsTargetModeAuthorityHoverAndStun() {
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit()
+                | LocomotionMode.HOVER.bit());
+        variables.set(AIR_BOOST_REQUEST, LocomotionMode.DRIVE.bit());
+        enterPosture(Posture.AIR);
+        assertEquals(Vertical.FALL, variables.get(VERTICAL));
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        machine.progress(TEST_DT);
+        assertEquals(Vertical.AIR_BOOST, variables.get(VERTICAL));
+        machine.progress(TEST_DT);
+        variables.set(EVENT_TOGGLE_DRIVE, false);
+        assertEquals(Vertical.FALL, variables.get(VERTICAL));
+        variables.set(AIR_BOOST_REQUEST, LocomotionMode.WALK.bit());
+        machine.broadcastEvent("stun");
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.STUN, Vertical.FALL);
+        progress(20);
+        assertEquals(Vertical.AIR_BOOST, variables.get(VERTICAL));
+        variables.set(EVENT_TOGGLE_FLY, true);
+        machine.progress(TEST_DT);
+        assertEquals(Vertical.HOVER, variables.get(VERTICAL));
         assertOneHotConsistency();
     }
 }

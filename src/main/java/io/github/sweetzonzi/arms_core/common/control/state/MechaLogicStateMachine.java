@@ -78,6 +78,17 @@ public final class MechaLogicStateMachine {
         start();
     }
 
+    /** 喷口与腿都未实际出力时，本步清退闪避，按当前输入重选步态。 */
+    public void rejectDodge() {
+        if (variables.get(GAIT) != Gait.DODGE) return;
+        var gait = childMachines.get(variables.get(POSTURE).molangName() + "_gait");
+        if (gait != null && gait.isStarted()) {
+            gait.reset();
+            gait.triggerEvent(null);
+            updateInputPermissions();
+        }
+    }
+
     public void broadcastEvent(String event) {
         boolean dodging = variables.get(GAIT) == Gait.DODGE;
         postureGraph.broadcastEvent(event);
@@ -105,7 +116,15 @@ public final class MechaLogicStateMachine {
      * @param dt 本帧物理步长 (s)，透传给基类用于 stateTime / controllerTime 累积
      */
     public void progress(float dt) {
+        Posture before = variables.get(POSTURE);
+        boolean dodging = variables.get(GAIT) == Gait.DODGE;
+        float modifier = dodging ? variables.get(MOVE_SPEED_MODIFIER) : 0f;
         postureGraph.progress(dt);
+        Posture after = variables.get(POSTURE);
+        if (dodging && (before == Posture.STAND && after == Posture.AIR
+                || before == Posture.AIR && after == Posture.STAND)) {
+            carryDodge(before, after, modifier);
+        }
         var previousMode = variables.get(LOCOMOTION_MODE);
         locomotion.progress(dt);
         // 先处理失效、手动操作和自动边。只向原模式交付本步事件，首次成功后丢弃其余事件。
@@ -121,11 +140,32 @@ public final class MechaLogicStateMachine {
             if (gait != null && gait.isStarted()) gait.triggerEvent(null);
         }
         // air_vert 可能刚在姿态转换时启动，本步就要选到驱动图对应的空中状态。
-        if (variables.get(POSTURE) == Posture.AIR
-                && ((variables.get(LOCOMOTION_MODE) == LocomotionMode.HOVER) != variables.get(IS_HOVERING))) {
-            childMachines.get("air_vert").triggerEvent("propulsion");
+        if (after == Posture.AIR) {
+            var mode = variables.get(LOCOMOTION_MODE);
+            if ((mode == LocomotionMode.HOVER) != variables.get(IS_HOVERING)) {
+                childMachines.get("air_vert").triggerEvent("propulsion");
+            } else if (previousMode != mode || before != after) {
+                // 离地或切换地面驱动时，按目标模式的喷口权限判定本步持续助推。
+                childMachines.get("air_vert").triggerEvent(null);
+            }
         }
         updateInputPermissions();
+    }
+
+    /**
+     * 物理线程交接斜向闪避。姿态图先推进子图再换姿态，退出图的驻留时间已包含本步。
+     * 只在新步态图恢复节点和计时，动作请求、换形、蹬地和点火都只在首次进入时发生。
+     * @param before 本步开始时的站立或空中姿态
+     * @param after 本步切入的空中或站立姿态
+     * @param modifier 进入闪避时保留的控制力倍率
+     */
+    private void carryDodge(Posture before, Posture after, float modifier) {
+        var previous = childMachines.get(before.molangName() + "_gait");
+        if (!previous.getCurrentNode().getName().equals(Gait.DODGE.molangName())) return;
+        var current = childMachines.get(after.molangName() + "_gait");
+        variables.set(MOVE_SPEED_MODIFIER, modifier);
+        current.triggerEvent("dodge");
+        current.progress(previous.getStateTime());
     }
 
     /**
@@ -149,7 +189,7 @@ public final class MechaLogicStateMachine {
                 postureAllowsMove && variables.get(GAIT_CAN_MOVE) && verticalAllowsMove
                         && GaitSubGraphs.requestedGear(variables) != Gait.IDLE);
         variables.set(CAN_JUMP,
-                mobile && (mode == LocomotionMode.WALK || mode == LocomotionMode.DRIVE)
+                mobile && (mode == LocomotionMode.WALK || mode == LocomotionMode.DRIVE || mode == LocomotionMode.SLIDE)
                         && variables.get(HAS_JUMP_IMPULSE) && postureAllowsJump
                         && variables.get(GAIT_CAN_JUMP) && verticalAllowsJump);
     }

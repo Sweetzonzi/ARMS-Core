@@ -98,6 +98,10 @@ public final class MechaPlayAnimAction implements StateAction {
         return switch (name) {
             case MechaAnimPreset.RUN, MechaAnimPreset.SPRINT -> resolveGait(machine, target, name, "");
             case "drive_run", "drive_sprint" -> resolveGait(machine, target, name, "drive_");
+            case "slide_walk", "slide_sprint", "slide_idle" -> {
+                var clip = machine.findAnimation(target, name);
+                yield clip != null ? clip : machine.findAnimation(target, name.equals("slide_idle") ? "idle" : "slide_run");
+            }
             default -> machine.findAnimation(target, name);
         };
     }
