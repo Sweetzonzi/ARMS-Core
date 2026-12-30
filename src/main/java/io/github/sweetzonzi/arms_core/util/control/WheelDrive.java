@@ -14,6 +14,23 @@ public final class WheelDrive {
     /** 整机承重时，每条有效动力轮腿只提交一次。力臂为轮心相对整机质心向左的有符号距离（m）。 */
     public record Leg(LegDriveAttr attr, double arm) {}
 
+    /** 轮组与承载面的纵向、侧向组合摩擦及等效滚阻系数，均为非负数。 */
+    public record Grip(double front, double side, double rolling) {
+        /** 物理线程按纵向附着使用比例求椭圆剩余侧向力（N），纯侧向轮可独立承力。 */
+        double lateralCapacity(double load, double used) {
+            double limit = front * load;
+            double ratio = limit > 0 ? used / limit : 0;
+            return side * load * Math.sqrt(Math.max(0, 1 - ratio * ratio));
+        }
+
+        /** 物理线程对主动出力后的相对速度施加滚阻（N），制动至静止即止。 */
+        double resist(double speed, double force, double load, double mass, double dt) {
+            if (rolling == 0) return force;
+            double next = speed + force * dt / mass;
+            return force - Math.copySign(ContactBudget.brakeForce(next, rolling * load, mass, dt), next);
+        }
+    }
+
     /** 纵向力（N）、向右的偏航力矩（N·m）和侧向力（N）。施加给 Bullet 时偏航取世界负 Y。 */
     public record Plan(double force, double yawTorque, double sideForce) {
         public Plan(double force, double yawTorque) { this(force, yawTorque, 0); }
@@ -45,6 +62,14 @@ public final class WheelDrive {
         return evaluate(legs, weights, throttle, turn, speed, rate, scale, mass, dt, friction, load, 0);
     }
 
+    /** 物理线程使用各向同性接触，纵横两轴共享同一组合摩擦系数。 */
+    public static Plan evaluate(List<Leg> legs, double[] weights, double throttle, double turn,
+                                double speed, double rate, double scale, double mass, double dt,
+                                double friction, double load, double sideSpeed) {
+        return evaluate(legs, weights, throttle, turn, speed, rate, scale, mass, dt,
+                new Grip(friction, friction, 0), load, sideSpeed);
+    }
+
     /**
      * 推进与差速按比例分配每条腿的可用力。差速围绕按最大力加权的轮组中心分配，
      * 因而原地转向不产生净推力，单腿也不能靠差速凭空获得转向。实际力矩始终相对整机质心计算。
@@ -60,12 +85,12 @@ public final class WheelDrive {
      * @param scale 主动控制力倍率
      * @param mass 物理连通装配的总质量（kg）
      * @param dt 物理步长（s）
-     * @param friction 与承载面的组合摩擦系数
+     * @param grip 与承载面的双轴附着和滚阻
      * @param load 参与附着计算的整机法向载荷（N）
      */
     public static Plan evaluate(List<Leg> legs, double[] weights, double throttle, double turn,
                                 double speed, double rate, double scale, double mass, double dt,
-                                double friction, double load, double sideSpeed) {
+                                Grip grip, double load, double sideSpeed) {
         if (legs.isEmpty()) return Plan.ZERO;
         double capacity = 0, moment = 0, brakes = 0, assist = 0;
         double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY;
@@ -108,19 +133,19 @@ public final class WheelDrive {
             yaw += longitudinal * leg.arm();
             used += Math.abs(longitudinal);
         }
-        double adhesion = ContactBudget.adhesionImpulse(friction, load, dt) / dt;
+        double adhesion = ContactBudget.adhesionImpulse(grip.front, load, dt) / dt;
         double factor = used > adhesion ? adhesion / used : 1;
         force *= factor;
         yaw *= factor;
         // 低速停车辅助只作用于质心，不给单侧制动重复计入偏航力矩。
         if (brake > 0 && assist > 0) {
             force = -Math.copySign(GroundDrive.assistBrake(Math.abs(force), Math.abs(speed),
-                    assist / brakes, mass, friction, dt), speed);
+                    assist / brakes, mass, grip.front, dt), speed);
         }
-        // 轮腿由控制器承重。用附着圆的剩余容量抑制侧滑，差速两侧反向用力也占预算。
+        // 轮腿由控制器承重。用附着椭圆的剩余容量抑制侧滑，差速两侧反向用力也占预算。
         double longitudinal = Math.max(used * factor, Math.abs(force));
-        double available = Math.sqrt(Math.max(0, adhesion * adhesion - longitudinal * longitudinal));
+        double available = grip.lateralCapacity(load, longitudinal);
         double side = ContactBudget.brakeForce(sideSpeed, available, mass, dt);
-        return new Plan(force, yaw, side == 0 ? 0 : -Math.copySign(side, sideSpeed));
+        return new Plan(grip.resist(speed, force, load, mass, dt), yaw, side == 0 ? 0 : -Math.copySign(side, sideSpeed));
     }
 }

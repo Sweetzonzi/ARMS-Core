@@ -1,5 +1,7 @@
 package io.github.sweetzonzi.arms_core.util.control;
 
+import com.jme3.math.Vector3f;
+
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
@@ -278,5 +280,30 @@ class GroundDriveTest {
         LegDriveAttr source = new LegDriveAttr(700f, 700f, 1.6f, 4f, 6f, assist, 700f, 0f);
         return GroundDrive.evaluate(List.of(source), JOG, input, along, side,
                 dt, MASS, mu, LOAD, GRAVITY);
+    }
+
+    @Test
+    void slideOpposesRelativeMotionAndStopsWithoutReversing() {
+        var force = new Vector3f();
+        GroundDrive.slideForce(3, -4, Vector3f.UNIT_Y, .25, 1000, 100, .01, force);
+        assertEquals(-150, force.x, 1e-5);
+        assertEquals(200, force.z, 1e-5);
+        GroundDrive.slideForce(.001f, 0, Vector3f.UNIT_Y, .25, 1000, 100, .01, force);
+        assertEquals(-10, force.x, 1e-5);
+        GroundDrive.slideForce(3, -4, Vector3f.UNIT_Y, 0, 1000, 100, .01, force);
+        assertEquals(0, force.length(), 1e-5);
+    }
+
+    @Test
+    void slideUsesOneFrictionBudgetAgainstGravityOnASlope() {
+        var force = new Vector3f();
+        var normal = new Vector3f(.6f, .8f, 0);
+        GroundDrive.slideForce(0, 0, normal, 1, 800, 100, .01, force);
+        assertEquals(0, force.length(), 1e-4);
+        GroundDrive.slideForce(0, 0, normal, .5, 800, 100, .01, force);
+        assertEquals(160, force.x, 1e-4);
+        assertEquals(0, force.y, 1e-5);
+        GroundDrive.slideForce(-2, 0, normal, .5, 800, 100, .01, force);
+        assertEquals(800, force.x, 1e-4);
     }
 }

@@ -38,6 +38,27 @@ public final class GroundDrive {
     }
 
     /**
+     * 物理线程计算滑行的水平合力。坡面速度沿切面补齐竖直分量，抗滑力最多抵消本步相对动量。
+     * @param x 相对承载面的水平 X 速度（m/s）
+     * @param z 相对承载面的水平 Z 速度（m/s）
+     * @param normal 向上的单位支撑法线
+     * @param friction 组合摩擦系数，非负
+     * @param load 整机法向载荷（N）
+     * @param mass 连通质量（kg）
+     * @param dt 正物理步长（s）
+     * @param out 写入坡向重力和抗滑力的水平合力（N）
+     */
+    public static void slideForce(float x, float z, Vector3f normal, double friction, double load,
+                                  double mass, double dt, Vector3f out) {
+        double vx = x + normal.x * load * dt / mass;
+        double vz = z + normal.z * load * dt / mass;
+        double vy = normal.y > 0 ? -(vx * normal.x + vz * normal.z) / normal.y : 0;
+        double speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
+        double drag = speed > 0 ? ContactBudget.brakeForce(speed, friction * load, mass, dt) / speed : 0;
+        out.set((float) (normal.x * load - vx * drag), 0f, (float) (normal.z * load - vz * drag));
+    }
+
+    /**
      * 本步的执行计划。
      *
      * @param forceAlong     沿移动意图的有符号力（N），无输入时为 0

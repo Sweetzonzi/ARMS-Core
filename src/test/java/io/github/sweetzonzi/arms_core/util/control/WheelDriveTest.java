@@ -86,4 +86,20 @@ class WheelDriveTest {
         assertEquals(0, plan(List.of(new WheelDrive.Leg(coast, 0)), 0, 0, 1).force());
         assertEquals(0, GroundDrive.evaluate(List.of(coast), JOG, false, 1, 0.01, 100, 1, 1000, 10).brakeMagnitude());
     }
+
+    @Test
+    void rollingResistanceActsEvenWithNoBrakeAndUsesRemainingMomentum() {
+        var grip = new WheelDrive.Grip(1, .4, .05);
+        assertEquals(-50, grip.resist(2, 0, 1000, 100, .01), 1e-6);
+        assertEquals(50, grip.resist(-2, 0, 1000, 100, .01), 1e-6);
+        assertEquals(-10, grip.resist(.001, -8, 1000, 100, .01), 1e-6);
+        assertEquals(0, grip.resist(0, 0, 1000, 100, .01), 1e-6);
+        var plan = WheelDrive.evaluate(BOTH, JOG, 1, 0, 0, 0, 1, 100, .01, grip, 1000, 3);
+        assertEquals(650, plan.force(), 1e-6);
+        assertEquals(-400 * Math.sqrt(1 - .7 * .7), plan.sideForce(), 1e-6);
+        var sideOnly = WheelDrive.evaluate(BOTH, JOG, 1, 0, 0, 0, 1, 100, .01,
+                new WheelDrive.Grip(0, .4, 0), 1000, -3);
+        assertEquals(0, sideOnly.force(), 1e-6);
+        assertEquals(400, sideOnly.sideForce(), 1e-6);
+    }
 }
