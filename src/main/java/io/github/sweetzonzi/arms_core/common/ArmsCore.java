@@ -129,7 +129,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 装配体创建包、调试命令）构造。
  * <p>
  * <b>线程模型</b>：构造与同步写入（{@link SynchedEntityData#set}）在主线程；
- * {@link #prePhysicsTick(float)} 和身体入世均在物理线程执行。主线程从根部件读取位置，
+ * {@link #prePhysicsTick(double)} 和身体入世均在物理线程执行。主线程从根部件读取位置，
  * 用同一轮交接的 {@link MechaCharacter.SyncState} 换算探针中心和宿主速度。
  *
  * @author Sweetzonzi
@@ -294,7 +294,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * <p>
      * 主线程安全：该引用指向不可变 record，物理线程只会替换引用、不会修改已发布对象。
      * 客户端路径恒为 {@code null}——客户端不从容器反推状态，发布它没有消费者
-     * （见 {@link #prePhysicsTick(float)}）；物理线程尚未步进过时同样为 {@code null}。
+     * （见 {@link #prePhysicsTick(double)}）；物理线程尚未步进过时同样为 {@code null}。
      */
     private final MotionChannel outgoing = new MotionChannel();
     private final @Nullable PoseMotionBuffer presentationMotion;
@@ -860,9 +860,11 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      *   <li>发布逻辑状态快照供主线程读取（仅权威侧，见下）</li>
      * </ol>
      *
-     * @param dt 物理步长 (s)
+     * @param seconds 物理线程的单步时长（秒），非正或非有限时跳过
      */
-    public void prePhysicsTick(float dt) {
+    public void prePhysicsTick(double seconds) {
+        if (!(seconds > 0) || !Double.isFinite(seconds)) return;
+        float dt = (float) seconds;
         // 乘客态每步刷新：窄相否决的判据必须与本步的乘坐状态一致
         riddenAssembly = isRemoved ? null : resolveRiddenAssembly();
         MechaControl control = this.mechaControl;
@@ -870,6 +872,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         var ik = authoritative ? subsystemController.ik() : null;
         MechaStateTrace.beginPhysicsStep(this, ++physicsTickCount);
         try {
+            subsystemController.beginPhysicsStep(this, seconds);
             ControllerState controllerState = !authoritative || controllerSubsystem.isActive()
                     ? ControllerState.ACTIVE : ControllerState.DISABLED;
             boolean warped = authoritative && positionIntake.applyPendingWarp();
@@ -929,6 +932,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             var state = previous == null ? control.snapshotLogicState() : control.snapshotLogicStateIfChanged(previous);
             outgoing.publishPhysics(state, control.motionEvents(), warped, control.getPresentation());
         } finally {
+            subsystemController.endPhysicsStep();
             if (ik != null) ik.finish();
             MechaStateTrace.endPhysicsStep();
         }

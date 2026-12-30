@@ -19,6 +19,7 @@ public final class MechaControllerSubsystemStaticAttr extends BasicSubsystemStat
             BasicAttr.CODEC.forGetter(MechaControllerSubsystemStaticAttr::getBasicAttr),
             BasicSoundAttr.CODEC.codec().optionalFieldOf("sounds", BasicSoundAttr.DEFAULT)
                     .forGetter(MechaControllerSubsystemStaticAttr::getSoundAttr),
+            BasicParticleAttr.FIELD.forGetter(MechaControllerSubsystemStaticAttr::getParticleAttr),
             ViewpointTargeting.CODEC.optionalFieldOf("targeting")
                     .forGetter(attr -> Optional.ofNullable(attr.targeting))
     ).apply(instance, MechaControllerSubsystemStaticAttr::new));
@@ -31,8 +32,8 @@ public final class MechaControllerSubsystemStaticAttr extends BasicSubsystemStat
     private final @Nullable ViewpointTargeting explorationTargeting;
 
     public MechaControllerSubsystemStaticAttr(BasicAttr basicAttr, BasicSoundAttr soundAttr,
-                                              Optional<ViewpointTargeting> targeting) {
-        super(basicAttr, soundAttr);
+                                              BasicParticleAttr particleAttr, Optional<ViewpointTargeting> targeting) {
+        super(basicAttr, soundAttr, particleAttr);
         this.targeting = targeting.orElse(null);
         this.explorationTargeting = this.targeting == null || !this.targeting.canLock() ? this.targeting
                 : new ViewpointTargeting(this.targeting.searchRange(), this.targeting.identifyRange(), null,

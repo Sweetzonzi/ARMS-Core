@@ -51,7 +51,7 @@ import java.util.Locale;
  * 各相位的职责：
  * <ul>
  *   <li>{@code PhysicsLevelTickEvent.Pre}（物理线程，两端）：按 Level 扇出
- *       {@link ArmsCore#prePhysicsTick(float)}，每步恰好一次。两端各有自己的物理级别
+ *       {@link ArmsCore#prePhysicsTick(double)}，每步恰好一次。两端各有自己的物理级别
  *       （服务端 {@code tps = 100}、客户端 {@code tps = 60}），而 {@code dt = 1f / tps} 是同一个
  *       公式，因此动画在两端都按物理子步推进。与 {@code VehicleCore} 的
  *       {@code ObjectManager.onPrePhysicsTick} 同相位。</li>
@@ -100,16 +100,18 @@ public final class ArmsCoreServerEvents {
      * <p>
      * 驱动源是 Level 级注册表而不是宿主：宿主形态各异、驱动时机不同，漏调一次就停摆。
      * <p>
-     * {@code dt} 取 {@code 1f / tps}：单步 dt 是恒定值，负载自适应调整的是每 tick 的步数。
+     * {@code dt} 取 {@code 1d / tps}：单步 dt 是恒定值，负载自适应调整的是每 tick 的步数。
      */
     @SubscribeEvent
     public static void onPrePhysicsTick(PhysicsLevelTickEvent.Pre event) {
         Level level = event.getLevel().getMcLevel();
-        float dt = 1f / event.getLevel().getTps();
+        int tps = event.getLevel().getTps();
+        if (tps <= 0) return;
+        double dt = 1d / tps;
         for (ArmsCore core : MechaCoreRegistry.all(level)) {
             core.prePhysicsTick(dt);
         }
-        if (level.isClientSide()) MechaCoreRegistry.advanceEntityMirrors(level, dt);
+        if (level.isClientSide()) MechaCoreRegistry.advanceEntityMirrors(level, (float) dt);
     }
 
     /** 求解后从身体重建物理线程的探针位置和整机速度。 */
