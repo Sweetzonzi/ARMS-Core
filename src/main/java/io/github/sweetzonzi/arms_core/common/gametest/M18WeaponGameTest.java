@@ -3,12 +3,9 @@ package io.github.sweetzonzi.arms_core.common.gametest;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.util.PPhase;
 import com.jme3.math.Transform;
-import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
-import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.ArmAim;
-import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.machine_max.common.mech.control.ActiveWeaponSelection;
@@ -23,7 +20,6 @@ import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.static_attr.L
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
@@ -32,7 +28,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 右腿随动的主炮与机背机枪共享视线，各自负责驱动、供弹和扳机。 */
@@ -111,31 +106,13 @@ public class M18WeaponGameTest {
                         && model.getRecoil().isPresent() == logical && model.getBreech().fireRate() == 550,
                 "M2 连射试验配置未生效，期望 " + profile);
         var burst = new ArrayList<LauncherSubsystem.Discharge>();
-        var player = helper.makeMockPlayer(GameType.SURVIVAL);
+        var range = new WeaponTestRange(helper, core, 56, 76);
+        var player = range.player;
         // Minecraft 零偏航沿世界 +Z，武器局部前向为 -Z。
         var look = new Vec3(0, 0, 1);
         var elevated = new Vec3(0, Math.tan(Math.toRadians(20)), 1).normalize();
         var aligned = new AtomicBoolean();
-        var entered = new CompletableFuture<Void>();
-        SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.ALL, () -> {
-            try {
-                core.enterPhysicsSpace(new Vector3f(56, 180, 12));
-                entered.complete(null);
-            } catch (Throwable error) {
-                entered.completeExceptionally(error);
-            }
-            return null;
-        });
-        helper.startSequence()
-                .thenWaitUntil(() -> helper.assertTrue(entered.isDone(), "等待 M18 入世"))
-                .thenExecute(() -> {
-                    entered.join();
-                    player.setPos(56, 179, 12);
-                    level.addFreshEntity(player);
-                    ArmsCore.bindHostOf(player, core);
-                    helper.assertTrue(MechaCoreRegistry.addServer(core, player.getId()), "登记 M18");
-                    core.writeConditionSnapshot(MechaConditionSnapshot.builder().lookWorld(look).build());
-                })
+        range.sequence
                 .thenWaitUntil(() -> helper.assertTrue(core.getLogicState() != null, "等待逻辑快照"))
                 .thenExecute(() -> core.getMechaControl().postEvent(MechaEvent.TOGGLE_OPERATOR_MODE))
                 .thenWaitUntil(() -> helper.assertTrue(core.getOperatorMode() == OperatorMode.COMBAT, "等待进入战斗模式"))
@@ -170,11 +147,7 @@ public class M18WeaponGameTest {
                         "等待倾斜主炮跟瞄并开火，炮口=" + cannon.getEffectiveFireDirection()))
                 .thenExecute(() -> helper.assertTrue(host.acceptServerWeaponInput(player, 0, elevated), "松开扳机"))
                 .thenWaitUntil(() -> helper.assertTrue(cannon.hasRoundToFire(), "等待主炮重新装填"))
-                .thenExecute(() -> {
-                    ArmsCore.bindHostOf(player, null);
-                    if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
-                    player.discard();
-                }).thenSucceed();
+                .thenSucceed();
     }
 
     /** 观察第 3 槽每发的冻结点与散布前射向。此处固定向 +Z 瞄准无遮挡远端点。 */

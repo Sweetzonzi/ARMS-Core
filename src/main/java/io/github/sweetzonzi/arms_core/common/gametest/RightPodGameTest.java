@@ -1,17 +1,12 @@
 package io.github.sweetzonzi.arms_core.common.gametest;
 
 import cn.solarmoon.spark_core.api.SparkLevel;
-import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import cn.solarmoon.spark_core.util.PPhase;
-import com.jme3.bullet.collision.shapes.BoxCollisionShape;
-import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
-import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.ArmAim;
-import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.machine_max.common.mech.ObjectManager;
@@ -30,8 +25,6 @@ import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -66,36 +59,18 @@ public final class RightPodGameTest {
 
     private static void verify(GameTestHelper helper, String frameName, int x) {
         var level = helper.getLevel();
-        var chunk = new ChunkPos(x >> 4, 12 >> 4);
-        var forced = new ArrayList<ChunkPos>();
-        for (int z = chunk.z; z <= (85 >> 4); z++) {
-            if (level.setChunkForced(chunk.x, z, true)) forced.add(new ChunkPos(chunk.x, z));
-        }
-        var ground = new BlockPos(x, 174, 49);
-        var saved = level.getBlockState(ground);
-        var point = Vec3.atBottomCenterOf(ground.above());
         var seen = new HashSet<Integer>();
         var golem = EntityType.IRON_GOLEM.create(level);
         golem.setNoAi(true);
         golem.setNoGravity(true);
         var frame = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frameName);
         var forward = new Vec3(0, 0, 1);
-        var physics = SparkLevel.getPhysicsLevel(level);
-        var floor = new PhysicsRigidBody(new BoxCollisionShape(new Vector3f(4, .5f, 4)), 0f);
-        floor.setCollisionGroup(CollisionGroups.TERRAIN);
         var core = ArmsCore.fromFrame(level, UUID.randomUUID(), frame, new Transform());
-        var entered = new CompletableFuture<Void>();
-        physics.submitImmediateTask(PPhase.ALL, () -> {
-            try {
-                core.enterPhysicsSpace(new Vector3f(x, 180f, 12f));
-                floor.setPhysicsLocation(core.getBody().getPhysicsLocation(null)
-                        .addLocal(0, -core.getControlAttr().height() * .5f - .5f, 0));
-                physics.getWorld().addCollisionObject(floor);
-                entered.complete(null);
-            } catch (Throwable failure) {
-                entered.completeExceptionally(failure);
-            }
-            return null;
+        var range = new WeaponTestRange(helper, core, x, 85);
+        Supplier<BlockPos> marker = () -> new BlockPos(range.x, 174, 49);
+        Supplier<Vec3> aimPoint = () -> Vec3.atBottomCenterOf(marker.get().above());
+        GameTestTasks.onFinish(helper, () -> {
+            if (!golem.isRemoved()) golem.discard();
         });
         var host = core.getControllerSubsystem();
         var pods = host.getActiveWeapons(RIGHT);
@@ -105,20 +80,7 @@ public final class RightPodGameTest {
         var main = host.getMainWeapons().getFirst().controller();
         helper.assertTrue(main != station && host.getActiveWeapons(ActiveWeaponSelection.Slot.WEAPON_3).isEmpty(),
                 "肩巢不得接入主手或左肩");
-        var sequence = helper.startSequence()
-                .thenWaitUntil(() -> helper.assertTrue(
-                        entered.isDone() && level.isPositionEntityTicking(new BlockPos(x, 179, 12)),
-                        "等待试验机体入世与试验区块进入实体刻"))
-                .thenExecute(() -> {
-                    entered.join();
-                    var player = helper.makeMockPlayer(GameType.SURVIVAL);
-                    player.setPos(x, 179, 12);
-                    level.addFreshEntity(player);
-                    helper.assertTrue(level.getEntity(player.getId()) == player, "试验玩家应可按实体 ID 解析");
-                    ArmsCore.bindHostOf(player, core);
-                    helper.assertTrue(MechaCoreRegistry.addServer(core, player.getId()), "登记机体");
-                    core.writeConditionSnapshot(MechaConditionSnapshot.builder().lookWorld(forward).aiming(false).build());
-                })
+        var sequence = range.sequence
                 .thenWaitUntil(() -> helper.assertTrue(core.getLogicState() != null, "等待首个逻辑快照"))
                 .thenExecute(() -> core.getMechaControl().postEvent(MechaEvent.TOGGLE_OPERATOR_MODE))
                 .thenWaitUntil(() -> helper.assertTrue(core.getOperatorMode() == OperatorMode.COMBAT, "等待战斗模式"))
@@ -172,7 +134,11 @@ public final class RightPodGameTest {
                     press(helper, core, 0, forward);
                 })
                 .thenExecuteAfter(2, () -> {
+                    var ground = marker.get();
+                    var saved = level.getBlockState(ground);
+                    GameTestTasks.onFinish(helper, () -> level.setBlockAndUpdate(ground, saved));
                     level.setBlockAndUpdate(ground, Blocks.STONE.defaultBlockState());
+                    var point = aimPoint.get();
                     var player = (Player) core.getHost().getHostEntity();
                     Vec3 eye = player.getEyePosition();
                     Vec3 direction = point.subtract(eye).normalize();
@@ -192,7 +158,7 @@ public final class RightPodGameTest {
                 });
 
         // 第一管先向上离架，转移准星后应向地面固定点俯冲。
-        verifyFlight(helper, sequence, core, seen, () -> point);
+        verifyFlight(helper, sequence, core, seen, aimPoint);
         Vec3 sky = new Vec3(0, 1, 0);
         sequence.thenExecuteAfter(2, () -> press(helper, core, POD_MASK, sky))
                 .thenWaitUntil(() -> helper.assertTrue(station.getAllBoundLaunchers().get(1).getLastDischarge() != null,
@@ -203,7 +169,7 @@ public final class RightPodGameTest {
 
         // 第三管使用宿主的真实传感器锁定，目标在手瞄射程外，并在清锁后移位。
         sequence.thenExecute(() -> {
-                    golem.setPos(x + 3, 184, 85);
+                    golem.setPos(range.x + 3, 184, 85);
                     helper.assertTrue(level.addFreshEntity(golem), "加入远处活动目标");
                     host.targetLock().lockTarget(TargetIdentity.of(EntityTarget.of(golem)));
                     helper.assertTrue(host.targetLock().target() == EntityTarget.of(golem)
@@ -216,15 +182,12 @@ public final class RightPodGameTest {
                 .thenExecute(() -> {
                     host.targetLock().clear();
                     press(helper, core, 0, sky);
-                    golem.setPos(x + 9, 184, 85);
+                    golem.setPos(range.x + 9, 184, 85);
                 }).thenIdle(5);
         verifyFlight(helper, sequence, core, seen, () -> golem.getBoundingBox().getCenter());
         sequence.thenWaitUntil(() -> helper.assertTrue(golem.getHealth() < golem.getMaxHealth(),
                         "第三枚应转弯并命中移位后的目标"))
-                .thenExecute(() -> {
-                    golem.discard();
-                    level.setBlockAndUpdate(ground, saved);
-                });
+                .thenExecute(golem::discard);
 
         for (int i = 3; i < TUBES; i++) {
             int index = i;
@@ -255,17 +218,7 @@ public final class RightPodGameTest {
                                     && rack.getAvailableCount() == TUBES && rack.getReservedTotal() == 0,
                             "全部管补满后，弹架应再生到 32 枚可用备弹");
                 })
-                .thenExecute(() -> {
-                    var player = core.getHost().getHostEntity();
-                    ArmsCore.bindHostOf(player, null);
-                    if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
-                    player.discard();
-                    for (var pos : forced) level.setChunkForced(pos.x, pos.z, false);
-                    physics.submitImmediateTask(PPhase.ALL, () -> {
-                        if (floor.isInWorld()) physics.getWorld().removeCollisionObject(floor);
-                        return null;
-                    });
-                }).thenSucceed();
+                .thenSucceed();
     }
 
     /** 物理步末的目标与飞行方向，只把值交给服务端断言。 */
@@ -294,7 +247,7 @@ public final class RightPodGameTest {
             });
         }).thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待检查导弹飞行状态"))
                 .thenExecute(() -> {
-                    var flight = done.join();
+                    var flight = GameTestTasks.result(done);
                     helper.assertTrue(flight != null, "未找到本次出膛的导弹");
                     var expected = aim.get();
                     if (expected == null) {

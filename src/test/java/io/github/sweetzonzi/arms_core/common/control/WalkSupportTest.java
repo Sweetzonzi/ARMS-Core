@@ -60,7 +60,60 @@ class WalkSupportTest {
     private void sample(boolean continuous, float bottom, WalkSole... soles) {
         support.begin(frame, null, null, bottom, .01f, continuous, true, true, frame.range);
         for (var sole : soles) support.probe(sole, true, 0, 2, 0, false, 0, 0);
+        support.finishProbes();
         support.resolve();
+    }
+
+    @Test
+    void lowerFootCanJoinAnEstablishedStanceInEitherProbeOrder() {
+        box(-1, .125f, 0, .4f, 1, 1);
+        box(1, 0, 0, .4f, 1, 1);
+        for (boolean reverse : new boolean[]{false, true}) {
+            var high = sole(1, .1f, 0);
+            var low = sole(-1, .1f, 0);
+            sample(false, .125f, high, low);
+            assertEquals(1, support.count);
+            sample(true, .125f, reverse ? low : high, reverse ? high : low);
+            assertEquals(2, support.count);
+            assertEquals(.0625f, support.ground, GroundProbe.EPSILON);
+            assertEquals(0, low.tread, GroundProbe.EPSILON);
+        }
+    }
+
+    @Test
+    void twoMissingFeetCannotCaptureAReachableLowerSurfaceTogether() {
+        box(0, 0, 0, 2, .5f, 2);
+        sample(true, .4f, sole(1, .1f, 0), sole(-1, .1f, 0));
+        assertEquals(0, support.count);
+        assertTrue(Float.isNaN(support.ground));
+    }
+
+    @Test
+    void edgeContactKeepsItsHeightWithoutAddingDownhillGravity() {
+        box(0, 0, 0, 2, .5f, 2);
+        box(0, .5f, 1, 2, .25f, 1);
+        var foot = sole(0, .1f, 0);
+        frame.root.z = -.2;
+        sample(false, 0, foot);
+        frame.root.z = -.08;
+        sample(true, 0, foot);
+        assertTrue(foot.tread > .4f && foot.tread < .49f);
+        assertEquals(1, support.normal.y, 1e-5f);
+        assertEquals(0, support.normal.z, 1e-5f);
+    }
+
+    @Test
+    void slopedTerrainKeepsItsDownhillNormal() {
+        var ramp = new PhysicsRigidBody(new BoxCollisionShape(new Vector3f(2, .5f, 2)), 0);
+        var rotation = new com.jme3.math.Quaternion().fromAngleNormalAxis(.4f, Vector3f.UNIT_X);
+        ramp.setPhysicsRotation(rotation);
+        var normal = rotation.toRotationMatrix().mult(Vector3f.UNIT_Y, new Vector3f());
+        ramp.setPhysicsLocation(normal.mult(-.5f));
+        ramp.setCollisionGroup(CollisionGroups.TERRAIN);
+        frame.space.addCollisionObject(ramp);
+        sample(false, .01f, sole(0, .1f, 0));
+        assertEquals(1, support.count);
+        assertTrue(normal.distance(support.normal) < 1e-4f);
     }
 
     @Test

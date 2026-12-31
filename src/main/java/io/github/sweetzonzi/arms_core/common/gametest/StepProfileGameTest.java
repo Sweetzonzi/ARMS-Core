@@ -80,7 +80,7 @@ public final class StepProfileGameTest {
         var idle = MechaConditionSnapshot.builder().build();
         class Trace {
             int step, phase, phaseStart = -1, lowStraight, highStraight;
-            float lowGap, highGap, peakBend, peakError;
+            float peakBend, peakError;
 
             void schedule() {
                 physics.submitDelayedTask(PPhase.POST, 1, () -> {
@@ -101,66 +101,57 @@ public final class StepProfileGameTest {
                 float ground = body.getGroundY() - start.getY();
                 float smooth = body.getSmoothGroundY() - start.getY();
                 var feet = core.getMechaControl().getLocomotion().footSamples();
-                // 阶段 0 → 1：刚进入半砖下沿预抬区停住（smooth > 0.04，双脚均在低踏面 0.0），应降骨盆不悬空。
-                if (phase == 0 && step > 60 && ground > 0.49f && smooth > 0.04f && smooth < 0.20f) {
+                if (step > 60 && (!body.isSupported() || body.isLastDriving() || !Float.isFinite(smooth))) {
+                    finished.complete("步行靠近棱边时失去支撑 " + step + " " + body.getGroundProbeTrace());
+                    return;
+                }
+                // 预抬时脚下仍为低踏面。越棱后以实际站上高踏面为准，收步会撤回未走完的预测。
+                boolean approaching = phase == 0 && step > 60 && Math.abs(ground) < .01f && smooth > .04f && smooth < .20f;
+                boolean crossed = phase == 2 && Math.abs(ground - .5f) < .01f
+                        && body.getPhysicsLocation(null).z >= start.getZ() + 2;
+                if (approaching || crossed) {
                     core.writeConditionSnapshot(idle);
-                    phase = 1;
+                    phase++;
                     phaseStart = step;
-                } else if (phase == 1) {
-                    if (step >= phaseStart + 60 && feet.size() == 2 && body.getPlantedLegCount() == 2) {
-                        float footGround = feet.getFirst().targetY() - feet.getFirst().radius() - start.getY();
-                        boolean bothLow = feet.stream().allMatch(f -> Math.abs((f.targetY() - f.radius()) - start.getY()) < 0.01f);
-                        if (bothLow && smooth > 0.03f) {
-                            lowGap = smooth - footGround;
-                            float bend = Math.max(Math.abs(feet.getFirst().targetY() - feet.getFirst().baseY()),
-                                    Math.abs(feet.getLast().targetY() - feet.getLast().baseY()));
-                            float err = Math.max(Math.abs(feet.getFirst().physicalY() - feet.getFirst().targetY()),
-                                    Math.abs(feet.getLast().physicalY() - feet.getLast().targetY()));
-                            peakBend = Math.max(peakBend, bend);
-                            peakError = Math.max(peakError, err);
-                            if (bend < 0.015f && err < 0.01f && Math.abs(body.getLegHeightOffset() + lowGap) < 0.015f) {
-                                lowStraight++;
-                            }
-                        }
+                } else if (phase == 1 || phase == 3) {
+                    float tread = phase == 1 ? 0f : .5f;
+                    boolean straight = false;
+                    if (step >= phaseStart + 60 && feet.size() == 2 && body.getPlantedLegCount() == 2
+                            && Math.abs(ground - tread) < .01f && feet.stream().allMatch(f ->
+                                    Math.abs(f.targetY() - f.radius() - start.getY() - tread) < .01f)) {
+                        float bend = Math.max(Math.abs(feet.getFirst().targetY() - feet.getFirst().baseY()),
+                                Math.abs(feet.getLast().targetY() - feet.getLast().baseY()));
+                        float err = Math.max(Math.abs(feet.getFirst().physicalY() - feet.getFirst().targetY()),
+                                Math.abs(feet.getLast().physicalY() - feet.getLast().targetY()));
+                        peakBend = Math.max(peakBend, bend);
+                        peakError = Math.max(peakError, err);
+                        straight = bend < .015f && err < .01f
+                                && Math.abs(smooth + body.getLegHeightOffset() - tread) < .015f;
                     }
-                    if (step >= phaseStart + 100) {
+                    if (phase == 1) lowStraight = straight ? lowStraight + 1 : 0;
+                    else highStraight = straight ? highStraight + 1 : 0;
+                    if (phase == 1 && lowStraight >= 25 && step >= phaseStart + 100) {
                         core.writeConditionSnapshot(walk);
                         phase = 2;
                     }
-                // 阶段 2 → 3：继续走过棱边停在上沿过渡区（smooth ∈ (0.28, 0.43)，双脚均已上高踏面 0.5），应抬骨盆不屈膝。
-                } else if (phase == 2 && ground > 0.49f && smooth > 0.28f && smooth < 0.43f) {
-                    core.writeConditionSnapshot(idle);
-                    phase = 3;
-                    phaseStart = step;
-                } else if (phase == 3) {
-                    if (step >= phaseStart + 60 && feet.size() == 2 && body.getPlantedLegCount() == 2) {
-                        boolean bothHigh = feet.stream().allMatch(f -> Math.abs((f.targetY() - f.radius()) - (start.getY() + 0.5f)) < 0.01f);
-                        float gap = 0.5f - smooth;
-                        if (bothHigh && gap > 0.03f) {
-                            highGap = gap;
-                            float bend = Math.max(Math.abs(feet.getFirst().targetY() - feet.getFirst().baseY()),
-                                    Math.abs(feet.getLast().targetY() - feet.getLast().baseY()));
-                            float err = Math.max(Math.abs(feet.getFirst().physicalY() - feet.getFirst().targetY()),
-                                    Math.abs(feet.getLast().physicalY() - feet.getLast().targetY()));
-                            peakBend = Math.max(peakBend, bend);
-                            peakError = Math.max(peakError, err);
-                            if (bend < 0.015f && err < 0.01f && Math.abs(body.getLegHeightOffset() - gap) < 0.015f) {
-                                highStraight++;
-                            }
-                        }
-                    }
                 }
-                if ((phase == 3 && step >= phaseStart + 120) || step >= 600) {
+                boolean settled = phase == 3 && step >= phaseStart + 120 && lowStraight >= 25 && highStraight >= 40;
+                if (settled || step >= 600) {
                     var report = "phase=" + phase + " ground=" + ground + " smooth=" + smooth
+                            + " z=" + body.getPhysicsLocation(null).z
                             + " offset=" + body.getLegHeightOffset() + " planted=" + body.getPlantedLegCount()
-                            + " lowStraight=" + lowStraight + " (gap=" + lowGap + ")"
-                            + " highStraight=" + highStraight + " (gap=" + highGap + ")"
+                            + " lowStraight=" + lowStraight + " highStraight=" + highStraight
                             + " peakBend=" + peakBend + " peakError=" + peakError + " " + feet;
                     ARMS.LOGGER.info("[LegIK-Edge] {}", report);
-                    finished.complete(lowStraight >= 25 && highStraight >= 40 ? "" : report);
+                    finished.complete(settled ? "" : report);
                 }
             }
         }
+        GameTestTasks.onFinish(helper, () -> {
+            ArmsCore.bindHostOf(host, null);
+            if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
+            saved.forEach(level::setBlockAndUpdate);
+        });
         helper.startSequence()
                 .thenWaitUntil(() -> {
                     var floor = terrain.getSectionForBlockPos(start.below());
@@ -177,13 +168,8 @@ public final class StepProfileGameTest {
                 .thenExecute(new Trace()::schedule)
                 .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待半砖边沿站定回正"))
                 .thenExecute(() -> {
-                    try {
-                        helper.assertTrue(finished.join().isEmpty(), finished.join());
-                    } finally {
-                        ArmsCore.bindHostOf(host, null);
-                        MechaCoreRegistry.removeServer(core);
-                        saved.forEach(level::setBlockAndUpdate);
-                    }
+                    String report = GameTestTasks.result(finished);
+                    helper.assertTrue(report.isEmpty(), report);
                 }).thenSucceed();
     }
 
@@ -218,12 +204,12 @@ public final class StepProfileGameTest {
         var finished = new CompletableFuture<String>();
         var forward = MechaConditionSnapshot.builder().moveWorld(new WorldDirection(0, 1)).build();
         var idle = MechaConditionSnapshot.builder().build();
-        // 用例结束后不再排入任务，避免后续批次的每个物理步都要遍历未到期的空采样。
+        // 每步只排入下一次采样，完成时终止调度。
         class Trace {
             int step, rises, steady, both;
             float peakError, peakRootStep;
             float lastRootY = Float.NaN, lastSmoothY;
-            boolean up, down, lifted, predicted, airborne, confirmed, landed;
+            boolean up, down, onSlab, lifted, predicted, airborne, confirmed, landed;
 
             void schedule() {
                 physics.submitDelayedTask(PPhase.POST, 1, () -> {
@@ -259,7 +245,8 @@ public final class StepProfileGameTest {
                 if (Float.isFinite(lastRootY)) peakRootStep = Math.max(peakRootStep, Math.abs(y - lastRootY));
                 lastRootY = y;
                 if (body.isSupported() && body.isLastDriving() == driving
-                        && Math.abs(Math.abs(a - b) - 0.125f) < 0.005f) {
+                        && Math.abs(Math.abs(a - b) - 0.125f) < 0.005f
+                        && Math.abs(Math.min(a, b) - start.getY()) < .01f) {
                     steady++;
                     for (var foot : feet) peakError = Math.max(peakError, Math.abs(foot.physicalY() - foot.targetY()));
                 }
@@ -268,8 +255,9 @@ public final class StepProfileGameTest {
                             + " peakError=" + peakError + " peakRootStep=" + peakRootStep
                             + " offset=" + body.getLegHeightOffset() + " " + feet;
                     ARMS.LOGGER.info("[LegIK] {}", report);
+                    // WALK 的站高偏移相对平滑踏面，伸直的低侧腿决定实际站高。
                     boolean stance = driving ? Math.abs(body.getLegHeightOffset()) < 0.01f
-                            : Math.abs(body.getLegHeightOffset() + 0.125f) < 0.01f;
+                            : Math.abs(body.getSmoothGroundY() + body.getLegHeightOffset() - Math.min(a, b)) < .01f;
                     finished.complete(steady >= 190 && both >= 190 && peakError < 0.01f
                             && peakRootStep < 0.01f && stance ? "" : report);
                 }
@@ -331,12 +319,21 @@ public final class StepProfileGameTest {
                     }
                 }
                 lastSmoothY = smooth;
-                if (body.isSteppedUpThisStep()) rises++;
-                if (driving && root.z < spawn.z + 3f && body.getLastStepForce().y > 0f
-                        && body.getLinearVelocity(null).y > 1f) lifted = true;
-                if (ground > 0.49f && smooth > 0.1f && smooth < 0.4f) {
-                    if (root.z < spawn.z + 3f) up = true;
-                    else down = true;
+                if (driving) {
+                    if (body.isSteppedUpThisStep()) rises++;
+                    if (root.z < spawn.z + 3f && body.getLastStepForce().y > 0f
+                            && body.getLinearVelocity(null).y > 1f) lifted = true;
+                    if (root.z < spawn.z + 3f && ground > .49f && smooth > .1f && smooth < .4f) up = true;
+                } else {
+                    // 足印预抬、踏上平台、下阶、回到低处必须依次发生。只有实际踏面和站高都到顶才计一次上阶。
+                    if (rises == 0 && root.z < spawn.z + 3f && Math.abs(ground) < .01f
+                            && smooth > .1f && smooth < .4f) up = true;
+                    if (!onSlab && Math.abs(ground - .5f) < .01f && Math.abs(smooth - .5f) < .01f) {
+                        onSlab = true;
+                        rises++;
+                    }
+                    if (onSlab && root.z > spawn.z + 3f && smooth > .1f && smooth < .4f) down = true;
+                    if (Math.abs(ground) < .01f && Math.abs(smooth) < .01f) onSlab = false;
                 }
                 if ((root.z > spawn.z + 6f && (!driving || landed)) || step >= 550) {
                     core.writeConditionSnapshot(idle);
@@ -349,6 +346,11 @@ public final class StepProfileGameTest {
         }
         // 让铺路的方块更新先经过一次完整物理交接，避免异步重建与首次激活落在同一轮。
         // 尚未加载的区块由正常入场流程建造，已有的区块等当前重建结束。
+        GameTestTasks.onFinish(helper, () -> {
+            ArmsCore.bindHostOf(host, null);
+            if (!MechaCoreRegistry.removeServer(core)) core.disposeBody();
+            saved.forEach(level::setBlockAndUpdate);
+        });
         helper.startSequence()
                 .thenWaitUntil(() -> {
                     var floor = terrain.getSectionForBlockPos(start.below());
@@ -365,13 +367,8 @@ public final class StepProfileGameTest {
                 .thenExecute(new Trace()::schedule)
                 .thenWaitUntil(() -> helper.assertTrue(finished.isDone(), "等待上下半砖"))
                 .thenExecute(() -> {
-                    try {
-                        helper.assertTrue(finished.join().isEmpty(), finished.join());
-                    } finally {
-                        ArmsCore.bindHostOf(host, null);
-                        MechaCoreRegistry.removeServer(core);
-                        saved.forEach(level::setBlockAndUpdate);
-                    }
+                    String report = GameTestTasks.result(finished);
+                    helper.assertTrue(report.isEmpty(), report);
                 }).thenSucceed();
     }
 }

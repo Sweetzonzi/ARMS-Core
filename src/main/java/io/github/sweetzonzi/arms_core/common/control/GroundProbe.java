@@ -33,6 +33,7 @@ final class GroundProbe {
     /** Bullet 的最短扫程为 0.4 m，给浮点取整留出余量。 */
     static final float MIN_SWEEP = 0.401f;
     private static final float NORMAL_THRESHOLD = 0.35f;
+    private static final float FLAT_NORMAL_Y = 0.99999f;
 
     /** 圆弧与台阶棱相切但法线不足以承重时，到圆弧外缘的最大水平距离。 */
     static float rimClearance(float radius) {
@@ -193,6 +194,22 @@ final class GroundProbe {
         out.set(x, height, z, footNormal);
     }
 
+    /**
+     * 物理线程为地面力查询踏面法线。足印扫掠在台阶棱边给出鞋底圆角的接触法线，
+     * 由足印中心的竖直射线区分水平踏面和真实斜坡。保留扫掠高程用于跟阶和 IK。
+     * @param space 当前物理空间
+     * @param hit 有效的足印命中
+     * @param range 可跟随的最大阶差，单位米
+     * @param out 世界单位法线，甲板或射线无有效踏面时采用扫掠法线
+     */
+    void treadNormal(PhysicsSpace space, Surface hit, float range, Vector3f out) {
+        out.set(hit.normal.x, hit.normal.y, hit.normal.z);
+        if (hit.deck == null && out.y < FLAT_NORMAL_Y
+                && Float.isFinite(footSurface(space, (float) hit.x, (float) hit.z, hit.y, range))) {
+            out.set(footNormal).divideLocal(footNormal.length());
+        }
+    }
+
     /** 单脚只认可中央支撑面邻近的静态踏面。射线遇到不合格的首个地形面时不能穿透取下一层。 */
     float footSurface(PhysicsSpace space, float x, float z, float ground, float range) {
         return footSurface(space, x, z, ground, range, ground);
@@ -319,7 +336,7 @@ final class GroundProbe {
                 float surfaceY = startY - hit.getHitFraction() * length;
                 float gap = soleY - surfaceY;
                 // 斜面上的圆柱可能仅上坡侧重叠。平顶只在脚底中心已穿入时允许恢复。
-                boolean slope = hits.isEmpty() && normal.y < 0.99999f
+                boolean slope = hits.isEmpty() && normal.y < FLAT_NORMAL_Y
                         && gap >= -EPSILON && gap <= maxDrop + EPSILON;
                 boolean embedded = gap < -EPSILON && surfaceY < recoveryTopY
                         && !hasUnderside(space, center, soleY, surfaceY);

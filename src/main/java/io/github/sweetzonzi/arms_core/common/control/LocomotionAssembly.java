@@ -600,6 +600,7 @@ public final class LocomotionAssembly {
             }
             foot.ik.probe(support, node.powered, -walkBinding.gait.idleStand().lowestSoleY());
         }
+        support.finishProbes();
     }
 
     WalkTrajectory walkTrajectory() { return footGait.plan.trajectory(); }

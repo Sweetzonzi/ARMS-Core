@@ -19,6 +19,7 @@ final class WalkSupport {
     private LegIk.Frame frame;
     private float soleY, reachDown, maxRise, cos, sin;
     private boolean continuous, capture, powered;
+    private boolean supportedTread;
     int fixed, count;
     float ground, terrain, low, high;
     private PhysicsRigidBody owner;
@@ -29,6 +30,7 @@ final class WalkSupport {
 
     void reset() {
         feet.clear();
+        supportedTread = false;
         ground = terrain = Float.NaN;
         heights.reset();
         count = fixed = 0;
@@ -121,12 +123,17 @@ final class WalkSupport {
         float up = follow && powered ? maxRise : GroundProbe.EPSILON;
         float down = follow ? Math.max(maxRise, reachDown) : reachDown;
         foot.gap = restGap;
-        if (canMove && (follow || capture) && accepts(previous, y, down, up)) {
+        boolean contact = accepts(previous, y, down, up);
+        // 持续承重时，踏面缺失的动力腿可向下探到一步之内。待全部脚取样后再确认承重依据。
+        boolean lower = continuous && powered && !follow && surface.deck == null
+                && accepts(previous, y, maxRise, 0f);
+        if (canMove && (follow || capture) && (contact || lower)) {
             foot.x = x;
             foot.z = z;
             foot.tread = y;
             foot.deck = surface.deck;
-            foot.normal.set(surface.normal.x, surface.normal.y, surface.normal.z);
+            supportedTread |= contact && foot.deck == null;
+            frame.probe.treadNormal(frame.space, surface, maxRise, foot.normal);
         } else {
             foot.tread = Float.NaN;
             foot.deck = null;
@@ -154,8 +161,17 @@ final class WalkSupport {
             foot.heading = yaw;
             foot.anchorY = floor;
             foot.fixed = true;
-            foot.anchorNormal.set(surface.normal.x, surface.normal.y, surface.normal.z);
+            frame.probe.treadNormal(frame.space, surface, maxRise, foot.anchorNormal);
         } else foot.anchorY = Float.NaN;
+    }
+
+    /** 物理线程在步态规划前确认下探结果。同一步必须有脚在常规接地窗口内，避免悬空时互相授予支撑。 */
+    void finishProbes() {
+        if (supportedTread || !continuous || !powered) return;
+        for (int i = 0; i < feet.size(); i++) {
+            var foot = feet.get(i);
+            if (foot.deck == null) foot.tread = foot.preview = Float.NaN;
+        }
     }
 
     /** 地形参考取静立足印。只有该处缺失时才由远处锁定脚接续，换脚不产生台阶速度。 */

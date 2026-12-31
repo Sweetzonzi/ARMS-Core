@@ -58,7 +58,7 @@ public final class LocomotionGameTest {
         var done = CompletableFuture.allOf(checkDodge(helper, "regular", LocomotionMode.WALK),
                 checkDodge(helper, "regular_wheel", LocomotionMode.DRIVE));
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待两种腿型的闪避覆盖层"))
-                .thenExecute(done::join).thenSucceed();
+                .thenExecute(() -> GameTestTasks.result(done)).thenSucceed();
     }
 
     private static CompletableFuture<Void> checkDodge(GameTestHelper helper, String frame, LocomotionMode mode) {
@@ -202,7 +202,7 @@ public final class LocomotionGameTest {
         var floor = new HashMap<BlockPos, BlockState>();
         for (int x = -2; x <= 2; x++) {
             // 闪避后的制动距离由足底和地面材质决定，整段制动都要有连续踏面。
-            for (int z = -2; z <= 16; z++) {
+            for (int z = -2; z <= 32; z++) {
                 var pos = start.offset(x, -1, z);
                 floor.put(pos, level.getBlockState(pos));
                 level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
@@ -263,6 +263,11 @@ public final class LocomotionGameTest {
             }
         }
         var trace = new Trace();
+        GameTestTasks.onFinish(helper, () -> {
+            ArmsCore.bindHostOf(host, null);
+            MechaCoreRegistry.removeServer(core);
+            floor.forEach(level::setBlockAndUpdate);
+        });
         host.setPos(start.getX() + 0.5, start.getY(), start.getZ() + 0.5);
         ArmsCore.bindHostOf(host, core);
         MechaCoreRegistry.addServer(core, core.getBoundHostEntityId());
@@ -300,15 +305,7 @@ public final class LocomotionGameTest {
                     });
                     trace.at(380, trace::checkBraking);
                 }).thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待 M18 切换支撑末端"))
-                .thenExecute(() -> {
-                    try {
-                        done.join();
-                    } finally {
-                        ArmsCore.bindHostOf(host, null);
-                        MechaCoreRegistry.removeServer(core);
-                        floor.forEach(level::setBlockAndUpdate);
-                    }
-                }).thenSucceed();
+                .thenExecute(() -> GameTestTasks.result(done)).thenSucceed();
     }
 
     /** 验证足底承重时的轮式牵引、转向、制动以及离地后的动力释放。 */
@@ -485,7 +482,7 @@ public final class LocomotionGameTest {
         var done = result.handle((ignored, error) -> core.disposeBody())
                 .thenCompose(released -> released).thenApply(ignored -> result.join());
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待单腿起跳"))
-                .thenExecute(done::join).thenSucceed();
+                .thenExecute(() -> GameTestTasks.result(done)).thenSucceed();
     }
 
     /** 未注册的轮足装配在物理线程手动推进，隔离自动步进和地形影响。 */
@@ -550,7 +547,7 @@ public final class LocomotionGameTest {
         var done = result.handle((ignored, error) -> core.disposeBody())
                 .thenCompose(released -> released).thenApply(ignored -> result.join());
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(done.isDone(), "等待轮足交接和卸载"))
-                .thenExecute(done::join).thenSucceed();
+                .thenExecute(() -> GameTestTasks.result(done)).thenSucceed();
     }
 
     /** 关闭 armsCreativeFlightAssist 后，创造玩家不再获得虚拟悬浮能力位，恢复后重新生效。 */
