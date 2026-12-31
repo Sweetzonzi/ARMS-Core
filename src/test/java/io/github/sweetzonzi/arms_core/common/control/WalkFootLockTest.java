@@ -34,6 +34,60 @@ class WalkFootLockTest {
     }
 
     @Test
+    void flatSwingGivesTheMiddleThirdToAnimationAndRecoversBeforeSupport() {
+        var st = gait.state(0);
+        st.mode = SWINGING;
+        st.travel = true;
+        st.contactBlend = 0.25f;
+        st.obstacleGroundY = 0f;
+        for (int steps : new int[]{12, 60}) {
+            st.duration = steps * DT;
+            float weight = 1f;
+            for (int step = 0; step <= steps; step++) {
+                st.progress = (float) step / steps;
+                float previous = weight;
+                weight = LegIk.walkWeight(st, previous, DT);
+                if (step <= steps / 3) assertTrue(weight <= previous);
+                if (step >= steps / 3 && step <= 2 * steps / 3) assertEquals(0f, weight);
+                if (step >= 2 * steps / 3) assertTrue(weight >= previous);
+                if (step == steps / 6 || step == 5 * steps / 6) assertEquals(0.5f, weight, 1e-6f);
+                if (step == 0 || step == steps) assertEquals(1f, weight);
+            }
+        }
+        st.mode = PLANTED;
+        assertEquals(1f, LegIk.walkWeight(st, 1f, DT));
+    }
+
+    @Test
+    void swingKeepsIkForTerrainAndProceduralStepsAndBlendsBackAfterReplanning() {
+        var st = gait.state(0);
+        st.mode = SWINGING;
+        st.duration = 0.6f;
+        st.progress = 0.5f;
+        st.obstacleGroundY = 0f;
+        assertEquals(1f, LegIk.walkWeight(st, 1f, DT));
+        st.travel = true;
+        assertEquals(1f, LegIk.walkWeight(st, 1f, DT));
+        st.contactBlend = 0.25f;
+        st.narrow = true;
+        assertEquals(1f, LegIk.walkWeight(st, 1f, DT));
+        st.narrow = false;
+        for (float end : new float[]{0.5f, -0.5f}) {
+            st.endGroundY = end;
+            assertEquals(1f, LegIk.walkWeight(st, 1f, DT));
+        }
+        st.endGroundY = 0f;
+        assertEquals(0f, LegIk.walkWeight(st, 0f, DT));
+        st.obstacleGroundY = 0.2f;
+        float weight = LegIk.walkWeight(st, 0f, DT);
+        assertTrue(weight > 0f && weight < 1f);
+        for (int i = 1; i * DT < WalkSwingPlanner.FADE_IN; i++) {
+            weight = LegIk.walkWeight(st, weight, DT);
+        }
+        assertEquals(1f, weight);
+    }
+
+    @Test
     void keepsWorldSupportAcrossBlendAndStopEvenWhenClipHasContactGaps() {
         var cycle = cycle(0.36f, 0.5f);
         int landings = 0;

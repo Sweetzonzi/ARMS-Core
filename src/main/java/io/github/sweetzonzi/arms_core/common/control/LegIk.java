@@ -458,11 +458,38 @@ final class LegIk {
         out.floorSampler = floorSampler;
     }
 
-    /** 把整机足端协调器的本步结论提交到 Spark IK 骨架。 */
+    /**
+     * 物理线程按单脚摆动进度交接动画和 IK。平地行进时前后各用三分之一摆程交接，
+     * 中段完全跟随动画。换层、越障和收步时按摆动淡入速度接回规划目标。
+     * @param st 本步的支撑或摆动状态
+     * @param current 上一步的足端 IK 权重，范围 [0, 1]
+     * @param dt 物理步长（s）
+     * @return 本步的目标影响力，零表示跳过 IK 求解
+     */
+    static float walkWeight(FootGaitCoordinator.FootState st, float current, float dt) {
+        if (st.mode == FootGaitCoordinator.Mode.PLANTED) return blend(current, true, dt, FADE);
+        // 只有与当前行进片同步且有足端采样的摆动才有接触过渡窗。
+        if (!st.travel || st.contactBlend <= 0f || st.narrow
+                || !WalkSwingPlanner.isFlat((float) st.startGroundY, (float) st.endGroundY, st.obstacleGroundY)) {
+            return blend(current, true, dt, WalkSwingPlanner.FADE_IN);
+        }
+        float edge = Math.min(st.progress, 1f - st.progress);
+        float desired = 1f - FootGaitCoordinator.smoothstep(3f * edge);
+        // 地形变化时限制权重跳变。短步也要跟得上三分之一摆程内的 smoothstep，最大斜率为 1.5。
+        float limit = Math.max(dt / WalkSwingPlanner.FADE_IN, 1.5f * 3f * dt / st.duration);
+        return Math.clamp(desired, current - limit, current + limit);
+    }
+
+    /**
+     * 物理线程将足端协调器的本步结论提交到 Spark IK 骨架。
+     * @param rig 本步已采样基础动画的骨架
+     * @param st 本腿的接触状态、摆动进度和足端目标
+     */
     void applyWalkState(SkeletonInstance rig, FootGaitCoordinator.FootState st) {
         var binding = chain == null ? null : chain.binding();
         if (!walkRequested || binding == null || frame == null) return;
         if (st.mode == FootGaitCoordinator.Mode.INACTIVE) {
+            targetY = Float.NaN;
             release();
             return;
         }
@@ -475,7 +502,8 @@ final class LegIk {
         if (!grounded) sole.fixed = false;
         supportYaw = st.heading();
         locked = grounded && st.support.weight == 1f && !st.support.limited;
-        weight = blend(weight, true, frame.dt, planted ? FADE : WalkSwingPlanner.FADE_IN);
+        float previousWeight = weight;
+        weight = walkWeight(st, weight, frame.dt);
         targetY = (float) st.targetTipY;
         if (planted) animatedStep = -1;
         if (articulatedSole && !grounded) {
@@ -498,7 +526,11 @@ final class LegIk {
         }
         evaluate = grounded && !frame.travelling && frame.acceptHeight && jointWeight == 1f;
         if (weight == 0f) {
-            release();
+            // 动画接管期间保留收步所需的脚掌姿态，清掉失效的求解初值。
+            if (previousWeight > 0f) {
+                contact.clear();
+                chain.clearHistory();
+            }
             return;
         }
         goalDx = (float) (st.targetX - frame.root.x);
@@ -617,8 +649,13 @@ final class LegIk {
         rig.submitPosition(binding, target, weight);
     }
 
+    /**
+     * 物理线程采样求解后的足端姿态。WALK 在零权重时仍有有效的基础动画和绑定，
+     * 读取骨架本步的 INACTIVE 状态和实际位姿，仅完整承重的脚参与站高评估。
+     * @param rig 本步已完成求解的装配骨架
+     */
     void evaluate(SkeletonInstance rig) {
-        if (weight == 0f) return;
+        if (weight == 0f && !walkRequested) return;
         var binding = chain.binding();
         if (binding == null) {
             release();

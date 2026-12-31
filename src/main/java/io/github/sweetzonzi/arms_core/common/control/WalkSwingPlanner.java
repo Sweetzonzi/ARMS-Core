@@ -93,6 +93,18 @@ final class WalkSwingPlanner {
     }
 
     /**
+     * 物理线程统一判定足高规划和摆腿 IK 是否需要地形修正。
+     * @param startY 起摆踏面高度（m）
+     * @param endY 落脚踏面高度（m）
+     * @param obstacleY 摆动中途探测到的最高踏面（m）
+     * @return 两端高差和中途凸起均在平地容差内时为真
+     */
+    static boolean isFlat(float startY, float endY, float obstacleY) {
+        return Math.abs(endY - startY) <= FLAT_THRESHOLD
+                && obstacleY - (startY + endY) * 0.5f <= FLAT_THRESHOLD;
+    }
+
+    /**
      * 用完整摆动时间连接两级踏面。中点射线高于两端连线的部分才是额外障碍。
      * 4s(1−s) 在中点为 1、两端为 0，和基线共用缓入缓出进度，两端均不增加竖直速度。
      */
@@ -101,8 +113,8 @@ final class WalkSwingPlanner {
         float s = FootGaitCoordinator.smoothstep(progress);
         float delta = endY - startY;
         float base = startY + delta * s;
+        if (isFlat(startY, endY, obstacleY)) return base + animLift;
         float obstacle = Math.max(0, obstacleY - (startY + endY) * .5f);
-        if (Math.abs(delta) <= FLAT_THRESHOLD && obstacle <= FLAT_THRESHOLD) return base + animLift;
         float margin = (delta < 0 ? DROP_CLEARANCE : STEP_CLEARANCE) * scaleForLeg(chainLength);
         float arc = (obstacle + margin) * 4 * s * (1 - s);
         return base + Math.max(arc, animLift);
