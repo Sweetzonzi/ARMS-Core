@@ -1,6 +1,6 @@
 # 步态分析与行走预测 IK
 
-> **适用版本**　除 §6 的运行入口和录制字段外，本文描述 ARMS-Core `716bb96`。§6 的入口和字段对应 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §1–2。§3、§4、§5 的独立调速实验、§6.1、§6.2 和 §7 的历史读数保留各自的测量条件。后续方案见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §3–10。
+> **适用版本**　除注明提交的源码坐标、§6 的运行入口和录制字段外，本文描述 ARMS-Core `716bb96`。§6 的入口和字段对应 [WALK 轨道采样与落点预测验证](WALK轨道采样与落点预测验证.md) §1–2。§3、§4、§5 的独立调速实验、§6.1、§6.2 和 §7 的历史读数保留各自的测量条件。后续方案见 [WALK 多足步态调度与全身动画合成计划](WALK多足步态调度与全身动画合成计划.md) §3–10。
 
 ## 1. 何时分析
 
@@ -115,14 +115,14 @@
 
 - **支撑与起摆**　`PLANTED` 表示接触候选期。`common/control/WalkContact.java#apply` 分别记录世界锚点与当步目标。中段锁定世界 XZ，进出两端平滑交接。每步用真实髋位与链长复核，带足掌的链还要考虑踝点偏移。伸展越界时只在同一踏面内退让。承重区间由运动学估计，不能代替接触力测量。`common/control/WalkScheduler.java#begin` 在采样前按事件组、支撑可达期限和开步方向选腿。`common/control/FootGaitCoordinator.java#commitGroup` 在本步采样后逐脚验证落点。原地转向由 `common/control/FootGaitCoordinator.java#pickAdjustment` 按位置、偏航偏差和转向意图选择。收步保留在途脚的连续性。
 - **姿态与几何**　`common/control/LegIk.java#prepareWalkInput` 读取本步动画姿态与足底高度偏移。普通足按最低接触点补偿，轮足采用轮半径。`common/control/LegIk.java#applyWalkState` 在摆动段同样可以提交满权重 IK。判断是否摆腿需结合锁定状态和实际足底高度。
-- **腾空**　`common/control/WalkStepPlan.java#swingSpan` 在步行时限制相邻腿的摆动衔接。允许腾空且原片存在全腿离地证据时，水平减速从摆动末段延续到锁定开始，竖直净空可保留至候选接触之后。摆动和接触过渡共用 `common/control/WalkStepPlan.java#strideAdjustment` 缩放原片沿行进方向的分量。地形净空和可达性优先。锁定权重只在服务端使用，不随位姿发送。
+- **腾空**　`common/control/WalkStepPlan.java#swingSpan` 在步行时限制相邻腿的摆动衔接。允许腾空且原片存在全腿离地证据时，水平减速从摆动末段延续到锁定开始，竖直净空可保留至候选接触之后。在 `b853ae6` 中，摆动和接触过渡共用 `strideAdjustment`（`src/main/java/io/github/sweetzonzi/arms_core/common/control/WalkStepPlan.java:339 @ b853ae6`） 缩放原片沿行进方向的分量。地形净空和可达性优先。锁定权重只在服务端使用，不随位姿发送。
 - **站高边界**　只有脚已锁定、当前没有行进预测、允许站高评估且关节权重完整时，才进入 `common/control/LegIk.java#evaluate` 的站高检查。解算状态和水平残差合格后才汇总高度信息。
 
 **历史锁脚测量。** 对应实现快照为 `src/main/java/io/github/sweetzonzi/arms_core/common/control/WalkFootLock.java:74 @ 946a9bf`。普通腿和轮足平地慢走 3.6 s 后停步，支撑期内物理足底前后跨度由未锁脚实验的约 13.78 cm 分别收敛至约 **1.77 cm** 与 **0.68 cm**，物理竖直贴地误差分别低于 1.7 cm 与 0.8 cm。这些读数不能代替当前实现的复测。常驻用例见 `common/gametest/WalkCycleGameTest.java#walkLocksStanceFootOnFlatGround`、`common/gametest/WalkCycleGameTest.java#wheelWalkLocksStanceFootOnFlatGround` 和 `common/control/WalkFootLockTest.java#keepsWorldSupportAcrossBlendAndStopEvenWhenClipHasContactGaps`。
 
 ## 8. 摆动预测落点、越障抬脚与足底选面滞回
 
-`common/control/FootGaitCoordinator.java#evaluateSwing` 根据摆动进度和选定落点设置水平轨迹，调用 `common/control/WalkSwingPlanner.java#update` 处理目标踏面和越障高度。没有有效地形修正时，协调器用原片净空或程序抬升计算足高，保留摆动 IK。
+`common/control/FootGaitCoordinator.java#evaluateSwing` 根据摆动进度和选定落点设置水平轨迹，调用 `update`（`src/main/java/io/github/sweetzonzi/arms_core/common/control/WalkSwingPlanner.java:105 @ 716bb96`） 处理目标踏面和越障高度。没有有效地形修正时，协调器用原片净空或程序抬升计算足高，保留摆动 IK。
 
 - **足底覆盖选面**　`common/control/LocomotionAssembly.java#footprintReach` 按支撑几何导出前后半脚采样偏移（轮足 `0.8 r`，盒足 `min(0.10 m, 0.4 × 盒前后长)`）。`GroundProbe#footPatchSurface` 沿当前或预测朝向采样脚心、前缘、后缘三点，经 `common/control/GroundProbe.java#selectPatchSurface` 取多数覆盖面（三点均有效取中位数，平地与均匀斜坡精确等于脚心，孤立边缘不造踏面）。支撑锁脚与摆动落点共用同一套选面。
 - **目标修正与末段锁层**　`common/control/FootGaitCoordinator.java#advanceSwing` 在摆动进度 `u < 0.80` 时按预测调整落点。越障踏面高差超过 `0.03 m` 需连续 `3` 个物理步确认，跟进速度以 `3.5 m/s` 为基准按腿长修正。修正时如果落点与预计触地髋位的水平距离已超过最大伸展长度，`common/control/FootGaitCoordinator.java#retarget` 直接检测新落点，通过时仅从当前脚位重排剩余水平轨迹。末段锁定目标踏面层，触地时复核实际地面与可达性。
@@ -139,4 +139,4 @@
   - `common/control/WalkSwingPlanner.java#evaluateSoleHeight` 在 `|Δy| > 0.55 L` 时将上阶前凸截止点从 `0.45` 平滑过渡向 `0.85`（下阶起降点从 `0.35` 过渡向 `0.15`），由单级前凸自然退化为沿坡弦线，并叠加当前脚位及脚尖微前探的局部地形 `currentFloorY` 包络（末段 `u > 0.80` 收敛回预测落点），防止中段踢穿中间台阶棱角或前半程顶髋。
   - 抬脚净空、换层限速与髋部净空对腿长大于 `1 m` 的大机体按 `L` 等比例放大（`L <= 1 m` 保持标定基准）。
 
-常驻 GameTest `common/gametest/WalkCycleGameTest.java#walkSwingsOverStairs` 与 `common/gametest/WalkCycleGameTest.java#sprintSwingsOverMultiStepStairs` 分别验证普通腿在 4 级上行 + 4 级下行半砖楼梯（+2.0 m 再回 0.0 m）全程连续慢走与冲刺。检查控制器接地、身体高度连续性、沿坡倍率、支撑锁脚与越障抬脚。纯算法、尺度归一化与滞回单测见 `common/control/WalkSwingPlannerTest.java#stepUpLiftsEarlyToClearRiserAndLandsOnUpperTread` 与 `common/control/WalkPredictionTest.java#uphillStrideIsMeasuredAlongTheSurfaceAndProjectedHorizontallyOnce`。
+常驻 GameTest `common/gametest/WalkCycleGameTest.java#walkSwingsOverStairs` 与 `common/gametest/WalkCycleGameTest.java#sprintSwingsOverMultiStepStairs` 分别验证普通腿在 4 级上行 + 4 级下行半砖楼梯（+2.0 m 再回 0.0 m）全程连续慢走与冲刺。检查控制器接地、身体高度连续性、沿坡倍率、支撑锁脚与越障抬脚。算法与尺度归一化的验证分别见 `716bb96` 的 `stepUpLiftsEarlyToClearRiserAndLandsOnUpperTread`（`src/test/java/io/github/sweetzonzi/arms_core/common/control/WalkSwingPlannerTest.java:43 @ 716bb96`） 与 `common/control/WalkPredictionTest.java#uphillStrideIsMeasuredAlongTheSurfaceAndProjectedHorizontallyOnce`。

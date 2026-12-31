@@ -109,7 +109,7 @@ public interface IArmsHost {
 **本接口采用 `apply*` 前缀。** 理由有两条：
 
 - 语义准确：`applyPose` 读作"把外部权威算出的位姿施加到本宿主"，而 `setPosition` 读作"设置本宿主的位置"——后者暗示宿主自己有位置状态可以独立设置，与"位姿权威在 KCC"这一事实相反。
-- 与本仓库既有词汇一致：位姿或运动产出的落地一律用 `apply`（`common/control/MechaControl.java#applyFacing`、`#applyMoveIntent`、`#applyLogicOutput`）。
+- 与本仓库既有词汇一致：位姿或运动产出的落地一律用 `apply`（`common/control/MechaControl.java#applyFacing`、`#applyLogicOutput`）。
 
 参数名 `controllerCenter` 同样是有意的：它让每个调用点都自带"这不是脚底坐标"的提示，并且把基准钉在**谁的中心**上——角色控制器那个碰撞体的中心，与碰撞体取什么形状无关（接口因此不随形体更换而失效）。
 
@@ -164,7 +164,7 @@ public interface IArmsHost {
 
 ### 5.3 线程
 
-**绑定字段只在主线程读写。** 写入点是绑定建立与解除（`PlayerEvent` 一侧）；读取点是伤害解析、位姿回写、输入校验与命令，全部在主线程相位，物理线程不读它。声明为 `volatile` 是为了让渲染路径能读到一个完整引用（与 `common/ArmsCore.java#logicState` 同一模式：不可变引用经 `volatile` 安全发布），不是为跨线程写。
+**绑定字段由主线程管理。** 建立与解除宿主绑定时写入 `common/ArmsCore.java#host`。伤害解析、位姿回写、输入校验与命令在主线程读取。`volatile` 保证引用的可见性。运动状态通过 `common/control/MotionChannel.java#pending` 发布，`common/ArmsCore.java#getLogicState` 读取最近的逻辑快照。
 
 `ArmsCore` 侧的宿主引用（§6.1）共用同一条纪律：只在主线程读写。宿主实体的全部已知用途——位姿回写、伤害解析的包围盒、环境字段来源——都在主线程相位，物理线程不需要它。
 

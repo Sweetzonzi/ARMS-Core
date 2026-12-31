@@ -204,7 +204,7 @@
 
 部件没有表示物理归属的 `parent` 字段，也无需 BodyAttachment。仅在首次布放时选择从核心可达的生成树；生成树是布放顺序，图中其他实际边仍建立关节。若将来做纯运动学位姿传播，可以从启用的驱动关系获得传播路径；分裂判定从完整物理图计算。
 
-断开边后计算连通分量，包含 `corePart` 的分量保留 ArmsCore 和宿主绑定。其他分量失去原装配归属；首版在调试场景验证剥离与释放，普通残件的入世、保留与回收策略另定。不能把含 BodyPart 的残件直接交给仅接收 RegularPart 的 VehicleCore。连通性算法参考 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/VehicleCore.java#partNetSpiltCheck`；ARMS 按核心归属保留身份。首版按 Part 计算分量，内部 SubPart 关节随 Part 管理；允许内部结构单独分裂时，须另行确定 Part 如何拆分及其保存规则。
+断开边后计算连通分量，包含 `corePart` 的分量保留 ArmsCore 和宿主绑定。其他分量失去原装配归属；首版在调试场景验证剥离与释放，普通残件的入世、保留与回收策略另定。不能把含 BodyPart 的残件直接交给仅接收 RegularPart 的 VehicleCore。连通性算法参考 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/assembly/AssemblyTopology.java#partComponents`；ARMS 按核心归属保留身份。首版按 Part 计算分量，内部 SubPart 关节随 Part 管理；允许内部结构单独分裂时，须另行确定 Part 如何拆分及其保存规则。
 
 例如腿直接接在躯干上，同时经普通支架与躯干相连。断髋关节会停掉该关节的驱动，但只要支架这条路径完整，腿就留在原装配体中。切断最后一条路径时才剥离。
 
@@ -251,14 +251,14 @@
 
 ### 4.4 客户端组成与位姿
 
-创建包携带核心、成员及实际连接；同一装配体的组成更新保留核心对象和成员表视图。应用时先验证整批数据，确定最终 UUID 到实例的映射，再在这些实例的 Connector 间恢复连接。任何边都不能引用用于预检的临时核心。该步骤需要调整 `common/ArmsCore.java#applyBodySnapshot`，当前入口会用临时核心校验状态，再保留原核心对象。
+创建包携带核心、成员及实际连接。`common/ArmsCore.java#newClientInstance` 在客户端恢复成员与关节。后续完整快照由 `common/ArmsCore.java#applyBodySnapshot` 校验机体、核心和素体身份，`common/part/ArmsBodyAssembly.java#rebindSnapshot` 将连接端映射到保留的核心并重新配对。核心实例和成员表视图保持稳定。
 
-组成快照提供成员、连接及各 SubPart 的同步 ID 和初始位姿。`common/ArmsCore.java#enterClientBody` 把客户端运动学刚体加入物理空间，服务端负责控制器和关节求解。后续位姿沿用 MM 的 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/network/payload/SubPartSyncPayload.java#handler`，按整数 ID 寻址。目标尚未注册时直接跳过该次增量。F3+B 可检查客户端物理形状，AllBody 绘制见 §6.3。
+组成快照同时提供各 SubPart 的同步 ID 和初始位姿。双端持有同构的部件关节。`common/ArmsCore.java#enterClientBody` 只将客户端运动学刚体加入物理空间，服务端用 `common/part/ArmsBodyPhysics.java#enter` 挂入约束。后续位姿由 MM 的 `network/payload/assembly/AssemblySync.java#applyTo` 按同步 ID 校验成员，任何成员校验失败都会拒绝该批更新。F3+B 可检查客户端物理形状，AllBody 绘制见 §6.3。
 
 ## 5. 被动关节物理闭环
 
 1. **玩家场景**：`/arms spawn arms_core:allbody_joint_test` 走现有玩家绑定流程。控制器负责行走，运动参考根 C 由动态刚体经无接触响应的运动学锚点跟随。`common/ArmsCore.java#prePhysicsTick` 每个子步先处理控制器输入、子系统与部件动画，再由 `common/control/MechaControl.java#updateRootConstraint` 调用根约束，随后交给 Bullet 求解。`common/control/MechaRootConstraint.java#bodyTarget` 将根局部 -Z 对齐到控制器局部 +Z；它只做位姿换算，世界 Y 的初始偏移由调用方按实际站高显式传入。锚点保持固定朝向，倾角通过关节角限位表达，偏航由根部旋转伺服辅助；线速度与角速度由约束处理。约束反力由锚点承受，自身碰撞过滤仅针对该控制器与其身体。
-2. **物理线程入世**：`common/MechaCoreRegistry.java#enterPhysicsSpace` 向 Spark 物理空间的 PRE 队列投递一个任务。任务对齐出生位姿、添加控制器、锚点与全部 SubPart，最后添加去重后的内部、外部及核心约束。入世成功后才执行宿主位姿回写，失败时回滚已经入世的对象并注销。宿主外部位移经 `common/HostPositionIntake.java#runWarpTask` 投递到同一物理队列，整套身体和控制器随之平移。
+2. **物理线程入世**：`common/MechaCoreRegistry.java#enterPhysicsSpace` 向 Spark 物理空间的 PRE 队列投递一个任务。任务对齐出生位姿、添加控制器、锚点与全部 SubPart，最后添加去重后的内部、外部及核心约束。入世成功后才执行宿主位姿回写，失败时回滚已经入世的对象并注销。物理步开始时，`common/HostPositionIntake.java#applyPendingWarp` 消费宿主的待处理外部位移，整套身体和控制器随之平移。
 3. **碰撞规则**：地形碰撞由角色控制器承担，身体所有 SubPart 使用 `"block_collision": "false"` 排除地形碰撞组；内置定义位于 `src/main/resources/spark_modules/arms_core.builtin/arms_core/parts/`。字段与枚举见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/attr/SubPartAttr.java#BlockCollisionType`，碰撞组配置见 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/SubPart.java#SubPart`。同装配体自碰撞由 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/vehicle/SubPart.java#onPreCollision` 过滤，同机体控制器与身体之间的碰撞由 `common/part/ArmsBodyPhysics.java#enter` 排除。身体保留动态质量、重力和关节响应。
 4. **退出与失败**：退出先阻止新的步进／入世任务，再解除关节并移除刚体，清理 owner、装配归属和注册表。释放幂等，涵盖构造失败、命令注销和维度卸载。若测试入口使用 `ArmsCore`，必须明确控制器是否入世，并由同一生命周期负责对称移除。现有注销入口见 `common/MechaCoreRegistry.java#removeServer`。
 

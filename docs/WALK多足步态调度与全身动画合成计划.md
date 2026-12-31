@@ -22,7 +22,7 @@
 | `src/main/java/io/github/sweetzonzi/arms_core/common/control/presentation/MechaAnimPresenter.java:348 @ 716bb96`、`common/control/presentation/MechaAnimPresenter.java#activeWalkCycle` | 依据上次迈腿选起始相位，整机按选中的循环播放 | 混入时拿不到处于 `WORK` 的片段，第一步可能借用另一片段的节奏 |
 | `common/control/WalkStepPlan.java#rhythm`、`common/control/WalkStepPlan.java#predict` | 分别外推移动航向与机身偏航，朝支撑中段预测，控制器实速决定行程 | 以单一片段相位推下一次触地。起步时瞬时速度与整次摆动的平均速度相差很大 |
 | `src/main/java/io/github/sweetzonzi/arms_core/common/control/FootGaitCoordinator.java:269 @ 716bb96`、`common/control/FootGaitCoordinator.java#prepareStep` | 世界支点、优先修复超伸、收步、原地转向、跑步腾空 | 主选腿路径一次选一条。允许重叠摆动，但不能整体裁决一组腿同时起摆。跟随跑姿的分支在起摆时记录步幅倍率，在途时长可变 |
-| `common/control/LegIk.java#prepareWalkInput`、`common/control/LegIk.java#guideBend` | 使用基础姿态中的足底几何、膝向和关节限制 | 单独改变足端时间会让膝盖、接触偏移和附属件停留在另一帧 |
+| `common/control/LegIk.java#prepareWalkInput`、`guideBend`（`src/main/java/io/github/sweetzonzi/arms_core/common/control/LegIk.java:358 @ 716bb96`） | 使用基础姿态中的足底几何、膝向和关节限制 | 单独改变足端时间会让膝盖、接触偏移和附属件停留在另一帧 |
 | `common/ArmsCore.java#prePhysicsTick`、`common/control/LocomotionAssembly.java#submitFootTargets` | 在同一物理步收集各腿输入、统一规划并提交 IK | 目前取得基础骨架后才选腿。若本步选腿要影响本步采样，需拆开预规划与最终几何复核 |
 | `common/control/WalkFootprint.java#capture`、`common/debug/MechaTelemetry.java#footDiagnostic` | F3+B 与录制共用支点、在途目标及后续预测 | 预览、实际落地和物理接触要分别计量。预览不得推进运行状态 |
 

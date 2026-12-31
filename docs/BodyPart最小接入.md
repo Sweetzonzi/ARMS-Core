@@ -28,7 +28,7 @@
 
 `common/ArmsCore.java#corePart` 是非空的 final 引用，新建构造器接收调用者准备好的 BodyPart，并将其加入成员集合。反序列化构造器接收 ArmsBodyData，从保存数据确定核心。更换核心需要创建另一具装配体。
 
-`common/ArmsCore.java#partMap` 是 final 的只读视图，其背后的 `#mutableParts` 也是 final 容器。主线程增删成员时只修改容器内容；调用者保留的视图会看到成员变化。核心始终是成员集合中的同一个实例，直到整个装配体释放。
+`common/ArmsCore.java#partMap` 持有 MM 的 `common/mech/assembly/AssemblyTopology.java#parts` 提供的只读成员视图。主线程增删成员时，持有该视图的调用者可以看到成员变化。核心实例在装配体生命周期内保持稳定。
 
 `common/ArmsCore.java#addPart` 校验类型、世界、UUID、归属、有效结构及刚体未入世。装配体接受 BodyPartType 和 RegularPartType，核心必须是 BodyPart。核心禁止单独移除；其他成员移除时清理外部边和归属，并销毁子结构。
 
@@ -46,19 +46,19 @@
 
 `common/ArmsCore.java#saveBody` 与 `#saveBodyTag` 生成组成快照。`common/part/ArmsBodyAssembly.java#restore` 在分配前校验成员定义和结构，再恢复成员与实际连接；失败时释放已分配实例。成员状态必须包含所选变体的全部 SubPart。通用工厂的完整恢复与骨架恢复由 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/common/mech/part/PartRestoreMode.java#PartRestoreMode` 区分。
 
-`common/ArmsCore.java#applyBodySnapshot` 只接受同一核心身份的快照。整批成员先恢复到临时实例完成校验，随后通过 `common/part/BodyPart.java#applySavedState` 更新现有核心的状态、释放临时核心并更新成员容器。核心引用及其刚体保持不变，其他成员使用恢复出的实例，客户端连接的核心端也随之指向正式实例。服务端带连接的身体由新建或存档恢复入口构造。无效定义、缺失结构或核心身份变化会被拒绝，现有成员保持有效。
+`common/ArmsCore.java#applyBodySnapshot` 校验装配体、核心与素体身份。临时成员恢复成功后，`common/part/BodyPart.java#applySavedState` 更新保留的核心，`common/part/ArmsBodyAssembly.java#rebindSnapshot` 将外部关节接到实际成员上。核心及其刚体保持不变。服务端带连接的身体由新建或存档恢复入口构造。
 
 创建包 `network/payload/ArmsCoreCreatePayload.java#body` 携带身体组成 NBT，协议版本为 `network/ARMSNetwork.java#PROTOCOL_VERSION` 的 `arms_core:4`。登录补发使用同一个创建包；成员变化在下一主线程 tick 发送完整组成快照。客户端由 `common/MechaCoreRegistry.java#queueClientSnapshot` 暂存请求，定义发布后通过 `#flushClientSnapshots` 一次性构造核心与成员。等待期间的同步增量由 `#queuePendingSync` 合并，移除包或维度清理会取消待创建请求。此同步不将占位身体接入整机渲染。
 
-创建包还提供每个 SubPart 的 MM 同步 ID 和初始位姿。`common/ArmsCore.java#tickBody` 先发送组成，再将服务端子部件加入 MM 注册表。客户端在收到创建包的那一步就按包内附带的 id 写入成员，随后按 id 经 `common/mech/ObjectManager.java#getVehicle` 查。`common/ArmsCore.java#enterClientBody` 注册成员，并在物理线程加入运动学刚体。后续位姿沿用 `../Machine-Max/src/main/java/io/github/sweetzonzi/machine_max/network/payload/SubPartSyncPayload.java#handler` 的收包与应用时序。F3+B 通过 Spark 的客户端物理调试绘制显示已入世的碰撞形状。
+创建包还提供每个 SubPart 的同步 ID 和初始位姿。`common/ArmsCore.java#newClientInstance` 构造客户端镜像的成员和关节，`common/ArmsCore.java#enterClientBody` 注册成员并仅将运动学刚体加入物理空间。后续增量由 MM 的 `network/payload/assembly/AssemblySync.java#applyTo` 经 `common/mech/ObjectManager.java#getDestroyableObject` 解析成员。整批通过校验后才应用。
 
 ## 5. 验证
 
 - `src/test/java/io/github/sweetzonzi/arms_core/common/part/ArmsBodyDataTest.java#compositionRejectsAmbiguousIdentities`：核心引用、UUID 冲突和空集合。
-- 同文件 `#collisionModelIsOneBoneOneCubeWithoutUvOrTextureAssets`：单骨骼、单 cube 和 UV 省略。
+- `7550e06` 的碰撞模型测试 `collisionModelIsOneBoneOneCubeWithoutUvOrTextureAssets`（`src/test/java/io/github/sweetzonzi/arms_core/common/part/ArmsBodyDataTest.java:86 @ 7550e06`）：单骨骼、单 cube 和 UV 省略。
 - `src/test/java/io/github/sweetzonzi/arms_core/network/ARMSNetworkCodecTest.java#createPayloadCarriesBodyCompositionAfterSyncedFields`：创建包携带 NBT、输入快照复制和缓冲完整消费。
 - `common/gametest/BodyPartGameTest.java#bodyCompositionRoundTripsWithoutEnteringPhysics`：真实内容包加载、同端形状共享、实例独立、完整与骨架恢复、无效快照拒绝、核心禁止移除，以及同步前后核心／核心刚体／成员视图的身份稳定性。身体刚体全程不入世。
-- `common/gametest/BodyPartGameTest.java#allBodyFrameLoadsFromContentPack`：内置 AllBody 素体发布及按指定变体构造真实大腿部件。
+- `common/gametest/BodyPartGameTest.java#snapshotRebindsJointsToRetainedCore` 验证重复快照复用核心时，髋、膝关节均指向本批成员，临时核心和被替换的肢体释放关节引用。
 - `common/gametest/BodyPartGameTest.java#allBodyFrameConstructsAndRestoresJoints`：生成五个身体成员和四条约束，检查弯曲位姿、原关节参考系与混装成员的 NBT 往返。
 - `common/gametest/BodyPartGameTest.java#allBodyRunsAlongsidePlayerController`：用正常宿主流程验证核心跟随、膝部被动摆动、控制器速度与物理对象注销。
 

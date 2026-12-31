@@ -60,7 +60,7 @@ public interface MechaControlHolder extends PhysicsHost {
 
 ### 控制器参数与根部约束
 
-`common/control/MechaControlHolder.java#getControlAttr` 只提供控制器物理参数，允许持有者保留自己的装配定义和子系统属性。`common/control/attr/MechaControlAttr.java#MechaControlAttr` 定义圆柱半径、全高、质量、步高和根刚体相对控制器中心的世界 Y 偏移，单位为米和千克。`common/ArmsCore.java#controlAttr` 采用人物预设尺寸、质量和步高，从素体读取 `core_height_offset`，无素体时偏移为零。
+`common/ArmsCore.java#controlAttr` 持有控制器物理参数。`common/control/attr/MechaControlAttr.java#forCharacter` 采用人物预设的圆柱半径、全高与质量，并从素体的运动配置分别读取步行和行驶步高。长度单位为米，质量单位为千克。
 
 `common/control/MechaRootConstraint.java#enter` 要求根刚体已在目标物理空间，只添加运动学锚点与根关节。`leave` 移除这两个对象，`release` 在离世或物理空间关闭后调用一次，解除刚体与关节的本地引用。人物身体的出生对齐、成员刚体、内部关节与碰撞忽略关系由 `common/part/ArmsBodyPhysics.java#ArmsBodyPhysics` 管理。载具接入时可直接引用已有的根刚体。
 

@@ -25,7 +25,7 @@ ARMS 源码坐标相对 `src/main/java/io/github/sweetzonzi/arms_core/`，单元
 
 普通腿使用小腿上的鞋底盒。共用轮足的两种模式都定位同一轮心。M18 小腿下并列安装脚掌和被动轮，WALK 定位脚掌盒，DRIVE 定位轮心。`common/control/LocomotionAssembly.java#prepareFeet` 在切换时释放退出任务的接触记录和求解历史。`common/control/LocomotionAssembly.java#bindWalkTracks` 只给 WALK 末端按部件安装序分配相位，髋部独占分支与整条腿的局部轨道使用相同下标。`common/control/WalkCycleLoader.java#sample` 沿完整关节链预采样每条腿的轨迹，DRIVE 专用末端不占网络相位。
 
-`common/control/LegIk.java#readChain` 根据本步骨架中允许 IK 写入的关节识别任务。双段腿的第二节若可绕局部 X 轴屈膝，单向限位决定屈膝侧，双向膝采用动画中的弯曲分支，几何引导见 `common/control/LegIk.java#guideBend`。被动轮轴不增加主动关节数。DRIVE 只提交位置目标，屈膝初值取自动画。
+`common/control/LegIk.java#readChain` 根据本步骨架中允许 IK 写入的关节识别任务。双段腿的第二节若可绕局部 X 轴屈膝，单向限位决定屈膝侧，双向膝采用动画中的弯曲分支，膝关节识别和折叠限制分别见 `common/control/LegIk.java#kneeSlot` 和 `common/control/LegIk.java#foldLimit`。被动轮轴不增加主动关节数。DRIVE 只提交位置目标，屈膝初值取自动画。
 
 有至少三个可写关节、末端可转动且支撑形状为盒时，WALK 按独立脚掌处理。`common/control/LegIk.java#soleOrientation` 以平放的脚掌和落地方向确定支撑姿态，摆动时按 `sin²(π × 摆动进度)` 向原片朝向插值，落地时回到支撑姿态。`common/control/LegIk.java#soleGap` 计算所选朝向下参考点到最低盒顶点的高度差，用它补偿脚尖和脚跟的高度。M18 踝部三个旋转轴参与求解，收脚平移轴配置 `ik: false`，由动画控制。逐轴写入规则见 Machine-Max 的 `common/mech/subsystem/attr/static_attr/JointDriverAxisAttr.java#ik` 和 `common/mech/subsystem/JointPose.java#JointPose`。
 

@@ -34,7 +34,7 @@
 | 成过包的字段 | `pos` / `vel` / `energy` / `posture` / `vertical` / `jumpCharging` | 位姿与逻辑五项都能过线；`gait` 缺项是因为该次运行全程 `gait = idle`，非未同步 |
 | 上行 → 物理 → 逻辑 → 同步整链 | 写 `jumpPressed = true` 后观察到 `jumpCharging = true`、`vertical` 非 `ground` | 阶段 2 验收的上行链路 |
 | 位姿变化进入脏批 | 5 m 显著位移在 1 个 tick 内进入同步容器 | 阶段 1 对位姿字段的采样机制 |
-| 逻辑层 → 物理：速度倍率 | 站立 40 tick 位移 `2.33 m`，蹲伏同样 40 tick 位移 `0.70 m`，比值 **0.300** | 与 `Posture.CROUCH.speedModifier()` 一致（§3.12.1）。判据是比值；位移与速率的绝对值属于这次运行时的实现。当前实现下站立稳态速率 = `v_ref` = 6.0 m/s、蹲伏 = 1.8 m/s，回归测试 `MechaCharacterWalkPhysicsTest.java#moveSpeedModifierScalesTheEquilibriumSpeed` |
+| 逻辑层 → 物理：速度倍率 | 站立 40 tick 位移 `2.33 m`，蹲伏同样 40 tick 位移 `0.70 m`，比值 **0.300** | 与 `Posture.CROUCH.speedModifier()` 一致（§3.12.1）。判据是比值；位移与速率的绝对值属于这次运行时的实现。`7550e06` 的实验中，站立稳态速率 = `v_ref` = 6.0 m/s、蹲伏 = 1.8 m/s，回归测试 `moveSpeedModifierScalesTheEquilibriumSpeed`（`src/test/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacterWalkPhysicsTest.java:190 @ 7550e06`） |
 | 逻辑层 → 物理的闪避 | 地面闪避进入时施加一次蹬地冲量 | 1.24 m 的位移读数来自按窗口线性衰减的位移模型。腿部蹬地模型的位移取决于质量、初速和后续地面控制，见 §3.12.1 |
 | 逻辑层 → 物理：姿态轮廓 | 无产出 | 蹲伏 / 卧倒的碰撞体积未实现，原因见 §3.12.2 |
 | 注册表生命周期 | 注销后该维度实例数归 0 | 阶段 1 验收的重连 / 换维度无残留 |
@@ -180,7 +180,7 @@ variables.set(KCC_JUMP_BOOSTING, kcc.isBoosting());
 | D14 | `pos` / `vel` 使用 JOML `Vector3f`（`EntityDataSerializers.VECTOR3`） | 该序列化器即为 JOML 类型；与 Machine-Max `DestroyableObject` 的 `DATA_POS_ID` 一致 |
 | D15 | 位姿、速度与 `currentYaw` 由主线程直接读 KCC，只有逻辑状态经不可变 `LogicStateSnapshot` 跨线程 | `SynchedEntityData` 的 accessor 各自独立，不需要统一载体；`DestroyableRigidObject.postTick()` 已确立主线程直读物理体的先例（§3.5） |
 | D16 | `DATA_YAW` 承载**控制器侧**的朝向，躯干朝向仍由 SubPart 通道承载 | 两者解耦且躯干存在受约束的滞后（§1.1）：控制器侧朝向是上游权威量，躯干是下游结果 |
-| D17 | `DATA_YAW` 发送 `MechaCharacter.currentYaw` 本身，即 KCC 的绝对 Y 朝向 | 该字段的语义是"控制器当前 Y 轴朝向"（`MechaCharacter.java#viewYaw`、`#setViewYaw`、`#writeFacing`）。它由视野偏航绝对驱动，但**不等于**线上载荷里的 `viewYaw`：写入经过 [−180, 180) 规约，且死亡（含 ragdoll）时被冻结（`MechaControl.java#applyFacing`） |
+| D17 | `DATA_YAW` 发送控制器的绝对世界偏航，单位为度 | `common/control/MechaControl.java#applyFacing` 决定转向，`common/control/MechaCharacter.java#setBodyYaw` 将规约后的角度转为弧度，`common/control/MechaCharacter.java#writeFacing` 把朝向写入刚体。`common/ArmsCoreServerEvents.java#syncToClients` 从物理步快照读取偏航并换算为度。 |
 | D18 | 客户端不为 `ArmsCore` 重建任何物理体，只按 `DATA_POS` / `DATA_YAW` 摆放一个非实体可视锚点 | 与 `MMVehicleEntity` 同形（§3.13）；避免"客户端不跑物理"与"客户端要渲染"的冲突，也避免与宿主实体的位置形成双份权威 |
 | D19 | `ArmsCore` 持有 `Level`，并由 `MechaCoreRegistry` 按维度注册；生命周期跟随宿主 / 装配体，不注册为世界实体 | `docs/总体设计文档.md` §2.1 明确 `ArmsCore` 不注册到 `ObjectManager` |
 | D20 | 阶段 1–3 允许 `rootSubPart == null`、`Part` 装配缺席、胶囊尺寸取阶段 0 的临时参数 | §1.1 的耦合不构成运行前置；表现层缺失在 §3.12 显式登记 |
@@ -263,7 +263,7 @@ public int getLastIdFor(Class<?> cls) {
 - **高频字段每 tick 都重新采样**：`DATA_POS` / `DATA_VEL` 每 tick 从 KCC 读入新的 JOML 向量、`DATA_YAW` 每 tick 构造新的 `Rotations`。写入的值与槽中旧值的比较经 `ObjectUtils.notEqual` 落到 `Objects.equals`（`Rotations` 为逐分量比较，见 `net.minecraft.core.Rotations#equals`），因此**只有数值确实相同才会被抑制**；位姿只要有浮点级抖动就会进入本批脏数据，静止的客户端也可能每 tick 收到这三个字段。阶段 1 的验收判据据此写成带宽上界（§4 阶段 1），并要求逻辑字段在无变化时不出现在批里。若需要静止时完全静默，做法是在主线程侧加"值变化阈值门控"（位移 > ε 或偏航 > ε 才 `set`），该项列为 §7 Q3。
 - 因为 `setValue` 不做拷贝，**写入的向量对象不得被后续复用**。`DestroyableRigidObject` 的 `SparkMathKt.toVector3f()` 每次返回新对象，正是这个原因；ArmsCore 侧同样不得把 `kcc.getPhysicsLocation(tmp)` 的复用缓冲直接交给 `set`。
 
-`DataValue` 的线上格式自带 `255` 终结符，可直接复用 Machine-Max 的编解码写法（`network/payload/SubPartSyncPayload.java#STREAM_CODEC`）：
+`DataValue` 列表以字节 `255` 结束。编码和解码见 MM 的 `network/payload/assembly/AssemblySync.java#writeValues` 和 `network/payload/assembly/AssemblySync.java#readValues`。下例演示单个编号及其值列表的编码。
 
 ```java
 // encode
@@ -316,7 +316,7 @@ while ((i = buffer.readUnsignedByte()) != 255) values.add(DataValue.read(buffer,
 
 **广播范围**：`PacketDistributor.sendToPlayersInDimension((ServerLevel) level, payload)`。它不需要维护每个 `ArmsCore` 的追踪玩家集合，代价是维度内全广播；实例数量上升后可切换到 `sendToPlayersTrackingEntity` / `sendToPlayer`（R5）。
 
-**客户端应用**：先按 `UUID` 解析出 `ArmsCore`，再对其 `syncedData` 调用 `SynchedEntityData.assignValues(List<DataValue<?>>)`。该调用会按 accessor 触发 `onSyncedDataUpdated`。`SubPartSyncPayload.java#handler` 是同一形态的参考实现。
+**客户端应用**　`network/payload/ArmsAssemblySyncPayload.java#handle` 按 UUID 查找机体。`network/payload/ArmsAssemblySyncPayload.java#applyTo` 将宿主与成员的同步值交给 MM 的 `network/payload/assembly/AssemblySync.java#applyTo`，整批通过校验后才写入对应的 `SynchedEntityData`。
 
 ### 3.5 跨线程读取的两条路径
 
@@ -333,7 +333,7 @@ setLinearVelocity(body.getLinearVelocity(null));
 
 KCC 的幽灵体世界变换由 `playerStep` 在末尾一次性写入（`btKinematicCharacterController.cpp#playerStep` 末尾），因此并发读取拿到的是某一次完整步进的结果，与 `DestroyableRigidObject` 已接受的竞态同类。KCC 侧对应调用是 `getPhysicsLocation(null)`（`PhysicsCollisionObject.java#getPhysicsLocation`，传 `null` 返回新向量）与 `getLinearVelocity(tmp)`。
 
-`MechaCharacter.currentYaw` 由物理线程（`MechaControl.applyFacing` → `setViewYaw`）写入、主线程读取，因此已声明为 `volatile` 并提供 `getCurrentYaw()`（阶段 0.1）。读到的值是某一次完整物理步结束后的结果，无需加锁；写入侧的规约见 `MechaCharacter.java#normalizeViewYaw`。
+物理线程通过 `common/control/MechaCharacter.java#setBodyYaw` 更新 `common/control/MechaCharacter.java#bodyYaw`。服务端主线程通过 `common/control/MechaCharacter.java#syncState` 获取同一物理步的速度和偏航，随后由 `common/ArmsCoreServerEvents.java#syncToClients` 发布。
 
 **逻辑状态：需要不可变快照。** `posture` / `gait` / `vertical` / `energy` 的来源是 `MechaControl` 的 `StateVariableContainer`——物理线程写入的可变容器。主线程不得读取它，因此需要一个物理线程 → 主线程的不可变载体 `LogicStateSnapshot`：
 
@@ -544,7 +544,7 @@ D20 允许 `rootSubPart == null`，代价必须登记清楚，避免验收表出
 
 | 产出 | 落地位置 | 语义 | 验证方式 |
 |------|----------|------|----------|
-| 控制力修正 `MOVE_SPEED_MODIFIER` | `MechaControl#applyLogicOutput` → `MechaCharacter#setMoveSpeedModifier` → `controlForceScale` | 自主移动采用姿态值，闪避保留原值，其余非驱动状态写零 | `GaitSubGraphsTest#activeGaitsUseOnlyPostureScale` 和 `#dodgePreservesTheSpeedModifierAndKeepsMoving` |
+| 控制力修正 `MOVE_SPEED_MODIFIER` | `MechaControl#applyLogicOutput` → `MechaCharacter#setMoveSpeedModifier` → `controlForceScale` | 自主移动采用姿态值，闪避保留原值，其余非驱动状态写零 | `common/control/state/GaitSubGraphsTest.java#activeGaitsUseOnlyPostureScale` 和 `common/control/state/GaitSubGraphsTest.java#dodgePreservesTheSpeedModifierAndKeepsMoving` |
 | 蹬地 | `common/control/MechaControl.java#applyLogicOutput` 仅在获准进入闪避时提交方向。`common/control/MechaCharacter.java#updateJump` 在实际起跳时返回成功 | `common/control/LocomotionAssembly.java#collectPushOff` 汇总承重腿，跳跃和闪避由 `common/control/MechaCharacter.java#applyPushOff` 施加整机冲量。闪避时开启 0.4 秒无敌窗口。助推只随主动起跳开启 | `common/control/LegPushOffTest.java#tapWithinOneInputSampleLaunchesImmediatelyWithNoBoostOrReplay`、`common/gametest/LocomotionGameTest.java#m18SwitchesBetweenSolesAndWheels` |
 | 姿态轮廓（蹲伏 / 卧倒的胶囊尺寸） | **未落地**；原因与两条走不通的路径见 §3.12.2 | — | 无 |
 
@@ -645,7 +645,7 @@ Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）
 
 | # | 任务 | 位置 | 完成判据 |
 |---|------|------|----------|
-| 0.1 | `MechaCharacter.currentYaw` 加 `volatile` 并提供 getter | `MechaCharacter.java#viewYaw` | 该字段由物理线程（与主线程）写入、将被主线程读取（§3.5）；当前是普通字段且无 getter |
+| 0.1 | 将物理步的朝向与速度一并交给主线程 | `common/control/MechaCharacter.java#syncState` | `common/ArmsCoreServerEvents.java#syncToClients` 从同一份物理步结果提取速度与偏航。 |
 | 0.2 | 碰撞体常量提到共享位置 | `common/control/attr/MechaBodyPreset.java#RADIUS`、`#BODY_HEIGHT` | 上表那组值集中一处，服务端出生点与客户端锚点共用同一组值与 `halfTotal` 算式（D20、§3.14） |
 | 0.3 | 为 `ArmsCore` 增加最小构造参数、查询 API 与 KCC | `ArmsCore.java` 整体 | 构造注入 `Level` 与 `UUID`；`getLevel()` / `getAssemblyId()` 返回注入值；构造时以 `MechaBodyPreset` 的碰撞体几何 + `SparkLevel.getPhysicsLevel(level).getWorld()` 创建 `MechaCharacter` 并交给 `MechaControl`；暴露 `getKcc()`；`getRootSubPart()` / `getAttr()` 返回 `null`（D20） |
 
@@ -778,7 +778,7 @@ Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）
 | # | 问题 | 影响 |
 |---|------|------|
 | Q1 | 是否需要一个"角分离量" | 位置有 `separationDistance` + `SEP_MAX`，并据此触发 `RAGDOLL`（`docs/角色控制器-行走物理设计.md`：§1.5、§5.1）；朝向上不存在对应的阈值或量，因此无法检测躯干在朝向上被扯离过多 |
-| Q2 | `MechaCharacter.currentYaw` 的规约（已决） | `setViewYaw` 在度制上把写入值归约到 [−180, 180)（`MechaCharacter.java#normalizeViewYaw`），因此作为朝向使用的值有界；`Rotations` 的 `% 360` 只覆盖线上格式 |
+| Q2 | 机体世界偏航的规约 | `common/control/MechaCharacter.java#normalizeBodyYaw` 将度数规约到 [−180, 180)，`common/control/MechaCharacter.java#setBodyYaw` 将其转为弧度。 |
 | Q3 | `DATA_POS` / `DATA_VEL` / `DATA_YAW` 是否加"值变化阈值门控"以实现静止零包 | 决定阶段 1 的验收是"带宽上界"还是"静止零包"（§3.3、阶段 3.1）。加门控会引入少量位姿量化误差 |
 | Q4 | 上行包在控制权转移的瞬间是否需要显式的 `stopInput` 包 | 当前设计由服务端在断线 / 失控时主动重置（R11），但"仍在连接、只是不再控制"的路径依赖服务端能及时察觉控制权变更 |
 | Q5 | 宿主实体（阶段 4）用玩家实体本身、Doll 实体，还是为装配体单开一个代理实体承担位置传输 | 决定 §3.13 的迁移路径与 `DATA_POS` 的最终定位；也决定 `PhysicsHost.shouldCreateDefaultPhysicsBody()` 的返回方 |
@@ -797,7 +797,7 @@ Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）
 | `ArmsCore` 身份与同步容器（`SyncedDataHolder`） | `common/ArmsCore.java#ArmsCore`（类声明）、`#DATA_POS`、`#DATA_ENERGY`、`#newClientInstance`、`#prePhysicsTick`、`#enterPhysicsSpace` |
 | 逻辑状态跨线程出口 | `common/control/MechaControl.java#LogicStateSnapshot`、`#snapshotLogicState` |
 | 逻辑层产出到物理的落地（速度倍率 / 闪避） | `common/control/MechaControl.java#applyLogicOutput`、`#resolveDodgeDirection`、`common/control/MechaCharacter.java#controlForceScale`、`#requestDodgeImpulse`、`#updateDodge`、`#applyPushOff`、`common/control/state/graph/MechaStateActions.java#gaitPreservingModifier` |
-| 姿态几何（已就位但未接入）与退化形状兜底 | `common/control/attr/MechaBodyPreset.java#CROUCH_HEIGHT`、`#PRONE_HEIGHT`、`#MIN_BODY_HEIGHT`、`#bodyHeightFor`、`#halfTotalFor`、`#newBodyShape` |
+| 控制器高度与碰撞形状 | `common/control/attr/MechaBodyPreset.java#BODY_HEIGHT`、`#MIN_BODY_HEIGHT`、`#HALF_TOTAL` 和 `#newBodyShape` |
 | 「在世 KCC 不可换形状」的库约束 | `../Libbulletjme/src/main/java/com/jme3/bullet/objects/PhysicsCharacter.java#setCollisionShape` |
 | 调试命令入口 | `common/command/ArmsCoreDebugCommand.java` |
 | 装配体注册表 | `common/MechaCoreRegistry.java#addServer`、`#onLevelUnload`、`#sendAllTo` |
@@ -805,16 +805,16 @@ Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）
 | 物理步扇出与主线程同步写包 | `common/ArmsCoreServerEvents.java#onPrePhysicsTick`、`#syncToClients`、`#onPlayerJoinLevel` |
 | 载荷注册与协议版本 | `network/ARMSNetwork.java#PROTOCOL_VERSION`、`#register`（三处 `playToClient`、一处 `playToServer`） |
 | 客户端输入采集与重发窗口 | `client/ARMSClient.java#RESEND_WINDOW`、`#onClientTick`、`#queueEvent` |
-| 客户端可视位姿与其渲染 | `common/control/presentation/MechaBodyAnimation.java#updateClientInputs` 采样装配体呈现位姿用于动画 LOD；`client/MechaPlayerRenderer.java#renderBodyParts` 按各 SubPart 的插值位姿绘制机体。 |
+| 客户端可视位姿与其渲染 | `common/control/presentation/MechaBodyAnimation.java#updateClientPosition` 为动画 LOD 提供位置。`common/control/presentation/MechaMotionInputs.java#updateClientInputs` 更新动作输入。`client/MechaPlayerRenderer.java#renderBodyParts` 按各 SubPart 的插值位姿绘制机体。 |
 | 调试命令 | `common/command/ArmsCoreDebugCommand.java` |
 | `onPhysicsStep` 顺序 | `common/control/MechaControl.java#onPhysicsStep` |
 | 事件帧首取走（单帧边沿语义） | `common/control/MechaControl.java#frameLogic`（帧首 `getAndSet(空集)` 取走整批） |
 | 状态机输入来源 | `common/control/MechaControl.java#writeStateInputs` |
 | `ENERGY` 定义与初值（快照字段来源） | `common/control/MechaControl.java#INITIAL_ENERGY`、`#MechaControl`（构造器初值）；`#logStateChanges`（posture/gait/vertical 的读取形态） |
 | 事件闩锁 | `common/control/MechaControl.java#pendingEventBuffer`、`#postEvent` |
-| `getRootSubPart()` / `getAttr()` 无调用方 | 全仓仅出现在 `MechaControlHolder.java#getRootSubPart`、`#getAttr`、`ArmsCore.java`（返回 `null` 的存根） |
-| `viewYaw` 的绝对朝向语义与唯一写入方 | `common/control/MechaCharacter.java#viewYaw`、`#setViewYaw`、`#normalizeViewYaw`、`#writeFacing`（每物理步把权威值落到刚体姿态上）、`src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacter.java:320 @ cfe38ee`（阶段 4 接入点，当前不参与合成）；`common/control/MechaControl.java#applyFacing` |
-| 行走方向「意图 → 世界」的唯一变换点与闪避方向同源 | `common/control/MechaCharacter.java#setMoveIntent`、`#updateWalk`；`common/control/MechaControl.java#applyMoveIntent`、`#resolveDodgeDirection` |
+| `2ec9872` 的持有者接口声明 | `getRootSubPart`（`src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaControlHolder.java:82 @ 2ec9872`）、`getAttr`（`src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaControlHolder.java:90 @ 2ec9872`） |
+| 机体偏航的单位与写入路径 | `common/control/MechaControl.java#applyFacing` 选择目标朝向。`common/control/MechaCharacter.java#setBodyYaw` 接收度数，`common/control/MechaCharacter.java#bodyYaw` 保存弧度，`common/control/MechaCharacter.java#writeFacing` 写入刚体。 |
+| 世界空间的移动意图与闪避方向 | `common/control/MechaControl.java#forwardInput` 向 `common/control/MechaCharacter.java#setMoveIntent` 传入世界方向。闪避方向见 `common/control/MechaControl.java#resolveDodgeDirection`。 |
 | 分离距离是一等量 | `src/main/java/io/github/sweetzonzi/arms_core/common/control/MechaCharacter.java:329 @ cfe38ee`、`common/control/MechaCharacter.java#updateWalk`（`sepFactor` 折减） |
 | 快照模式与跨线程决策 | `common/control/MechaConditionSnapshot.java#MechaConditionSnapshot`；`docs/下一步开发TODO.md` §4、§5.2 |
 | 单帧边沿不得丢失（TODO 条目） | `docs/下一步开发TODO.md` §3.3 |
@@ -845,12 +845,12 @@ Machine-Max 对同类问题（SubPart 与载具的位姿如何到达客户端）
 | 结论 | 位置 |
 |------|------|
 | `SynchedEntityData` 用于非实体类 | `common/mech/DestroyableObject.java#DestroyableObject`（类声明）、`#DATA_POS_ID`（accessor 表）、`#syncedData`、`#DestroyableObject`（构造器） |
-| 增量发包 | `common/mech/DestroyableObject.java#syncToClient` |
+| 增量收集与发布 | MM 的 `network/payload/assembly/AssemblySync.java#collectChanges` 和 ARMS 的 `common/ArmsCoreServerEvents.java#syncToClients` |
 | 客户端应用钩子 | `common/mech/DestroyableObject.java#onSyncedDataUpdated` |
 | 插值与其边界 | `common/mech/DestroyableObject.java#clientSyncPose`、`#getWorldPositionMatrix` |
 | 反馈回路锁 | `common/mech/DestroyableRigidObject.java#updateLock`、`#DestroyableRigidObject`（构造器）、`#postTick`、`#setPosition`、`#setRotation`、`#setLinearVelocity`、`#setAngularVelocity` |
 | 客户端运动学代理体 | `common/mech/DestroyableRigidObject.java#DestroyableRigidObject`（构造器里 `body.setKinematic(true)`）、`#prePhysicsTick` |
-| 增量包编解码 | `network/payload/SubPartSyncPayload.java#STREAM_CODEC`、`#handler` |
+| 增量包编解码和应用 | `network/payload/assembly/AssemblySync.java#STREAM_CODEC`、`network/payload/assembly/AssemblySync.java#applyTo` 和 `network/payload/ArmsAssemblySyncPayload.java#handle` |
 | 创建 / 移除 / 登录补发 / 换维度请求 | `common/mech/ObjectManager.java#addVehicle`、`#removeVehicle`、`#transmitVehicleData`、`#loadVehicleData`；`network/payload/assembly/VehicleCreatePayload.java#handle` |
 | 上行输入的发送条件 | `client/input/RawInputHandler.java#handleMoveInputs`；`network/payload/MovementInputPayload.java#STREAM_CODEC`、`#serverHandler` |
 | 两套注册表 | `common/mech/ObjectManager.java#levelVehicles`、`#levelDestroyableObjects` |
