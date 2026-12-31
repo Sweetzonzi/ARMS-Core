@@ -28,6 +28,7 @@ import io.github.sweetzonzi.machine_max.common.mech.subsystem.ITargetLockHost;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.TargetLock;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.dynamic_attr.AbstractSubsystemAttr;
+import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.static_attr.TargetLockSoundAttr;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.attr.static_attr.ViewpointTargeting;
 import io.github.sweetzonzi.machine_max.common.mech.target.EntityTarget;
 import io.github.sweetzonzi.machine_max.common.mech.target.PositionTarget;
@@ -276,6 +277,17 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     @Override
     public TargetLock targetLock() {
         return targetLock;
+    }
+
+    /**
+     * 客户端主线程只向当前由本地玩家操控的机体提供提示音。
+     *
+     * @return 生效中枢的音效配置，座位接管或机体失去操作权时为空
+     */
+    @Override
+    public @Nullable TargetLockSoundAttr localTargetSounds() {
+        return canHoldTargetLock() && targetSensorObserver() instanceof IEntityMixin binding
+                && binding.machine_Max$getActiveLockHost() == this ? mechaAttr.getControllerStaticAttr().getSounds() : null;
     }
 
     /** 客户端镜像由登记表管理。只有服务端的物理机体会设置入世标记。 */
