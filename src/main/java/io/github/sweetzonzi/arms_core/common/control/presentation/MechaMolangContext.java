@@ -542,8 +542,8 @@ public class MechaMolangContext extends MechMolangContext {
     }
 
     /**
-     * 物理线程查询机构是否应朝起跳方向偏转，包含起跳首步和持续助推。
-     * @return 需要跳跃姿态时为 1，未绑定或未请求时为 0
+     * 物理线程查询起跳、空中助推或缓降是否要求升力机构偏转。
+     * @return 需要升力姿态时为 1，未绑定或未请求时为 0
      */
     @QueryBinding("is_jump_drive")
     public double queryIsJumpDrive() {

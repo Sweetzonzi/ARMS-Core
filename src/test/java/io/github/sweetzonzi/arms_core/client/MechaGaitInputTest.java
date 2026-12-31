@@ -6,9 +6,47 @@ import static io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload.B
 import static io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload.BIT_TRY_SPRINT;
 import static io.github.sweetzonzi.arms_core.network.payload.MechaInputPayload.BIT_TRY_WALK;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MechaGaitInputTest {
     private final ARMSClient.GaitInput input = new ARMSClient.GaitInput();
+
+    @Test
+    void crouchAndDescentNeverChooseAGear() {
+        assertEquals(BIT_TRY_CROUCH, input.advance(false, false, false, true));
+        assertEquals(BIT_TRY_CROUCH, input.advance(true, false, false, true));
+        assertEquals(BIT_TRY_SPRINT | BIT_TRY_CROUCH, input.advance(true, false, true, true));
+        assertEquals(BIT_TRY_SPRINT, input.advance(true, false, false, false));
+        assertEquals(BIT_TRY_SPRINT | BIT_TRY_CROUCH, input.advance(true, false, false, true));
+        assertEquals(0, input.advance(false, false, false, false));
+    }
+
+    @Test
+    void jumpDoubleTapConsumesOnlyTheSecondPressAndExpiresAtSevenTicks() {
+        assertFalse(input.pressJump(true));
+        for (int i = 0; i < 6; i++) input.advance(false, false, false, false);
+        assertTrue(input.pressJump(true));
+        assertFalse(input.pressJump(true));
+        for (int i = 0; i < 7; i++) input.advance(false, false, false, false);
+        assertFalse(input.pressJump(true));
+        assertTrue(input.pressJump(true));
+    }
+
+    @Test
+    void jumpDoubleTapCannotCarryAcrossTargetsOrMissingHoverCapability() {
+        assertFalse(input.pressJump(false));
+        assertFalse(input.pressJump(false));
+        assertFalse(input.pressJump(true));
+        input.clear();
+        assertFalse(input.pressJump(true));
+        assertFalse(input.pressJump(false));
+        assertFalse(input.pressJump(true));
+        assertEquals(0, input.advance(true, true, false, false));
+        assertTrue(input.pressJump(true));
+        input.advance(false, false, false, true);
+        assertEquals(BIT_TRY_SPRINT | BIT_TRY_CROUCH, input.advance(true, true, false, true));
+    }
 
     @Test
     void walkIsIndependentOfCrouchAndSurvivesAStop() {
@@ -20,7 +58,7 @@ class MechaGaitInputTest {
         assertEquals(BIT_TRY_WALK, input.advance(true, false, false, false));
         input.toggleWalk();
         assertEquals(0, input.advance(true, false, false, false));
-        assertEquals(BIT_TRY_WALK | BIT_TRY_CROUCH, input.advance(true, false, false, true));
+        assertEquals(BIT_TRY_CROUCH, input.advance(true, false, false, true));
         assertEquals(0, input.advance(true, false, false, false));
     }
 

@@ -20,6 +20,18 @@ public final class ARMSKeyMappings {
     /** 按键绑定分类的翻译键 */
     private static final String CATEGORY = "key.categories." + ARMS.MOD_ID + ".gameplay";
 
+    public static final KeyMapping SPRINT = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".sprint", KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_LEFT_SHIFT, CATEGORY);
+
+    public static final KeyMapping CROUCH = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".crouch", KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_LEFT_CONTROL, CATEGORY);
+
+    public static final KeyMapping JUMP = new KeyMapping(
+            "key." + ARMS.MOD_ID + ".jump", KeyConflictContext.IN_GAME,
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_SPACE, CATEGORY);
+
     /** 闪避 */
     public static final KeyMapping DODGE = new KeyMapping(
             "key." + ARMS.MOD_ID + ".dodge",
@@ -45,22 +57,22 @@ public final class ARMSKeyMappings {
             "key." + ARMS.MOD_ID + ".cycle_locomotion", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G, CATEGORY);
 
-    /** 开启或退出自由悬浮，默认 Y。 */
+    /** 开启或退出自由悬浮，默认 H。 */
     public static final KeyMapping TOGGLE_HOVER = new KeyMapping(
             "key." + ARMS.MOD_ID + ".toggle_hover", KeyConflictContext.IN_GAME,
-            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_Y, CATEGORY);
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_H, CATEGORY);
 
     /** 空中切换航迹跟随飞行，默认 U。 */
     public static final KeyMapping TOGGLE_FLIGHT = new KeyMapping(
             "key." + ARMS.MOD_ID + ".toggle_flight", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_U, CATEGORY);
 
-    /** 后置第三人称换肩，默认 H。 */
+    /** 后置第三人称换肩，默认 Y。 */
     public static final KeyMapping SWAP_SHOULDER = new KeyMapping(
             "key." + ARMS.MOD_ID + ".swap_shoulder", KeyConflictContext.IN_GAME,
-            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_H, CATEGORY);
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_Y, CATEGORY);
 
-    /** 一般模式 ⇄ 战斗模式，默认 Tab。 */
+    /** 探索模式和战斗模式之间切换，默认 Tab。 */
     public static final KeyMapping TOGGLE_OPERATOR_MODE = new KeyMapping(
             "key." + ARMS.MOD_ID + ".toggle_operator_mode", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_TAB, CATEGORY);
@@ -70,7 +82,7 @@ public final class ARMSKeyMappings {
             "key." + ARMS.MOD_ID + ".fire_main", KeyConflictContext.IN_GAME,
             InputConstants.Type.MOUSE, GLFW.GLFW_MOUSE_BUTTON_LEFT, CATEGORY);
 
-    /** 战斗模式 2 号武器槽（副手 / Smart RMB）持续扳机，默认鼠标右键；2 号槽空时右键保持精瞄。 */
+    /** 战斗模式 2 号武器槽（副手）持续扳机，默认鼠标右键。副手槽空闲时按右键切换精瞄。 */
     public static final KeyMapping FIRE_OFFHAND = new KeyMapping(
             "key." + ARMS.MOD_ID + ".fire_offhand", KeyConflictContext.IN_GAME,
             InputConstants.Type.MOUSE, GLFW.GLFW_MOUSE_BUTTON_RIGHT, CATEGORY);
@@ -85,9 +97,12 @@ public final class ARMSKeyMappings {
             "key." + ARMS.MOD_ID + ".fire_secondary_right", KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_E, CATEGORY);
 
-    /** @param event 客户端按键注册事件 */
+    /** @param event 客户端主线程的按键注册事件 */
     @SubscribeEvent
     public static void register(RegisterKeyMappingsEvent event) {
+        event.register(SPRINT);
+        event.register(CROUCH);
+        event.register(JUMP);
         event.register(SWAP_SHOULDER);
         event.register(DODGE);
         event.register(TOGGLE_PRONE);

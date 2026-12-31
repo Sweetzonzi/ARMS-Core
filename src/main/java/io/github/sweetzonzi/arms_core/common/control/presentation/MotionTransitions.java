@@ -27,7 +27,8 @@ final class MotionTransitions {
         // 同批可经历多次起落，只有最终姿态仍允许的过渡可以播放。
         if (v.get(LOCOMOTION_MODE) != LocomotionMode.DRIVE
                 || playing == MotionEvent.JUMP && !(v.get(IS_AIRBORNE) && v.get(AIR_CONFIRMED)
-                        && (v.get(IS_FALLING) || v.get(IS_JUMP_BOOSTING) || v.get(IS_AIR_BOOSTING)))
+                        && (v.get(IS_FALLING) || v.get(IS_JUMP_BOOSTING) || v.get(IS_AIR_BOOSTING)
+                            || v.get(IS_DESCENT_ASSISTING)))
                 || playing == MotionEvent.LAND && !MechaPresentationGraphs.showGround(v)) {
             playing = null;
         }

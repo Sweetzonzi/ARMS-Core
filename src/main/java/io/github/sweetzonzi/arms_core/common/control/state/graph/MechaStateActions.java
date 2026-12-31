@@ -230,6 +230,7 @@ public final class MechaStateActions {
                 IS_GROUNDED, v == Vertical.GROUND,
                 IS_JUMP_BOOSTING, v == Vertical.JUMP_BOOST,
                 IS_AIR_BOOSTING, v == Vertical.AIR_BOOST,
+                IS_DESCENT_ASSISTING, v == Vertical.DESCENT_ASSIST,
                 IS_FALLING, v == Vertical.FALL,
                 IS_GLIDING, v == Vertical.GLIDE,
                 IS_HOVERING, v == Vertical.HOVER,

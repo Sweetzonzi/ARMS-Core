@@ -15,6 +15,8 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import io.github.sweetzonzi.arms_core.common.part.BodyPart;
+import io.github.sweetzonzi.arms_core.util.control.GearResponse;
+import io.github.sweetzonzi.arms_core.util.control.HoverDrive;
 import io.github.sweetzonzi.machine_max.common.control.WrenchAllocator;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyDynamics;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
@@ -47,7 +49,7 @@ final class ThrusterDrive {
     private boolean enabled;
     private boolean rejected;
     private double ux, uz;
-    private final Vector3f linearAssist = new Vector3f(), angularAssist = new Vector3f();
+    private final Vector3f linearAssist = new Vector3f(), angularAssist = new Vector3f(), moment = new Vector3f();
     private double yawTarget, positiveYaw, negativeYaw;
     private double forwardX, forwardZ, sideTarget, brakeTarget;
     private double sideBias, brakeBias;
@@ -103,7 +105,7 @@ final class ThrusterDrive {
         Map<String, Gate> gates = Map.of();
         double start, fixed;
         boolean powered, controlled, canDodge, liftBurn, lifting;
-        int airBoostModes;
+        int airBoostModes, descentModes;
 
         Jet(ThrusterSubsystem device, Map<Either<Double, String>, Gate> bound) {
             this.device = device;
@@ -112,6 +114,10 @@ final class ThrusterDrive {
             for (var mode : LocomotionMode.values()) {
                 var table = new HashMap<>(attr.thrusters().actions());
                 table.putAll(attr.rules(mode).actions());
+                // 按整个动作表继承。显式空表可以关闭本件的缓降资格。
+                if (mode.isGroundMode() && table.containsKey(Vertical.AIR_BOOST.molangName())) {
+                    table.putIfAbsent(Vertical.DESCENT_ASSIST.molangName(), table.get(Vertical.AIR_BOOST.molangName()));
+                }
                 var selected = new HashMap<String, Gate>();
                 table.forEach((action, entries) -> {
                     var source = entries.get(device.name);
@@ -119,9 +125,11 @@ final class ThrusterDrive {
                 });
                 controlled |= !selected.isEmpty();
                 canDodge |= selected.containsKey("dodge");
-                var boost = selected.get(Vertical.AIR_BOOST.molangName());
-                if (mode.isGroundMode() && boost != null && (boost.expression != null || boost.constant > 0)) {
-                    airBoostModes |= mode.bit();
+                if (mode.isGroundMode()) {
+                    var boost = selected.get(Vertical.AIR_BOOST.molangName());
+                    var descent = selected.get(Vertical.DESCENT_ASSIST.molangName());
+                    if (boost != null && (boost.expression != null || boost.constant > 0)) airBoostModes |= mode.bit();
+                    if (descent != null && (descent.expression != null || descent.constant > 0)) descentModes |= mode.bit();
                 }
                 modes.put(mode, Map.copyOf(selected));
             }
@@ -177,14 +185,16 @@ final class ThrusterDrive {
 
     /**
      * 物理线程在状态转移前查询可用喷口的持续推进授权。动态油门随本步选定的垂直状态求值。
-     * @return 可请求空中推进的运动模式位集，无有效装置时为零
+     * @param action 空中推进或缓降
+     * @return 可请求该动作的地面模式位集，无有效装置时为零
      */
-    int airBoostModes() {
+    int liftModes(Vertical action) {
         if (!enabled) return 0;
         int modes = 0;
         for (var jet : jets) {
-            if ((jet.airBoostModes & ~modes) != 0 && jet.device.isActive() && assembly.powered(jet.device.getSubPart())) {
-                modes |= jet.airBoostModes;
+            int candidates = action == Vertical.AIR_BOOST ? jet.airBoostModes : jet.descentModes;
+            if ((candidates & ~modes) != 0 && jet.device.isActive() && assembly.powered(jet.device.getSubPart())) {
+                modes |= candidates;
             }
         }
         return modes;
@@ -254,6 +264,7 @@ final class ThrusterDrive {
      * @param legs 本步已由腿蹬地闪避
      * @param launched 本步主动起跳成功
      * @param boosting 按住跳跃的持续助推窗口
+     * @param descentSpeed 缓降目标落速，m/s，支撑已接住时传零
      * @param dt 物理步长，s
      * @param joint 控制根关节
      * @param pose 动画混合后的根局部位姿
@@ -261,7 +272,7 @@ final class ThrusterDrive {
      * @return 实际闪避成功时为真
      */
     boolean deliver(AssemblyMotion motion, Vector3f velocity, Vector3f deck, WorldDirection move, WorldDirection dodge,
-                    boolean legs, boolean launched, boolean boosting, float dt,
+                    boolean legs, boolean launched, boolean boosting, float descentSpeed, float dt,
                     MechaRootConstraint joint, Transform pose, float speed) {
         double mass = motion.mass();
         double vx = velocity.x - deck.x, vz = velocity.z - deck.z;
@@ -276,7 +287,7 @@ final class ThrusterDrive {
         } else if (enabled && launched) igniteJump();
         var direction = heading.present() ? heading : move;
         yawTarget = 0;
-        if (prepareAllocation(direction.x(), direction.z(), vx, vz, mass, dt, boosting)) {
+        if (prepareAllocation(direction, vx, vz, velocity.y, motion, dt, boosting, descentSpeed)) {
             steer(joint, pose, speed, dt);
             allocator.subtractKnown(0, 0, 0, 0, -yawTarget, 0);
             allocate();
@@ -398,19 +409,36 @@ final class ThrusterDrive {
     }
 
     /**
+     * 物理线程按世界竖直速度求缓降所需的向上推力，与悬浮共用垂速响应时间。
+     * @param vy 质心竖直速度，向上为正，m/s
+     * @param speed 目标落速，正数，m/s
+     * @param mass 连通整机质量，kg
+     * @param gravity 有效重力加速度大小，m/s²
+     * @param dt 正物理步长，s
+     * @return 所需总升力，N，不向下加速，实际出力由可用喷口限制
+     */
+    static double descentLift(double vy, double speed, double mass, double gravity, double dt) {
+        double alpha = GearResponse.alpha(dt, HoverDrive.VERTICAL_RESPONSE_SECONDS);
+        return Math.max(0, mass * (gravity + (-speed - vy) * alpha / dt));
+    }
+
+    /**
      * 物理线程按喷口与意图的夹角给出参考油门。移动时放开纵向，松键时沿相对速度反向制动。
      * 侧向、升力和力矩可以使用各台完整的动作授权，参考为零的喷口同样能参与纠偏。
      *
-     * @param dx 水平单位意图的世界 X 分量，无输入时为零
-     * @param dz 水平单位意图的世界 Z 分量，无输入时为零
+     * @param direction 世界水平意图，静止时使用零向量
      * @param vx 起步后的相对速度 X，m/s
      * @param vz 起步后的相对速度 Z，m/s
-     * @param mass 整机质量，kg
+     * @param vy 世界竖直速度，m/s
+     * @param motion 本步整机运动与有效重力
      * @param dt 正物理步长，s
      * @param boosting 是否处于按住跳跃的持续助推窗口
+     * @param descentSpeed 目标落速，m/s，已接地时为零
      * @return 本步有可调喷口时为真
      */
-    private boolean prepareAllocation(double dx, double dz, double vx, double vz, double mass, double dt, boolean boosting) {
+    private boolean prepareAllocation(WorldDirection direction, double vx, double vz, double vy, AssemblyMotion motion,
+                                      double dt, boolean boosting, double descentSpeed) {
+        double dx = direction.x(), dz = direction.z(), mass = motion.mass();
         boolean braking = dx == 0 && dz == 0;
         double speed = braking ? Math.hypot(vx, vz) : 0;
         if (braking) {
@@ -423,11 +451,15 @@ final class ThrusterDrive {
         boolean adjustable = false;
         String gait = variables.get(GAIT).molangName();
         Vertical state = variables.get(VERTICAL);
-        boolean airBoost = state == Vertical.AIR_BOOST && variables.get(IS_AIRBORNE) && !variables.get(IS_DODGING);
+        boolean airborne = variables.get(IS_AIRBORNE) && !variables.get(IS_DODGING);
+        boolean airBoost = state == Vertical.AIR_BOOST && airborne;
+        boolean descent = state == Vertical.DESCENT_ASSIST && airborne && !boosting && descentSpeed > 0 && vy < 0;
         if (boosting) state = Vertical.JUMP_BOOST;
-        else if (state == Vertical.JUMP_BOOST || state == Vertical.AIR_BOOST && !airBoost) state = Vertical.FALL;
+        else if (state == Vertical.JUMP_BOOST || state == Vertical.AIR_BOOST && !airBoost
+                || state == Vertical.DESCENT_ASSIST && !descent) state = Vertical.FALL;
         String vertical = state.molangName();
-        boolean lifting = boosting || airBoost;
+        boolean lifting = boosting || airBoost || descent;
+        double demand = descent ? descentLift(vy, descentSpeed, mass, motion.verticalGravity(), dt) : 0;
 
         // 以意图为局部 +Z，竖直为 +Y。力与力臂一起旋转，屏蔽纵向误差时仍保留完整力矩。
         double side = braking ? 0 : vx * dz - vz * dx;
@@ -455,11 +487,12 @@ final class ThrusterDrive {
             double rx = r.x * dz - r.z * dx, rz = r.x * dx + r.z * dz;
             if (j.fixed > 0) {
                 double fixed = j.fixed / dt;
-                allocator.subtractKnown(ax * fixed, a.y * fixed, az * fixed,
+                // 起跳续燃保留竖直分量，其余固定燃烧的竖直分量由配平抵消。
+                if (descent && j.liftBurn) demand -= fixed * a.y;
+                allocator.subtractKnown(ax * fixed, 0, az * fixed,
                         (r.y * az - rz * a.y) * fixed, (rz * ax - rx * az) * fixed,
                         (rx * a.y - r.y * ax) * fixed);
                 fixedBrake += az * fixed;
-                lift += fixed * a.y;
             }
             if (thrust <= 0) {
                 allocator.disable(i).preferred(i, 0);
@@ -494,14 +527,15 @@ final class ThrusterDrive {
             }
         }
         if (!adjustable) return false;
+        if (descent) lift = Math.clamp(demand, 0, lift);
         allocator.subtractKnown(0, -lift, -brake, 0, 0, 0);
         if (!braking) sideTarget = limitSideDemand(allocator.problem(), sideTarget, dt);
         return true;
     }
 
     /**
-     * 物理线程联合求解航迹系三轴力和世界系三轴力矩。沿程需求来自参考油门的推力投影。
-     * 固定燃烧按实际作用点计入，交付后由素体提供受限的姿态力矩。
+     * 物理线程联合求解航迹系三轴力和世界系三轴力矩。参考油门先投影到实际机头轴，再合成航迹系需求。
+     * 固定燃烧按实际作用点计入，按实发冲量补偿航迹法平面偏载和姿态误差。
      * @param flight 素体飞控，缺失时收油
      * @param step 当前整机动力学，未就绪时只完成设备结算
      */
@@ -515,7 +549,7 @@ final class ThrusterDrive {
         var torque = flight.torque;
         var side = flight.side;
         var normal = flight.normal;
-        allocator.target(flight.force.dot(side), flight.force.dot(normal), 0, torque.x, torque.y, torque.z)
+        allocator.target(0, 0, 0, torque.x, torque.y, torque.z)
                 .activeRow(1, true).activeRow(2, true)
                 .rowScale(2, 1 + Math.abs(flight.drive.dot(flight.track)));
         for (int row = 3; row < 6; row++) {
@@ -523,7 +557,7 @@ final class ThrusterDrive {
             if (scale > 0) allocator.rowScale(row, scale);
         }
         // 按本步驾驶请求在航迹上的投影提高沿程任务权重，配平不能调用反向主推。
-        double along = 0;
+        double axial = 0;
         boolean thrusting = flight.drive.lengthSquared() > 0;
         boolean adjustable = false;
         String gait = variables.get(GAIT).molangName();
@@ -540,34 +574,41 @@ final class ThrusterDrive {
             double known = jet.device.knownImpulse() / step.seconds();
             allocator.subtractKnown(known * x, known * y, known * z, known * angularAssist.x,
                     known * angularAssist.y, known * angularAssist.z);
-            if (max <= 0) {
+            if (max <= 0 || !thrusting) {
                 jet.device.cutThrottleForStep();
                 continue;
             }
             double thrust = jet.device.availableThrust();
-            if (!thrusting || thrust <= 0 || !flight.permits(jet.axis)) {
+            if (thrust <= 0 || !flight.permits(jet.axis)) {
                 jet.device.setThrottleForStep(0);
                 continue;
             }
             double preferred = max * Math.clamp(2 * jet.axis.dot(flight.drive) - 1, 0, 1);
-            along += preferred * thrust * z;
+            axial += preferred * thrust * jet.axis.dot(flight.nose);
             allocator.wrench(i, x * thrust, y * thrust, z * thrust, angularAssist.x * thrust,
                     angularAssist.y * thrust, angularAssist.z * thrust).limits(i, 0, max).preferred(i, preferred);
             adjustable = true;
         }
+        float along = flight.demand((float) axial);
         if (adjustable) {
-            allocator.problem().target()[2] += along;
+            var target = allocator.problem().target();
+            target[0] += flight.force.dot(side);
+            target[1] += flight.force.dot(normal);
+            target[2] += along;
             allocate();
         }
         allocator.rowScale(2, 1).activeRow(3, false).activeRow(5, false);
         controller.settlePhysicsPower();
         angularAssist.zero();
+        linearAssist.zero();
         for (Jet jet : jets) {
             if (!jet.controlled) continue;
             float impulse = (float) jet.device.deliveredImpulse();
-            if (impulse > 0) angularAssist.addLocal(jet.arm.cross(jet.axis, linearAssist).multLocal(impulse));
+            if (impulse <= 0) continue;
+            linearAssist.addLocal(moment.set(jet.axis).multLocal(impulse));
+            angularAssist.addLocal(jet.arm.cross(jet.axis, moment).multLocal(impulse));
         }
-        flight.assist(step, angularAssist);
+        flight.assist(step, linearAssist, angularAssist);
     }
 
     /** 物理线程联合求解当前启用的力与力矩行，向设备写入本步油门。 */

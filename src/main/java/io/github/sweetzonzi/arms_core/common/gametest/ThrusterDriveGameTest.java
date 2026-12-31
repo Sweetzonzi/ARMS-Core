@@ -492,6 +492,134 @@ public final class ThrusterDriveGameTest {
     }
 
     /**
+     * 主线程安排白闪下落，物理线程逐步施加重力冲量，检查折叠喷口限速、松键和失能。
+     * @param helper 当前空中测试场景
+     */
+    @GameTest(template = "empty_platform", batch = "armsThruster", timeoutTicks = 300)
+    public static void controlledDescent(GameTestHelper helper) {
+        scenario(helper, 420, false, core -> {
+            var parts = core.getTopology().nodes().stream().flatMap(p -> p.subParts.values().stream())
+                    .map(p -> p.body).filter(PhysicsRigidBody::isDynamic).toList();
+            var jets = core.getSubsystemController().getThrusters().stream()
+                    .filter(j -> j.name.endsWith("_fold")).toList();
+            var control = core.getMechaControl();
+            var down = MechaConditionSnapshot.builder().tryCrouch(true).build();
+            float target = core.getControlAttr().locomotion().descentAssistSpeed();
+            var impulse = new Vector3f();
+            for (var part : parts) part.applyCentralImpulse(impulse.set(0, -2 * target * part.getMass(), 0));
+            // 逻辑树读取上一步的质心速度，先让无输入的控制器采样外部冲量。
+            core.prePhysicsTick(STEP_SECONDS);
+            if (control.snapshotLogicState().vertical() != Vertical.FALL || core.getBody().getLinearVelocity(null).y >= -target)
+                throw new AssertionError("缓降测试需要超过目标落速的自由落体");
+            core.writeConditionSnapshot(down);
+            for (int i = 0; i < 160; i++) {
+                core.prePhysicsTick(STEP_SECONDS);
+                if (control.snapshotLogicState().vertical() != Vertical.DESCENT_ASSIST
+                        || control.getCurrentLocomotionMode() != LocomotionMode.WALK)
+                    throw new AssertionError("下落时应在步行模式缓降，步数 " + i + "，垂直状态 " + control.snapshotLogicState().vertical());
+                if (jets.stream().noneMatch(j -> j.deliveredImpulse() > 0) || jets.stream().anyMatch(ThrusterDriveGameTest::fired))
+                    throw new AssertionError("缓降需要折叠喷口的持续推力，禁止点火");
+                for (var part : parts) {
+                    part.applyCentralImpulse(part.getGravity(impulse).multLocal((float) (part.getMass() * STEP_SECONDS)));
+                }
+            }
+            double momentum = 0, mass = 0;
+            for (var part : parts) {
+                momentum += part.getLinearVelocity(impulse).y * part.getMass();
+                mass += part.getMass();
+            }
+            if (Math.abs(momentum / mass + target) > .05)
+                throw new AssertionError("缓降竖直动量未收敛到目标 " + momentum / mass + " m/s");
+            core.writeConditionSnapshot(MechaConditionSnapshot.EMPTY);
+            core.prePhysicsTick(STEP_SECONDS);
+            if (control.snapshotLogicState().vertical() != Vertical.FALL || jets.stream().anyMatch(j -> j.deliveredImpulse() > 0))
+                throw new AssertionError("松开下降键应恢复自由落体");
+            core.writeConditionSnapshot(down);
+            core.postEvent(MechaEvent.TOGGLE_FLY);
+            core.prePhysicsTick(STEP_SECONDS);
+            if (control.snapshotLogicState().vertical() != Vertical.HOVER)
+                throw new AssertionError("悬浮时下降应交给悬浮驱动");
+            core.postEvent(MechaEvent.TOGGLE_FLY);
+            core.prePhysicsTick(STEP_SECONDS);
+            core.prePhysicsTick(STEP_SECONDS);
+            if (control.snapshotLogicState().vertical() != Vertical.DESCENT_ASSIST)
+                throw new AssertionError("按住下降键离开悬浮后应在空中接续缓降");
+            jets.forEach(j -> j.setActive(false));
+            core.prePhysicsTick(STEP_SECONDS);
+            if (control.snapshotLogicState().vertical() != Vertical.FALL)
+                throw new AssertionError("失去升力喷口时不能请求缓降");
+        });
+    }
+
+    /**
+     * 主线程安排松油滑翔，物理线程按整机重量检查模式切入、持续及退出当步的补偿冲量。
+     * 场景手动调用求解前回调，未进行重力积分，质心动量变化只包含控制器交付量。
+     * @param helper 当前测试场景
+     */
+    @GameTest(template = "empty_platform", batch = "armsThruster", timeoutTicks = 300)
+    public static void flightGravity(GameTestHelper helper) {
+        scenario(helper, 370, false, core -> {
+            var body = core.getBody();
+            var control = core.getMechaControl();
+            var parts = core.getTopology().nodes().stream().flatMap(p -> p.subParts.values().stream())
+                    .map(p -> p.body).filter(PhysicsRigidBody::isDynamic).toList();
+            var gravity = parts.stream().map(p -> p.getGravity(null)).toList();
+            double weight = parts.stream().mapToDouble(p -> -p.getGravity(null).y * p.getMass()).sum();
+            float scale = core.getControlAttr().locomotion().flight().orElseThrow().gravityScale();
+            core.writeConditionSnapshot(MechaConditionSnapshot.builder().flightView(new Vec3(0, 0, 1)).build());
+            core.postEvent(MechaEvent.TOGGLE_FLIGHT);
+            for (int i = 0; i < 5; i++) {
+                boolean flying = i < 4;
+                if (!flying) core.postEvent(MechaEvent.TOGGLE_FLIGHT);
+                float before = body.getLinearVelocity(null).y;
+                core.prePhysicsTick(STEP_SECONDS);
+                if ((control.getCurrentLocomotionMode() == LocomotionMode.FLIGHT) != flying)
+                    throw new AssertionError("飞行切换必须在当步生效");
+                if (core.getSubsystemController().getThrusters().stream().anyMatch(j -> j.deliveredImpulse() > 0))
+                    throw new AssertionError("松油滑翔不得调用喷口补偿重力");
+                double actual = (body.getLinearVelocity(null).y - before) * body.getControllerMass();
+                double expected = flying ? weight * (1 - scale) * STEP_SECONDS : 0;
+                if (Math.abs(actual - expected) > 1e-4)
+                    throw new AssertionError("整机重力补偿冲量 " + actual + "，预期 " + expected);
+                for (int j = 0; j < parts.size(); j++) {
+                    if (!gravity.get(j).equals(parts.get(j).getGravity(null)))
+                        throw new AssertionError("重力补偿必须保留各刚体的重力属性");
+                }
+            }
+        });
+    }
+
+    /**
+     * 主线程准备直线飞行，物理线程给整机施加持续的横向与竖向偏载，检查质心航迹能否恢复。
+     * @param helper 当前测试场景
+     */
+    @GameTest(template = "empty_platform", batch = "armsThruster", timeoutTicks = 300)
+    public static void flightTrim(GameTestHelper helper) {
+        scenario(helper, 395, false, core -> {
+            var front = new WorldDirection(0, 1);
+            core.writeConditionSnapshot(MechaConditionSnapshot.builder().moveWorld(front).facingWorld(front)
+                    .flightView(new Vec3(0, 0, 1)).build());
+            core.postEvent(MechaEvent.TOGGLE_FLIGHT);
+            int deploy = (int) Math.ceil(core.getControlAttr().locomotion().hoverDeploymentTime() / STEP_SECONDS);
+            for (int i = 0; i <= deploy; i++) stepFlight(core);
+            var bodies = core.getTopology().nodes().stream().flatMap(p -> p.subParts.values().stream())
+                    .map(p -> p.body).filter(PhysicsRigidBody::isDynamic).toList();
+            var impulse = new Vector3f();
+            for (int i = 0; i < 200; i++) {
+                stepFlight(core);
+                for (var body : bodies) {
+                    body.applyCentralImpulse(impulse.set(2, -3, 0).multLocal((float) (body.getMass() * STEP_SECONDS)));
+                }
+            }
+            // 汇总各刚体动量，排除关节内力对单个部件的影响。
+            var momentum = new Vector3f();
+            for (var body : bodies) momentum.addLocal(body.getLinearVelocity(impulse).multLocal(body.getMass()));
+            if (!(momentum.z > 0) || Math.hypot(momentum.x, momentum.y) > core.getBody().getControllerMass() * .1)
+                throw new AssertionError("持续偏载下应保持前推并消除航迹偏差 " + momentum);
+        });
+    }
+
+    /**
      * 服务端主线程安排空中交接，物理线程验证模式、作动量和喷口出力。
      * @param helper 本次测试的场景与完成条件
      */
@@ -505,14 +633,14 @@ public final class ThrusterDriveGameTest {
                     .flightView(new Vec3(0, 0, 1)).build();
             core.writeConditionSnapshot(forward);
             core.postEvent(MechaEvent.TOGGLE_FLIGHT);
-            core.prePhysicsTick(STEP_SECONDS);
+            stepFlight(core);
             if (control.getCurrentLocomotionMode() != LocomotionMode.FLIGHT
                     || control.snapshotLogicState().vertical() != Vertical.FLY)
                 throw new AssertionError("飞行接管与空中动作应在同一物理步生效");
             int deploy = (int) Math.ceil(core.getControlAttr().locomotion().hoverDeploymentTime() / STEP_SECONDS);
             boolean open = false;
             for (int i = 0; i <= deploy + 2; i++) {
-                core.prePhysicsTick(STEP_SECONDS);
+                stepFlight(core);
                 float extension = control.snapshotLogicState().hoverDeployment();
                 for (var jet : jets) {
                     if (jet.deliveredImpulse() <= 0) continue;
@@ -525,11 +653,18 @@ public final class ThrusterDriveGameTest {
             }
             if (!open) throw new AssertionError("飞行前推应调度已展开的主推");
             core.writeConditionSnapshot(forward.toBuilder().flightView(new Vec3(-1, 0, 1)).build());
-            core.prePhysicsTick(STEP_SECONDS);
+            stepFlight(core);
             var turn = control.snapshotLogicState().flightInput();
             if (!(turn.getY() > 0 && turn.getZ() > 0)) throw new AssertionError("向右转弯时应请求右偏航和右滚转");
+            core.writeConditionSnapshot(forward.toBuilder().moveWorld(WorldDirection.NONE)
+                    .flightView(new Vec3(-1, 0, 1)).build());
+            stepFlight(core);
+            if (jets.stream().anyMatch(jet -> jet.deliveredImpulse() > 0))
+                throw new AssertionError("前推转滑翔的当步必须释放连续推力");
+            if (control.snapshotLogicState().flightInput().getY() <= 0)
+                throw new AssertionError("跟随视线滑翔时机头应继续响应转向");
             core.writeConditionSnapshot(forward.toBuilder().moveWorld(new WorldDirection(0, -1)).build());
-            for (int i = 0; i < 100; i++) core.prePhysicsTick(STEP_SECONDS);
+            for (int i = 0; i < 100; i++) stepFlight(core);
             double along = 0;
             var axis = new Vector3f();
             // 此处没有引擎积分，打开动力学采样窗口读取同一姿态的轴线及最近一次交付量。
@@ -545,10 +680,26 @@ public final class ThrusterDriveGameTest {
             }
             if (!(along < 0)) throw new AssertionError("反推时合冲量应朝后，实际纵向冲量 " + along);
             core.postEvent(MechaEvent.TOGGLE_FLY);
-            core.prePhysicsTick(STEP_SECONDS);
+            stepFlight(core);
             var state = control.snapshotLogicState();
             if (state.vertical() != Vertical.HOVER || state.hoverDeployment() != 1 || state.flightInput().getZ() != 0)
                 throw new AssertionError("悬浮接管时应维持展开状态并释放飞行舵量");
         });
+    }
+
+    /**
+     * 物理线程在手动连续驱动飞控的场景中积分各刚体重力，平衡每步控制器交付的支撑冲量。
+     * @param core 本次空中试验的机体
+     */
+    private static void stepFlight(ArmsCore core) {
+        core.prePhysicsTick(STEP_SECONDS);
+        var impulse = new Vector3f();
+        for (var part : core.getTopology().nodes()) {
+            for (var sub : part.subParts.values()) {
+                var body = sub.body;
+                if (!body.isDynamic()) continue;
+                body.applyCentralImpulse(body.getGravity(impulse).multLocal((float) (body.getMass() * STEP_SECONDS)));
+            }
+        }
     }
 }

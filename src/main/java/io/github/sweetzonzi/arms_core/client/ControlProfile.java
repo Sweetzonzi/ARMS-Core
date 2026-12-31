@@ -20,9 +20,16 @@ record ControlProfile(Movement movement, @Nullable Facing facing) {
         if (movement == Movement.BODY && facing == Facing.MOVEMENT) facing = Facing.VIEW;
     }
 
+    /**
+     * 客户端主线程生成操控默认值。飞行时收油也可用视线转动机头。
+     * @param mode 驱动模式
+     * @param pose 持枪姿态
+     * @return 对应模式与持枪姿态的初始偏好
+     */
     static ControlProfile defaults(LocomotionMode mode, CombatPose pose) {
         if (mode == LocomotionMode.DRIVE) return new ControlProfile(Movement.CAMERA, null);
-        return new ControlProfile(Movement.CAMERA, pose == CombatPose.AIM ? Facing.VIEW : Facing.MOVEMENT);
+        boolean followView = mode == LocomotionMode.FLIGHT || pose == CombatPose.AIM;
+        return new ControlProfile(Movement.CAMERA, followView ? Facing.VIEW : Facing.MOVEMENT);
     }
 
     float movementYaw(float cameraYaw, float bodyYaw) {

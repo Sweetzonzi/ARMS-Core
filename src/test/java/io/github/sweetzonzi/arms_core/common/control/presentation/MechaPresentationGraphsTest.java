@@ -301,6 +301,10 @@ class MechaPresentationGraphsTest {
         machine.progress(DT);
         assertEquals("fall", nodeOf(machine), "空中持续推进保留空中姿势");
 
+        setVertical(Vertical.DESCENT_ASSIST);
+        machine.progress(DT);
+        assertEquals("fall", nodeOf(machine), "缓降使用空中姿势");
+
         setVertical(Vertical.GLIDE);
         machine.progress(DT);
         assertEquals("glide", nodeOf(machine));

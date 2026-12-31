@@ -14,6 +14,21 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 素体解码约束：允许闭环、拒绝占点冲突与不可达成员、旧字段剥离与度/弧度换算。 */
 class ArmsFrameTest {
     @Test
+    void descentAssistUsesAPositiveTargetAndRoundTrips() {
+        var codec = ArmsFrame.Locomotion.CODEC;
+        var json = JsonParser.parseString("{}").getAsJsonObject();
+        assertEquals(4f, codec.parse(JsonOps.INSTANCE, json).getOrThrow().descentAssistSpeed());
+        json.addProperty("descent_assist_speed", 2.5f);
+        var custom = codec.parse(JsonOps.INSTANCE, json).getOrThrow();
+        assertEquals(2.5f, custom.descentAssistSpeed());
+        assertEquals(json, codec.encodeStart(JsonOps.INSTANCE, custom).getOrThrow());
+        for (float speed : new float[]{0, -1, Float.POSITIVE_INFINITY, Float.NaN}) {
+            json.addProperty("descent_assist_speed", speed);
+            assertTrue(codec.parse(JsonOps.INSTANCE, json).isError());
+        }
+    }
+
+    @Test
     void eyeRejectsBlankOrIncompletePair() {
         var json = JsonParser.parseString("""
                 {"eye":{"sub_part":"head","locator":"viewpoint"}}

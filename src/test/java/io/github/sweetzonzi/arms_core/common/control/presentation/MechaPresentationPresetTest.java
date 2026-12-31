@@ -95,7 +95,8 @@ class MechaPresentationPresetTest {
 
         var verticalFlags = Map.of(
                 Vertical.GROUND, IS_GROUNDED, Vertical.JUMP_BOOST, IS_JUMP_BOOSTING,
-                Vertical.AIR_BOOST, IS_AIR_BOOSTING, Vertical.FALL, IS_FALLING, Vertical.GLIDE, IS_GLIDING,
+                Vertical.AIR_BOOST, IS_AIR_BOOSTING, Vertical.DESCENT_ASSIST, IS_DESCENT_ASSISTING,
+                Vertical.FALL, IS_FALLING, Vertical.GLIDE, IS_GLIDING,
                 Vertical.HOVER, IS_HOVERING, Vertical.FLY, IS_FLYING);
         for (Vertical vertical : Vertical.values()) {
             var vars = new StateVariableContainer();

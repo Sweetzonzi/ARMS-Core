@@ -863,8 +863,10 @@ public class MechaCharacter extends PhysicsRigidBody {
                 float throttle = wheelInput.enabled ? wheelInput.throttle : 0;
                 intent = new WorldDirection(wheelInput.forward.x * throttle, wheelInput.forward.z * throttle);
             }
+            // 垂直状态取自上步接触，本步支撑命中时立即收起缓降推力。
+            float descentSpeed = grounded ? 0 : controlAttr.locomotion().descentAssistSpeed();
             if (thrusters.deliver(motion, velocity, departureDeck, intent, dodgeRequest,
-                    legDodge, launched, isBoosting(), dt, joint, pose, getHSpeed())) confirmDodge();
+                    legDodge, launched, isBoosting(), descentSpeed, dt, joint, pose, getHSpeed())) confirmDodge();
         } else if (legDodge) confirmDodge();
         // 腿和喷口共用本步的蹬伸窗口，交付后再扣时，避免交接空中推进时中断一帧。
         if (handleJump && isBoosting()) jumpBoostRemainingS -= dt;

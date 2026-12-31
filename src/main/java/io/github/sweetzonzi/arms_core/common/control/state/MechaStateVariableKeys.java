@@ -186,6 +186,10 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Boolean> IS_AIR_BOOSTING =
             key("arms_core:is_air_boosting", false);
 
+    /** 垂直状态为受控缓降。 */
+    public static final StateVariableKey<Boolean> IS_DESCENT_ASSISTING =
+            key("arms_core:is_descent_assisting", false);
+
     /** 自然摔落 — 空中无推力阶段（上升与下落统一） */
     public static final StateVariableKey<Boolean> IS_FALLING =
             key("arms_core:is_falling", false);
@@ -262,7 +266,7 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Boolean> TRY_WALK =
             key("arms_core:try_walk", false);
 
-    /** 蹲伏请求（连续量）：驱动 posture stand ↔ crouch；姿态图决定能不能蹲 */
+    /** 地面模式的蹲伏请求。下降键持续按到落地时，松开后才能蹲伏。 */
     public static final StateVariableKey<Boolean> TRY_CROUCH =
             key("arms_core:try_crouch", false);
 
@@ -278,7 +282,11 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Integer> AIR_BOOST_REQUEST =
             key("arms_core:air_boost_request", 0);
 
-    /** 跳跃机构的动画目标。起跳是否成功由物理求解决定。 */
+    /** 本步按住下降且有可用缓降喷口的地面模式位集。 */
+    public static final StateVariableKey<Integer> DESCENT_ASSIST_REQUEST =
+            key("arms_core:descent_assist_request", 0);
+
+    /** 升力机构的动画目标。起跳、持续爬升和缓降共用向下喷射的姿态。 */
     public static final StateVariableKey<Boolean> JUMP_DRIVE =
             key("arms_core:jump_drive", false);
 

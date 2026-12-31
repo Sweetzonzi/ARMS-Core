@@ -383,6 +383,58 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
     }
 
     @Test
+    void descentRequiresFallingAndYieldsToBoostAndTouchdown() {
+        variables.set(DESCENT_ASSIST_REQUEST, LocomotionMode.WALK.bit());
+        enterPosture(Posture.AIR);
+        variables.set(StateVariableKeys.VERTICAL_SPEED, 1f);
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.IDLE, Vertical.FALL);
+        variables.set(StateVariableKeys.VERTICAL_SPEED, -6f);
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.IDLE, Vertical.DESCENT_ASSIST);
+        assertOneHotConsistency();
+        variables.set(AIR_BOOST_REQUEST, LocomotionMode.WALK.bit());
+        progress(2);
+        assertState(Posture.AIR, Gait.IDLE, Vertical.AIR_BOOST);
+        variables.set(AIR_BOOST_REQUEST, 0);
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.IDLE, Vertical.DESCENT_ASSIST);
+        setEnvironment(true, false, false);
+        machine.progress(TEST_DT);
+        assertState(Posture.STAND, Gait.IDLE, Vertical.GROUND);
+        assertOneHotConsistency();
+    }
+
+    @Test
+    void descentResumesAfterDodgeAndHonorsTheActiveModeAndHover() {
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit()
+                | LocomotionMode.HOVER.bit());
+        variables.set(DESCENT_ASSIST_REQUEST, LocomotionMode.DRIVE.bit());
+        enterPosture(Posture.AIR);
+        variables.set(StateVariableKeys.VERTICAL_SPEED, -8f);
+        machine.progress(TEST_DT);
+        assertEquals(Vertical.FALL, variables.get(VERTICAL));
+        variables.set(EVENT_TOGGLE_DRIVE, true);
+        machine.progress(TEST_DT);
+        variables.set(EVENT_TOGGLE_DRIVE, false);
+        assertEquals(Vertical.DESCENT_ASSIST, variables.get(VERTICAL));
+        machine.broadcastEvent("dodge");
+        machine.progress(TEST_DT);
+        assertState(Posture.AIR, Gait.DODGE, Vertical.FALL);
+        progress(20);
+        assertEquals(Vertical.DESCENT_ASSIST, variables.get(VERTICAL));
+        variables.set(DESCENT_ASSIST_REQUEST, 0);
+        machine.progress(TEST_DT);
+        assertEquals(Vertical.FALL, variables.get(VERTICAL));
+        variables.set(DESCENT_ASSIST_REQUEST, LocomotionMode.DRIVE.bit());
+        machine.progress(TEST_DT);
+        variables.set(EVENT_TOGGLE_FLY, true);
+        machine.progress(TEST_DT);
+        assertEquals(Vertical.HOVER, variables.get(VERTICAL));
+        assertOneHotConsistency();
+    }
+
+    @Test
     void airBoostHonorsTargetModeAuthorityHoverAndStun() {
         variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit()
                 | LocomotionMode.HOVER.bit());

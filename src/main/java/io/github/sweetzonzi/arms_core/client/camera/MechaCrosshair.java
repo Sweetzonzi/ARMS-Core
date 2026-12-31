@@ -20,7 +20,7 @@ import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 
 /**
- * 一般模式用大环表示观察方向，第三人称小环投影眼位射线的首个命中点。
+ * 探索模式第一人称使用原版准星，后置第三人称的大环表示观察方向，小环投影眼位射线的首个命中点。
  * 战斗模式用固定的中心点和横线表示瞄准意图，小环表示各管指向，短刻和亮度表示槽位与对准状态。
  */
 @EventBusSubscriber(modid = ARMS.MOD_ID, value = Dist.CLIENT)
@@ -51,11 +51,10 @@ public final class MechaCrosshair {
             WEAPONS.renderWithCenterMark(gui, core.getControllerSubsystem());
             return;
         }
-        if (firstPerson && !ARMSClient.isAiming(core)) return;
+        if (firstPerson) return;
         float x = gui.guiWidth() * .5f;
         float y = gui.guiHeight() * .5f;
         WeaponReticles.drawRing(gui, x, y, WeaponReticles.TARGET_SIZE);
-        if (firstPerson) return;
         var point = MechaPicker.eyeHit();
         if (point == null) return;
         float[] offset = ScreenProjectionUtil.worldToScreenOffset(point, mc.gameRenderer.getMainCamera(),

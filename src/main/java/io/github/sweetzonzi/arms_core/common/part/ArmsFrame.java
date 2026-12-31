@@ -146,9 +146,12 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         }
     }
 
-    /** 素体的飞行载荷上限（标准重力倍数）、攻角与侧滑包线（度），基础姿态力矩（N·m）与角速度（rad/s）。 */
+    /**
+     * 素体的飞行载荷上限（标准重力倍数）、攻角与侧滑包线（度），基础姿态力矩（N·m）与角速度（rad/s）。
+     * @param gravityScale 飞行全程保留的整机重力比例，0 表示完全抵消，1 表示完整重力
+     */
     public record Flight(float maxLoadG, float maxAoa, float maxSideslip, float steeringTorque, float steeringSpeed,
-                         List<StateTransition> transitions) {
+                         float gravityScale, List<StateTransition> transitions) {
         public Flight {
             transitions = List.copyOf(transitions);
         }
@@ -159,15 +162,20 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
                 Codec.floatRange(0f, 90f).optionalFieldOf("max_sideslip", 25f).forGetter(Flight::maxSideslip),
                 Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("steering_torque", 500f).forGetter(Flight::steeringTorque),
                 AngularRateCodec.RADIANS_PER_SECOND.optionalFieldOf("steering_speed", (float) Math.PI).forGetter(Flight::steeringSpeed),
+                Codec.floatRange(0f, 1f).optionalFieldOf("gravity_scale", 1f).forGetter(Flight::gravityScale),
                 TransitionCodec.forMode(LocomotionMode.FLIGHT).forGetter(Flight::transitions)
         ).apply(i, Flight::new)).validate(f -> Float.isFinite(f.steeringSpeed) && f.steeringSpeed >= 0
                 ? DataResult.success(f) : DataResult.error(() -> "flight.steering_speed 需要有限非负值"));
     }
 
-    /** 按模式组织行动控制参数和可选出边。配置转移不会授予部件能力。 */
+    /**
+     * 按模式组织行动控制参数和可选出边。配置转移不会授予部件能力。
+     * @param descentAssistSpeed 喷口缓降的目标落速，单位 m/s，正数
+     */
     public record Locomotion(Mode walk, DriveMode drive, Mode slide,
                              List<StateTransition> skim, List<StateTransition> hover,
-                             float hoverDeploymentTime, Optional<Flight> flight) {
+                             float hoverDeploymentTime, Optional<Flight> flight, float descentAssistSpeed) {
+        private static final float DEFAULT_DESCENT_SPEED = 4f;
         public static final Locomotion DEFAULT = new Locomotion(Mode.DEFAULT, DriveMode.DEFAULT);
         public static final Codec<Locomotion> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 Mode.CODEC.optionalFieldOf("walk", Mode.DEFAULT).forGetter(Locomotion::walk),
@@ -177,12 +185,14 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
                 TransitionCodec.forMode(LocomotionMode.HOVER).codec().optionalFieldOf("hover", List.of()).forGetter(Locomotion::hover),
                 Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("hover_deployment_time", 0f)
                         .forGetter(Locomotion::hoverDeploymentTime),
-                Flight.CODEC.optionalFieldOf("flight").forGetter(Locomotion::flight)
+                Flight.CODEC.optionalFieldOf("flight").forGetter(Locomotion::flight),
+                Codec.floatRange(Float.MIN_VALUE, Float.MAX_VALUE).optionalFieldOf("descent_assist_speed", DEFAULT_DESCENT_SPEED)
+                        .forGetter(Locomotion::descentAssistSpeed)
         ).apply(instance, Locomotion::new));
 
         public Locomotion(Mode walk, DriveMode drive, Mode slide, List<StateTransition> skim,
                           List<StateTransition> hover, float hoverDeploymentTime) {
-            this(walk, drive, slide, skim, hover, hoverDeploymentTime, Optional.empty());
+            this(walk, drive, slide, skim, hover, hoverDeploymentTime, Optional.empty(), DEFAULT_DESCENT_SPEED);
         }
 
         public Locomotion(Mode walk, DriveMode drive, List<StateTransition> skim, List<StateTransition> hover) {

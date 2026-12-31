@@ -4,8 +4,28 @@ import io.github.sweetzonzi.machine_max.common.control.WrenchAllocator;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ThrusterDriveTest {
+    @Test
+    void descentDoesNotForceADiveAndTracksTheRequestedSpeedWithinAvailableLift() {
+        double mass = 80, gravity = 9.81, dt = .01;
+        assertEquals(0, ThrusterDrive.descentLift(-1, 4, mass, gravity, dt));
+        assertEquals(mass * gravity, ThrusterDrive.descentLift(-4, 4, mass, gravity, dt), 1e-8);
+        for (double target : new double[]{2.5, 4}) {
+            double falling = -15, weak = falling;
+            for (int i = 0; i < 300; i++) {
+                double lift = ThrusterDrive.descentLift(falling, target, mass, gravity, dt);
+                falling += (Math.min(lift, 2 * mass * gravity) / mass - gravity) * dt;
+                assertTrue(falling <= -target + 1e-8);
+                double limited = ThrusterDrive.descentLift(weak, target, mass, gravity, dt);
+                weak += (Math.min(limited, .8 * mass * gravity) / mass - gravity) * dt;
+            }
+            assertEquals(-target, falling, 1e-4);
+            assertTrue(weak < -15);
+        }
+    }
+
     /** 纯计算验证两侧对称、同向饱和和弱侧预算，适用于力和力矩。 */
     @Test
     void assistOnlySuppliesTheWeakerDirectionWithinItsBudget() {

@@ -25,6 +25,9 @@ public enum Vertical {
     /** 按住跳跃键调用喷口持续爬升，松开后保留竖直速度。 */
     AIR_BOOST("air_boost"),
 
+    /** 下落时用持续推力限制落速，水平移动仍由当前地面模式控制。 */
+    DESCENT_ASSIST("descent_assist"),
+
     /** 自然摔落 — 无动力的空中上升或下落（全重力），统一为 fall */
     FALL("fall"),
 

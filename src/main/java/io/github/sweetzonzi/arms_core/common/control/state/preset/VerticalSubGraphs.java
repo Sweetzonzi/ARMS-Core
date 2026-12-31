@@ -1,6 +1,7 @@
 package io.github.sweetzonzi.arms_core.common.control.state.preset;
 
 import cn.solarmoon.spark_core.state_machine.graph.*;
+import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVariableCondition;
@@ -19,7 +20,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  * <pre>
  * 各 posture 的 vertical 支持范围：
  *   stand:  ground（离地后 posture 切 air，stand_vert 自然停用）
- *   air:    fall / jump_boost / air_boost / glide / hover / fly
+ *   air:    fall / jump_boost / air_boost / descent_assist / glide / hover / fly
  *   water:  无（水中不受重力约束）
  *   crouch: 无（跳跃被禁用，永远停在 ground）
  *   prone:  无（跳跃被禁用，永远停在 ground）
@@ -27,7 +28,8 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  *
  * <p>
  * 地面起跳只施加一次冲量。离地后由 KCC 的蹬伸窗口优先控制 jump_boost，
- * 窗口外按住跳跃键可请求 air_boost，松开进入 fall。两段助推均保留水平控制。
+ * 窗口外按住跳跃键请求 air_boost，下落时按住下降键请求 descent_assist。
+ * 跳跃优先于缓降，闪避期间暂停两种持续喷口动作。
  *
  * <p>
  * 上升/下降的区分移交给表现层：air posture + fall vertical 统一表示空中无推力阶段，
@@ -74,10 +76,10 @@ public final class VerticalSubGraphs {
     }
 
     // ═══════════════════════════════════════════════
-    // air 的 vertical 图（fall / jump_boost / air_boost / glide / hover / fly）
+    // air 的 vertical 图
     // ═══════════════════════════════════════════════
 
-    /** air posture 的 vertical 子机：fall / jump_boost / air_boost / glide / hover / fly */
+    /** air posture 的 vertical 子机。 */
     public static final StateMachineGraph AIR = buildAirVert();
 
     /**
@@ -97,16 +99,20 @@ public final class VerticalSubGraphs {
         var engage = new StateTransition("propulsion", Vertical.HOVER.molangName(),
                 new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.HOVER));
 
-        Predicate<StateVariableContainer> request = v -> !v.get(KCC_JUMP_BOOSTING)
-                && v.get(GAIT_CAN_MOVE) && !v.get(IS_DODGING)
-                && v.get(LOCOMOTION_MODE).availableIn(v.get(AIR_BOOST_REQUEST));
+        Predicate<StateVariableContainer> canThrust = v -> !v.get(KCC_JUMP_BOOSTING)
+                && v.get(GAIT_CAN_MOVE) && !v.get(IS_DODGING);
+        var request = canThrust.and(v -> v.get(LOCOMOTION_MODE).availableIn(v.get(AIR_BOOST_REQUEST)));
+        var descent = canThrust.and(v -> v.get(StateVariableKeys.VERTICAL_SPEED) < 0
+                && !v.get(LOCOMOTION_MODE).availableIn(v.get(AIR_BOOST_REQUEST))
+                && v.get(LOCOMOTION_MODE).availableIn(v.get(DESCENT_ASSIST_REQUEST)));
         var boost = new StateTransition(null, Vertical.AIR_BOOST.molangName(), new SimpleVariableCondition(request));
+        var assist = new StateTransition(null, Vertical.DESCENT_ASSIST.molangName(), new SimpleVariableCondition(descent));
         var jump = new StateTransition(null, Vertical.JUMP_BOOST.molangName(), COND_KCC_BOOSTING);
 
         StateNode fallNode = new StateNode(
                 Vertical.FALL.molangName(),
                 List.of(
-                        jump, boost,
+                        jump, boost, assist,
                         new StateTransition("glide_activate", Vertical.GLIDE.molangName(),
                                 StateCondition.True.INSTANCE),
                         engage, fly
@@ -117,7 +123,7 @@ public final class VerticalSubGraphs {
         // 蹬伸结束时直接交接喷口，持续按住无需额外按键。
         StateNode jumpBoostNode = new StateNode(
                 Vertical.JUMP_BOOST.molangName(),
-                List.of(engage, fly, boost,
+                List.of(engage, fly, boost, assist,
                         new StateTransition(null, Vertical.FALL.molangName(), COND_KCC_NOT_BOOSTING)
                 ),
                 List.of(setJumpBoost, MechaStateActions.enableVerticalMoveOnly()),
@@ -125,9 +131,16 @@ public final class VerticalSubGraphs {
 
         StateNode airBoostNode = new StateNode(
                 Vertical.AIR_BOOST.molangName(),
-                List.of(engage, fly, jump,
+                List.of(engage, fly, jump, assist,
                         new StateTransition(null, Vertical.FALL.molangName(), new SimpleVariableCondition(request.negate()))),
                 List.of(setAirBoost, MechaStateActions.enableVerticalMoveOnly()),
+                NO_ACTIONS, NO_SUBGRAPHS);
+
+        StateNode descentNode = new StateNode(
+                Vertical.DESCENT_ASSIST.molangName(),
+                List.of(engage, fly, jump, boost,
+                        new StateTransition(null, Vertical.FALL.molangName(), new SimpleVariableCondition(descent.negate()))),
+                List.of(MechaStateActions.verticalFlags(Vertical.DESCENT_ASSIST), MechaStateActions.enableVerticalMoveOnly()),
                 NO_ACTIONS, NO_SUBGRAPHS);
 
         // glide: 鞘翅滑翔
@@ -146,6 +159,6 @@ public final class VerticalSubGraphs {
         StateNode flyNode = new StateNode(Vertical.FLY.molangName(), List.of(coast, engage),
                 List.of(MechaStateActions.verticalFlags(Vertical.FLY), MechaStateActions.enableVerticalMoveOnly()),
                 NO_ACTIONS, NO_SUBGRAPHS);
-        return new StateMachineGraph(fallNode, List.of(jumpBoostNode, airBoostNode, glideNode, hoverNode, flyNode));
+        return new StateMachineGraph(fallNode, List.of(jumpBoostNode, airBoostNode, descentNode, glideNode, hoverNode, flyNode));
     }
 }

@@ -15,6 +15,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.DodgeDirection;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
@@ -479,6 +480,28 @@ class MechaControlTest {
         control.applyConditionSnapshot(MechaConditionSnapshot.builder().jumpPressed(true).build());
         control.frameLogic(DT);
         assertTrue(kcc.isJumpHeld());
+    }
+
+    @Test
+    void ctrlInFreeFallPreservesWalkChoiceAndRequiresANewPressToCrouch() {
+        kcc.groundForTest = kcc.supportedForTest = false;
+        var down = MechaConditionSnapshot.builder().tryCrouch(true).build();
+        control.applyConditionSnapshot(down);
+        control.frameLogic(DT);
+        assertEquals(Posture.AIR, control.getCurrentPosture());
+        assertEquals(Vertical.FALL, control.snapshotLogicState().vertical());
+        assertFalse(control.getVariables().get(MechaStateVariableKeys.TRY_WALK));
+        kcc.groundForTest = kcc.supportedForTest = true;
+        control.frameLogic(DT);
+        control.applyConditionSnapshot(down.toBuilder().tryWalk(true).build());
+        control.frameLogic(DT);
+        assertEquals(Posture.STAND, control.getCurrentPosture());
+        assertTrue(control.getVariables().get(MechaStateVariableKeys.TRY_WALK));
+        control.applyConditionSnapshot(MechaConditionSnapshot.EMPTY);
+        control.frameLogic(DT);
+        control.applyConditionSnapshot(down);
+        control.frameLogic(DT);
+        assertEquals(Posture.CROUCH, control.getCurrentPosture());
     }
 
     @Test

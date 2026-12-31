@@ -612,11 +612,12 @@ public class MechaControl {
             float next = Math.clamp(progress + (expand ? delta : -delta), 0f, 1f);
             if (progress != next) variables.set(HOVER_DEPLOYMENT, next);
         }
-        // 采样前让喷口转向下方。空中再按只驱动机构，不产生起跳事件。
-        boolean airBoost = variables.get(IS_AIRBORNE) && variables.get(IS_AIR_BOOSTING);
+        // 采样前让升力喷口转向下方。空中推进和缓降只驱动机构，不产生起跳事件。
+        boolean airLift = variables.get(IS_AIRBORNE)
+                && (variables.get(IS_AIR_BOOSTING) || variables.get(IS_DESCENT_ASSISTING));
         variables.set(JUMP_DRIVE, hasBody()
-                ? state == ControllerState.ACTIVE && !resetPresentation && getCurrentLocomotionMode().isGroundMode() && (body.isJumpHeld() || airBoost)
-                : motionEvents.contains(MotionEvent.JUMP) || variables.get(IS_JUMP_BOOSTING) || airBoost);
+                ? state == ControllerState.ACTIVE && !resetPresentation && getCurrentLocomotionMode().isGroundMode() && (body.isJumpHeld() || airLift)
+                : motionEvents.contains(MotionEvent.JUMP) || variables.get(IS_JUMP_BOOSTING) || airLift);
         presentation.progress(dt, motionEvents, resetPresentation);
 
         if (hasBody()) {
@@ -694,7 +695,7 @@ public class MechaControl {
             if (hasThrusters()) body.thrusters.deliverFlight(flight, step);
             else if (flight != null && step != null) {
                 flight.torqueDemand(step);
-                flight.assist(step, Vector3f.ZERO);
+                flight.assist(step, Vector3f.ZERO, Vector3f.ZERO);
             }
         }
         body.prePhysicsTick(dt, locomotion.motion, root.body, constraint, pose, rawOffset,
@@ -831,7 +832,7 @@ public class MechaControl {
             var root = locomotion.reference();
             if (root != null) body.setBodyYaw(referenceYaw((float) Math.toDegrees(body.getCurrentYaw())));
             if (flight != null && root != null && !resetPresentation && !snap.isDead() && canMove()) {
-                variables.set(FLIGHT_INPUT, flight.plan(root.body, locomotion.motion, snap));
+                variables.set(FLIGHT_INPUT, flight.plan(root.body, locomotion.motion, snap, safeDt));
             } else {
                 resetFlightInput();
             }
@@ -900,7 +901,7 @@ public class MechaControl {
     }
 
     /**
-     * 物理线程发布本步移动、起跳和空中推进请求。手动驾驶时纯转向不会触发前进步态。
+     * 物理线程发布本步移动、起跳、空中推进和缓降请求。手动驾驶时纯转向不会触发前进步态。
      * @param mobile 是否具有可用运动模式
      * @param snap 本物理步的连续输入
      */
@@ -916,10 +917,14 @@ public class MechaControl {
         boolean hovering = getCurrentLocomotionMode() == LocomotionMode.HOVER;
         variables.set(HOVER_LANDED, hovering && snap.tryCrouch() && !snap.jumpPressed() && body.isSupported());
         if (!snap.tryCrouch()) waitForCrouchRelease = false;
-        boolean groundKeys = getCurrentLocomotionMode().isGroundMode() && !waitForCrouchRelease;
-        variables.set(TRY_WALK, groundKeys && snap.tryWalk());
+        else if (body.isOnGround() && variables.get(IS_AIRBORNE) && variables.get(TRY_CROUCH)) {
+            // 空中按住下降穿过接地边沿时，下一次按下才是下蹲。
+            waitForCrouchRelease = true;
+        }
+        boolean groundMode = getCurrentLocomotionMode().isGroundMode();
+        variables.set(TRY_WALK, groundMode && snap.tryWalk());
         variables.set(IN_WATER, snap.inWater());
-        variables.set(TRY_CROUCH, groundKeys && snap.tryCrouch());
+        variables.set(TRY_CROUCH, groundMode && !waitForCrouchRelease && snap.tryCrouch());
 
         variables.set(StateVariableKeys.ON_GROUND, body.isOnGround());
         variables.set(HAS_JUMP_IMPULSE, body.pushOff.jumpImpulse > 0f);
@@ -934,9 +939,14 @@ public class MechaControl {
         boolean released = !snap.jumpPressed() || pendingEvents.contains(MechaEvent.JUMP_RELEASE);
         if (released) waitForJumpRelease = false;
         variables.set(KCC_JUMP_BOOSTING, body.isBoosting() && !released);
-        boolean airBoost = snap.jumpPressed() && !waitForJumpRelease && getCurrentLocomotionMode().isGroundMode() && !snap.isDead()
+        boolean airborne = groundMode && !snap.isDead() && !snap.inWater()
                 && !body.isOnGround() && !variables.get(KCC_JUMP_BOOSTING) && hasThrusters();
-        variables.set(AIR_BOOST_REQUEST, airBoost ? body.thrusters.airBoostModes() & variables.get(LOCOMOTION_MODES) : 0);
+        int available = variables.get(LOCOMOTION_MODES);
+        variables.set(AIR_BOOST_REQUEST, airborne && snap.jumpPressed() && !waitForJumpRelease
+                ? body.thrusters.liftModes(Vertical.AIR_BOOST) & available : 0);
+        // 从悬浮或飞行切回地面驱动时，按住的下降键在空中可继续缓降，落地才需要松键。
+        variables.set(DESCENT_ASSIST_REQUEST, airborne && !snap.jumpPressed() && snap.tryCrouch()
+                ? body.thrusters.liftModes(Vertical.DESCENT_ASSIST) & available : 0);
 
         variables.set(EVENT_DODGE, mobile && getCurrentLocomotionMode() != LocomotionMode.FLIGHT
                 && pendingEvents.contains(MechaEvent.DODGE)
@@ -1209,7 +1219,7 @@ public class MechaControl {
                 driveWeights = GearResponse.step(driveWeights,
                         GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU), target);
             }
-            boolean crouching = variables.get(POSTURE) == Posture.CROUCH || snap.tryCrouch();
+            boolean crouching = variables.get(POSTURE) == Posture.CROUCH || body.isOnGround() && variables.get(TRY_CROUCH);
             body.setSkimInput(skimParts, driveWeights, crouching, locomotion.maxSkimHeight(),
                     locomotion.hasSkimOverWater(), inWater, locomotion.hasUnderwaterSkimLift());
             return;

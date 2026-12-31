@@ -10,6 +10,7 @@ import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
@@ -101,6 +102,8 @@ public final class ARMSClient {
 
     /** 上帧跳跃键状态，用于检测松开边沿 */
     private static boolean wasJumpDown;
+    /** 空中按住下降到落地，松开后才允许宿主潜行。 */
+    private static boolean descending;
 
     private static final GaitInput gaitInput = new GaitInput();
     private static final HipInput hipInput = new HipInput();
@@ -269,7 +272,7 @@ public final class ARMSClient {
         MechaCameraController.resetTargetFollow();
         events.clear();
         aimOwner = null;
-        hasSentOnce = wasJumpDown = lastWalkToggle = false;
+        hasSentOnce = wasJumpDown = descending = lastWalkToggle = false;
         gaitInput.clear();
         hipInput.clear();
         interactionTicks = 0;
@@ -368,13 +371,23 @@ public final class ARMSClient {
         }
     }
 
-    /** 绑定期间跳跃由机体读取原始按键，避免同一次双击还改变宿主自己的飞行状态。 */
+    /**
+     * 客户端主线程将机体下蹲同步给宿主的潜行交互，跳跃只交给机体处理。
+     * @param event 宿主本刻的移动输入，乘客和旁观者沿用原版操作
+     */
     @SubscribeEvent
     public static void onMovementInput(MovementInputUpdateEvent event) {
         var player = event.getEntity();
-        if (!player.isPassenger() && !player.isSpectator() && player instanceof IArmsHost host
-                && host.getControlledArmsCore() != null) {
+        if (!player.isPassenger() && !player.isSpectator() && player instanceof IArmsHost host) {
+            var core = host.getControlledArmsCore();
+            if (core == null) return;
+            var data = core.getSyncedData();
+            boolean down = ARMSKeyMappings.CROUCH.isDown();
+            var mode = LocomotionMode.fromMolangName(data.get(ArmsCore.DATA_LOCOMOTION_MODE));
+            descending = down && (descending || Posture.AIR.molangName().equals(data.get(ArmsCore.DATA_POSTURE))
+                    || mode != null && !mode.isGroundMode());
             event.getInput().jumping = false;
+            event.getInput().shiftKeyDown = down && !descending;
         }
     }
 
@@ -431,16 +444,20 @@ public final class ARMSClient {
     }
 
     /**
-     * 在实际按键回调中消费映射，避免按下到下一次客户端刻之间的松键或转向影响闪避。
+     * 客户端主线程在按键回调中消费映射，避免按下到下一次客户端刻之间的松键或转向影响闪避。
      * @param action GLFW 按下、重复或松开动作，重复点击也必须排空
      */
     private static void readActions(int action) {
         Minecraft mc = Minecraft.getInstance();
         boolean accept = action == GLFW.GLFW_PRESS && mc.screen == null && mc.getOverlay() == null
                 && !WeaponSelectorOverlay.isOpen();
-        // 键盘和鼠标均在映射更新后到达这里。两次客户端刻之间的轻点也要保留按下边沿。
-        if (accept && targetCoreId != null && !wasJumpDown && mc.options.keyJump.isDown()) {
-            queueEvent(MechaEvent.JUMP_PRESS);
+        // 只消费跳跃映射自身的按下边沿，按住期间的键盘重复和其他按键都不能触发双击。
+        while (ARMSKeyMappings.JUMP.consumeClick()) {
+            if (!accept || targetCoreId == null || mc.player == null || mc.player.isPassenger()) continue;
+            var core = MechaCoreRegistry.get(mc.player.level(), targetCoreId);
+            boolean hover = core != null && LocomotionMode.HOVER.availableIn(
+                    core.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODES));
+            queueEvent(gaitInput.pressJump(hover) ? MechaEvent.TOGGLE_FLY : MechaEvent.JUMP_PRESS);
         }
         while (KeyBinding.generalTargetFollowKey.consumeClick()) {
             if (accept && isLocalCombatMode()) MechaCameraController.toggleTargetFollow(mc);
@@ -462,6 +479,7 @@ public final class ARMSClient {
         }
         while (ARMSKeyMappings.TOGGLE_HOVER.consumeClick()) {
             if (accept && targetCoreId != null && mc.player != null && !mc.player.isPassenger()) {
+                gaitInput.jumpWindowTicks = 0;
                 queueEvent(MechaEvent.TOGGLE_FLY);
             }
         }
@@ -593,16 +611,15 @@ public final class ARMSClient {
     }
 
     /**
-     * Smart RMB：战斗模式且 2 号武器槽（副手）存在激活武器时，右键放行给 {@link ARMSKeyMappings#FIRE_OFFHAND}
-     * 触发副手开火（由 {@link #onInteraction} 拦截原版使用）；否则按下时切换精瞄，潜行右键留给原版交互。
+     * 客户端主线程只在战斗模式接管右键。副手武器激活时交给
+     * {@link ARMSKeyMappings#FIRE_OFFHAND}，空槽时切换精瞄。探索模式沿用原版使用动作。
      * @param event 原版处理按键映射之前的鼠标事件
      */
     @SubscribeEvent
     public static void onMouse(InputEvent.MouseButton.Pre event) {
         if (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_RIGHT || event.getAction() != GLFW.GLFW_PRESS) return;
         Minecraft mc = Minecraft.getInstance();
-        if (WeaponSelectorOverlay.isOpen()) return;
-        if (mc.screen != null || mc.getOverlay() != null || mc.options.keyShift.isDown()) return;
+        if (!weaponInputEnabled(mc) || mc.player.isPassenger()) return;
         ArmsCore core = MechaCameraController.inputCore(mc);
         if (core == null) return;
         if (hasActiveOffhandWeapon(mc, core)) {
@@ -667,7 +684,7 @@ public final class ARMSClient {
     }
 
     /**
-     * 在输入边界一次性转换坐标，换肩与镜头位置不影响方向。
+     * 客户端主线程在输入边界一次性转换坐标，换肩与镜头位置不影响方向。
      * @param player 本地玩家，偏航采用世界角度
      * @param coreId 输入接收者
      * @param active 接受第一人称或后置第三人称操作的机体，其余视角传空
@@ -676,23 +693,28 @@ public final class ARMSClient {
         Minecraft mc = Minecraft.getInstance();
 
         // ── 连续输入 ──
-        boolean jumpDown = mc.options.keyJump.isDown();
+        boolean jumpDown = ARMSKeyMappings.JUMP.isDown();
         boolean jumpReleased = wasJumpDown && !jumpDown;
         wasJumpDown = jumpDown;
 
         float yaw = MechaCameraController.inputYaw(mc);
         var keys = DirectionKeys.read(mc);
+        ArmsCore lookTarget = MechaCoreRegistry.get(player.level(), coreId);
+        var mode = lookTarget == null ? null : LocomotionMode.fromMolangName(
+                lookTarget.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODE));
+        if (mc.screen != null || mc.getOverlay() != null || WeaponSelectorOverlay.isOpen() || player.isPassenger()) {
+            gaitInput.jumpWindowTicks = 0;
+        }
         int keyFlags = gaitInput.advance(keys.moving(), mc.options.keyUp.isDown(),
-                mc.options.keySprint.isDown(), mc.options.keyShift.isDown());
+                ARMSKeyMappings.SPRINT.isDown(), ARMSKeyMappings.CROUCH.isDown());
         if (gaitInput.walking != lastWalkToggle) {
             lastWalkToggle = gaitInput.walking;
             player.displayClientMessage(Component.translatable(
                     lastWalkToggle ? "message.arms_core.walk_on" : "message.arms_core.walk_off"), true);
         }
-        ArmsCore lookTarget = MechaCoreRegistry.get(player.level(), coreId);
         if (lookTarget != null) reconcileOperatorMode(lookTarget);
         boolean offhandActive = hasActiveOffhandWeapon(mc, active);
-        if (gaitInput.sprinting || active != null && active.isSprintGait()
+        if (!isLocalCombatMode() || gaitInput.sprinting || active != null && active.isSprintGait()
                 || offhandActive || WeaponSelectorOverlay.isOpen()) {
             aimOwner = null;
         }
@@ -710,13 +732,13 @@ public final class ARMSClient {
         boolean mainHeld = weapons && ARMSKeyMappings.FIRE_MAIN.isDown();
         hipInput.tick(active != null && isLocalCombatMode(), mainHeld);
         var profile = controls(active, mainHeld);
-        boolean flight = active != null && (LocomotionMode.FLIGHT.molangName().equals(
-                active.getSyncedData().get(ArmsCore.DATA_LOCOMOTION_MODE)) || events.justQueued(MechaEvent.TOGGLE_FLIGHT));
+        boolean flight = active != null && (mode == LocomotionMode.FLIGHT || events.justQueued(MechaEvent.TOGGLE_FLIGHT));
         boolean coast = flight && !firstPerson && profile.facing() == ControlProfile.Facing.MOVEMENT
                 && !keys.moving() && !jumpDown && (keyFlags & MechaInputPayload.BIT_TRY_CROUCH) == 0;
         float flightPitch = flight && !coast ? MechaCameraController.inputPitch(mc) : 0f;
         if (flight) keyFlags |= MechaInputPayload.BIT_FLIGHT_VIEW;
-        var move = keys.movement(profile.movementYaw(yaw, bodyYaw));
+        // 飞行的平移键和驾驶朝向共用编码基准，服务端还原各轴后才按实际机体姿态施力。
+        var move = keys.movement(flight ? yaw : profile.movementYaw(yaw, bodyYaw));
         WorldDirection facing;
         if (coast) facing = WorldDirection.NONE;
         else if (active == null || flight) facing = WorldDirection.relative(yaw, 1, 0);
@@ -769,17 +791,29 @@ public final class ARMSClient {
 
     /** 本机步态手势。上行只发当前请求，切换慢走不占用事件序号。 */
     static final class GaitInput {
-        /** 前进键双击窗口，与原版冲刺手势同为 7 个客户端刻。 */
-        private static final int SPRINT_WINDOW_TICKS = 7;
+        /** 前进和跳跃分别计时，双击窗口均为 7 个客户端刻。 */
+        private static final int DOUBLE_TAP_TICKS = 7;
 
         private int sprintWindowTicks;
+        private int jumpWindowTicks;
         private boolean wasForwardDown;
         private boolean sprinting;
         private boolean walking;
 
         void clear() {
             walking = sprinting = wasForwardDown = false;
-            sprintWindowTicks = 0;
+            sprintWindowTicks = jumpWindowTicks = 0;
+        }
+
+        /**
+         * 客户端主线程接收一次跳跃按下。首击立即请求跳跃，第二击用完窗口。
+         * @param canHover 当前机体是否具备悬浮能力
+         * @return 本次按下应请求切换悬浮时为真
+         */
+        boolean pressJump(boolean canHover) {
+            boolean toggle = canHover && jumpWindowTicks > 0;
+            jumpWindowTicks = canHover && !toggle ? DOUBLE_TAP_TICKS : 0;
+            return toggle;
         }
 
         void toggleWalk() {
@@ -793,25 +827,33 @@ public final class ARMSClient {
             sprintWindowTicks = 0;
         }
 
-        /** 潜行临时请求蹲走。冲刺键或双击前进解除慢走，停止移动后按常速起步。 */
-        int advance(boolean moving, boolean forwardDown, boolean sprintDown, boolean sneakDown) {
+        /**
+         * 客户端主线程每刻独立采集水平档位与下蹲或下降请求。
+         * @param moving 是否有水平移动意图
+         * @param forwardDown 前进键是否按住
+         * @param sprintDown 冲刺键是否按住
+         * @param down 下蹲或下降键是否按住
+         * @return 上行的步态和下蹲或下降标志位
+         */
+        int advance(boolean moving, boolean forwardDown, boolean sprintDown, boolean down) {
+            if (jumpWindowTicks > 0) jumpWindowTicks--;
             boolean forwardPressed = forwardDown && !wasForwardDown;
             wasForwardDown = forwardDown;
-            sprinting = advanceSprintRequest(moving, forwardPressed, sprintDown, sneakDown);
+            sprinting = advanceSprintRequest(moving, forwardPressed, sprintDown);
             if (sprintDown || sprinting) walking = false;
-            if (sneakDown) return MechaInputPayload.BIT_TRY_CROUCH | MechaInputPayload.BIT_TRY_WALK;
-            if (sprinting) return MechaInputPayload.BIT_TRY_SPRINT;
-            return walking ? MechaInputPayload.BIT_TRY_WALK : 0;
+            int flags = sprinting ? MechaInputPayload.BIT_TRY_SPRINT : walking ? MechaInputPayload.BIT_TRY_WALK : 0;
+            return down ? flags | MechaInputPayload.BIT_TRY_CROUCH : flags;
         }
 
-        /** 冲刺键支持任意方向，双击只检测前进键。有效移动持续期间保持冲刺。 */
-        private boolean advanceSprintRequest(boolean moving, boolean forwardPressed,
-                                             boolean sprintDown, boolean sneakDown) {
+        /**
+         * 客户端主线程按冲刺键或双击前进识别冲刺请求。
+         * @param moving 是否有水平移动意图
+         * @param forwardPressed 前进键的按下边沿
+         * @param sprintDown 冲刺键是否按住
+         * @return 有效移动持续期间的冲刺请求
+         */
+        private boolean advanceSprintRequest(boolean moving, boolean forwardPressed, boolean sprintDown) {
             if (sprintWindowTicks > 0) sprintWindowTicks--;
-            if (sneakDown) {
-                sprintWindowTicks = 0;
-                return false;
-            }
             // 两次按下之间的松键只结束冲刺请求，保留双击窗口。
             if (!moving) return false;
             if (sprintDown) {
@@ -823,7 +865,7 @@ public final class ARMSClient {
                     sprintWindowTicks = 0;
                     return true;
                 }
-                sprintWindowTicks = SPRINT_WINDOW_TICKS;
+                sprintWindowTicks = DOUBLE_TAP_TICKS;
             }
             return sprinting;
         }

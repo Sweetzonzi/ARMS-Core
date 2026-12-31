@@ -30,6 +30,8 @@ class MechaViewInputTest {
                 assertEquals(Movement.CAMERA, toml.get(prefix + ".movement." + key));
                 if (mode == LocomotionMode.DRIVE) {
                     assertFalse(toml.contains(prefix + ".facing"));
+                } else if (mode == LocomotionMode.FLIGHT) {
+                    assertEquals(Facing.VIEW, toml.get(prefix + ".facing." + key));
                 } else {
                     assertEquals(key.equals("aiming") ? Facing.VIEW : Facing.MOVEMENT, toml.get(prefix + ".facing." + key));
                 }

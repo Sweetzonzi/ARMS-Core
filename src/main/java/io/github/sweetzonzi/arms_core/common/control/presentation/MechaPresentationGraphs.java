@@ -205,7 +205,8 @@ public final class MechaPresentationGraphs {
             var m = v.get(LOCOMOTION_MODE);
             return m.isGroundMode() && m != LocomotionMode.DRIVE;
         });
-        StateCondition fallOrBoost = any(isTrue(IS_FALLING), isTrue(IS_JUMP_BOOSTING), isTrue(IS_AIR_BOOSTING));
+        StateCondition fallOrBoost = any(isTrue(IS_FALLING), isTrue(IS_JUMP_BOOSTING),
+                isTrue(IS_AIR_BOOSTING), isTrue(IS_DESCENT_ASSISTING));
         states.put("drive_jump_start", all(airborne, drive, fallOrBoost,
                 isTrue(PLAY_TAKEOFF)));
         states.put("drive_jump_loop", all(airborne, drive, fallOrBoost,
