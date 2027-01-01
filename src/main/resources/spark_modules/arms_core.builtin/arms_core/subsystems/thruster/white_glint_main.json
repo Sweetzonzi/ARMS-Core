@@ -17,5 +17,24 @@
     "on_ignite": [
       "machine_max:thruster_flash"
     ]
+  },
+  "lights": {
+    "working": {
+      "color": [112, 184, 255],
+      "intensity": 0.32,
+      "range": 2.2,
+      "offset": 0.16,
+      "glow": 0,
+      "glare": 0
+    },
+    "on_ignite": {
+      "color": [255, 192, 112],
+      "intensity": 1.2,
+      "range": 3,
+      "duration": 0.14,
+      "offset": 0.2,
+      "glow": 1.4,
+      "glare": 0
+    }
   }
 }
