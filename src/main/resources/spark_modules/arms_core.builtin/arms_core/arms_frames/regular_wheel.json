@@ -6,6 +6,7 @@
     "eye": { "sub_part": "head", "locator": "viewpoint" }
   },
   "aim_arm": {
+    "ik": { "aim": 0.6 },
     "sub_part": "chest",
     "connector": "right_shoulder_socket",
     "hand_bone": "RightHandLocator",

@@ -46,6 +46,12 @@ public final class MechaAnimPreset {
     /** 持枪层只写需要接管的骨骼。通用腰射片段兼作警戒与精瞄的缺片回退。 */
     public static final String READY = "combat_ready";
     public static final String HIP = "combat_hip";
+    public static final String HIP_LEFT = "combat_hip_left";
+    public static final String HIP_RIGHT = "combat_hip_right";
+    public static final String HIP_BACK = "combat_hip_back";
+    /** 从左侧或右侧转到正后方的独立端点，缺片时共用 HIP_BACK。 */
+    public static final String HIP_BACK_LEFT = "combat_hip_back_left";
+    public static final String HIP_BACK_RIGHT = "combat_hip_back_right";
     public static final String AIM = "combat_aim";
     public static final String FIRE = "combat_fire";
     public static final String HIP_FIRE = "combat_hip_fire";

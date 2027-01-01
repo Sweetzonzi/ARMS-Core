@@ -5,6 +5,7 @@ import cn.solarmoon.spark_core.animation.anim.AnimController;
 import cn.solarmoon.spark_core.animation.anim.AnimInstance;
 import cn.solarmoon.spark_core.animation.anim.AnimNotify;
 import cn.solarmoon.spark_core.animation.anim.AnimState;
+import cn.solarmoon.spark_core.animation.anim.BlendMode;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimation;
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet;
 import cn.solarmoon.spark_core.animation.model.ModelController;
@@ -68,6 +69,8 @@ class DirectionalWalkTest {
     /** 无世界时 Spark 同步处理 enter/exit，按默认 60Hz 推进实际动画层。 */
     private static final class Target implements IAnimatable<Target> {
         final AnimController controller = new AnimController(this);
+        final MechaMolangContext context = new MechaMolangContext();
+        @Override public MechaMolangContext getMolangContext() { return context; }
         final Map<String, Object> variables = new HashMap<>();
         @Override public Target getAnimatable() { return this; }
         @Override public Level getAnimLevel() { return null; }
@@ -82,10 +85,12 @@ class DirectionalWalkTest {
     private final StateVariableContainer vars = new StateVariableContainer();
     private final Target regular = new Target();
     private final Target forwardOnly = new Target();
+    private final Map<String, OAnimation> holds = new HashMap<>(clips);
+    private final Map<String, OAnimation> partialHolds = new HashMap<>();
     private final MultiAnimStateMachine hold = new MultiAnimStateMachine(MechaPresentationGraphs.HOLD_GUN,
             List.of(regular, forwardOnly), () -> context, null, null, MechaAnimGroups.HOLD_GUN, Map.of(), vars, null) {
         @Override public OAnimation findAnimation(IAnimatable<?> target, String name) {
-            return target == regular ? clips.get(name) : null;
+            return (target == regular ? holds : partialHolds).get(name);
         }
     };
     private final Map<String, OAnimation> otherDodges = new HashMap<>();
@@ -151,8 +156,10 @@ class DirectionalWalkTest {
             }
         }
         mode = currentMode;
+        regular.context.copyCoreValuesFrom(context);
+        forwardOnly.context.copyCoreValuesFrom(context);
         hold.progress(1f / 60);
-        weapons.advance(hold, List.of(events), false);
+        weapons.advance(hold, List.of(events), false, 1f / 60);
         dodge.progress(1f / 60);
         for (var target : List.of(regular, forwardOnly)) {
             target.controller.getLayers().values().forEach(layer -> layer.physicsTick(1f));
@@ -367,7 +374,7 @@ class DirectionalWalkTest {
         vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
         step(0, 0);
         assertEquals(midY, regular.controller.blendBone("AllGun").getPosition().y, 1e-4, "再次反转不得跳变");
-        weapons.advance(hold, List.of(), true);
+        weapons.advance(hold, List.of(), true, 1f / 60);
         step(0, 0);
         double extendedY = regular.controller.blendBone("AllGun").getPosition().y;
         assertTrue(extendedY < midY, "tracking 首帧应直接到达完全展开位");
@@ -404,6 +411,8 @@ class DirectionalWalkTest {
 
     @Test
     void onlyShotEventsPlayFireAndTheWeaponStaysExtendedBetweenShots() {
+        // 缺少专用精瞄时维持低持枪，两种开火事件都能独立叠加后坐。
+        holds.remove(MechaAnimPreset.AIM);
         start(Gait.IDLE);
         vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
         for (int i = 0; i < 40; i++) step(0, 0);
@@ -413,11 +422,13 @@ class DirectionalWalkTest {
         for (var pose : List.of(CombatPose.HIP, CombatPose.AIM)) {
             vars.set(COMBAT_POSE, pose);
             for (int i = 0; i < 12; i++) step(0, 0);
-            assertSame(clips.get("combat_hip"), hold.getActiveAnimInstances().getFirst().getOrigin());
+            String expected = pose == CombatPose.AIM ? MechaAnimPreset.READY : MechaAnimPreset.HIP;
+            assertSame(clips.get(expected), hold.getActiveAnimInstances().getFirst().getOrigin());
             assertFalse(layers.containsKey(MechaAnimGroups.FIRE)
                     && !layers.get(MechaAnimGroups.FIRE).snapshotAnimations().isEmpty());
             step(0, 0, pose == CombatPose.HIP ? MotionEvent.HIP_FIRE : MotionEvent.AIM_FIRE);
             var shots = layers.get(MechaAnimGroups.FIRE);
+            assertEquals(BlendMode.ADDITIVE, shots.getBlendMode());
             assertEquals(1, shots.snapshotAnimations().size());
             assertSame(clips.get("combat_fire"), shots.snapshotAnimations().getFirst().getOrigin());
             for (int i = 0; i < 4; i++) step(0, 0);
@@ -435,6 +446,194 @@ class DirectionalWalkTest {
         for (int i = 0; i < 35; i++) step(0, 0);
         assertTrue(weapon.snapshotAnimations().isEmpty());
         assertEquals(0, regular.controller.blendBone("AllGun").getPosition().y, 1e-5);
+    }
+
+    /** 测试线程沿胸口到右前臂累积姿态，计入上臂绑定角，返回肘指向枪口的单位向量。 */
+    private Vector3f gunDirection() {
+        var gun = new Quaternionf();
+        for (String bone : List.of("UpperBody", "RightArm", "RightForeArm")) {
+            var r = regular.controller.blendBone(bone).getRotation();
+            double bind = bone.equals("RightArm") ? Math.toRadians(18) : 0;
+            gun.rotateZYX((float) (r.z + bind), (float) r.y, (float) r.x);
+        }
+        return gun.transform(new Vector3f(0, -1, 0));
+    }
+
+    @Test
+    void aimTurnsTorsoAndGunTogetherWhileTheHeadOnlyAddsResidualYaw() {
+        start(Gait.IDLE);
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        vars.set(COMBAT_POSE, CombatPose.AIM);
+        for (int i = 0; i < 15; i++) step(0, 0);
+        var clip = hold.getActiveAnimInstances().getFirst();
+        for (float pitch : new float[]{0, 45, 22.5f, -45, 0}) {
+            for (float yaw : new float[]{-55, -45, -30, -10, 0, 15, 30, 45, 55}) {
+                context.setAimRotation(pitch, yaw);
+                step(0, 0);
+                assertSame(clip, hold.getActiveAnimInstances().getFirst());
+                var forward = gunDirection();
+                var expected = new Vector3f(0, 0, -1).rotateX((float) Math.toRadians(pitch))
+                        .rotateY((float) Math.toRadians(yaw));
+                assertTrue(forward.dot(expected) > Math.cos(Math.toRadians(4)),
+                        "精瞄偏离 " + pitch + " / " + yaw + "，实际 " + forward);
+            }
+        }
+        for (float yaw : new float[]{90, 60, 45, 15, 0, -15, -45, -60, -90}) {
+            context.setAimRotation(0, yaw);
+            step(0, 0);
+            double chest = Math.toDegrees(regular.controller.blendBone("UpperBody").getRotation().y);
+            double neck = Math.toDegrees(regular.controller.blendBone("Head").getRotation().y);
+            assertEquals(Math.clamp(yaw, -55, 55), chest, .01);
+            assertEquals(yaw, chest + neck, .01);
+        }
+    }
+
+    @Test
+    void driveAimUsesOnlyTheAimClipEvenForPacksWithSideAndRearPoses() {
+        partialHolds.put(MechaAnimPreset.AIM, clips.get(MechaAnimPreset.AIM));
+        start(Gait.IDLE);
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        vars.set(COMBAT_POSE, CombatPose.AIM);
+        for (int i = 0; i < 15; i++) step(0, 0);
+        var aim = hold.getActiveAnimInstances().getFirst();
+        vars.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        for (float yaw : new float[]{30, 60, 90, 135, 179, -179, -120, -90, -55}) {
+            context.setAimRotation(0, yaw);
+            step(0, 0);
+            assertEquals(2, hold.getActiveAnimInstances().size());
+            for (var target : List.of(regular, forwardOnly)) {
+                assertEquals(1f, hipWeight(target, MechaAnimPreset.AIM));
+                assertEquals(1, target.controller.getLayers().get(MechaAnimGroups.HOLD_GUN).snapshotAnimations().size());
+                assertEquals(Math.clamp(yaw, -55, 55),
+                        Math.toDegrees(target.controller.blendBone("UpperBody").getRotation().y), .01);
+            }
+        }
+        context.setAimRotation(15, -175);
+        step(0, 0, MotionEvent.AIM_FIRE);
+        assertSame(aim, hold.getActiveAnimInstances().getFirst());
+        assertEquals(1, hipWeight(regular, MechaAnimPreset.AIM));
+        assertEquals(1 + 15f / 45, aim.getTime(), 1e-5);
+        assertEquals(1, regular.controller.getLayers().get(MechaAnimGroups.FIRE).snapshotAnimations().size());
+        vars.set(LOCOMOTION_MODE, LocomotionMode.WALK);
+        context.setAimRotation(0, 0);
+        for (int i = 0; i < 14; i++) step(0, 0);
+        assertSame(aim, hold.getActiveAnimInstances().getFirst());
+        assertEquals(1f, aim.getCurrentWeight());
+        assertEquals(1, regular.controller.getLayers().get(MechaAnimGroups.HOLD_GUN).snapshotAnimations().size());
+    }
+
+    @Test
+    void hipSharesPitchBlendsAdjacentDirectionsAndKeepsInstancesAcrossTheRearSeam() {
+        holds.remove(MechaAnimPreset.HIP_BACK_LEFT);
+        partialHolds.put(MechaAnimPreset.HIP, clips.get(MechaAnimPreset.HIP));
+        partialHolds.put(MechaAnimPreset.HIP_LEFT, clips.get(MechaAnimPreset.HIP_LEFT));
+        start(Gait.JOG);
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        vars.set(COMBAT_POSE, CombatPose.HIP);
+        context.setAimRotation(22.5f, -135f);
+        for (int i = 0; i < 15; i++) step(0, 2);
+        var active = List.copyOf(hold.getActiveAnimInstances());
+        assertEquals(6, active.size());
+        assertEquals(.5f, hipWeight(regular, MechaAnimPreset.HIP_RIGHT), 1e-6);
+        assertEquals(.5f, hipWeight(regular, MechaAnimPreset.HIP_BACK), 1e-6);
+        assertEquals(1f, hipWeight(forwardOnly, MechaAnimPreset.HIP), 1e-6);
+        for (var anim : active) assertEquals(1.5f, anim.getTime(), 1e-5);
+        for (float pitch : new float[]{-90, -45, 0, 45, 90, 45, 0, -45}) {
+            for (float yaw : new float[]{179, -179, 180, -180}) {
+                context.setAimRotation(pitch, yaw);
+                step(0, 2);
+                assertEquals(active, hold.getActiveAnimInstances());
+                assertEquals(Math.abs(yaw) / 90f - 1f, hipWeight(regular, MechaAnimPreset.HIP_BACK), 1e-6);
+                for (var anim : active) assertEquals(Math.clamp(1f + pitch / 45f, 0f, 2f), anim.getTime(), 1e-5);
+                for (var target : List.of(regular, forwardOnly)) {
+                    assertEquals(1, active.stream().filter(a -> a.getHolder() == target)
+                            .mapToDouble(AnimInstance::getCurrentWeight).sum(), 1e-6);
+                }
+            }
+        }
+        context.setAimRotation(0, 90);
+        step(0, 2);
+        assertEquals(1f, hipWeight(regular, MechaAnimPreset.HIP_LEFT));
+        assertEquals(1f, hipWeight(forwardOnly, MechaAnimPreset.HIP_LEFT));
+        vars.set(COMBAT_POSE, CombatPose.AIM);
+        for (int i = 0; i < 14; i++) step(0, 2);
+        assertEquals(1f, hipWeight(regular, MechaAnimPreset.AIM));
+        assertTrue(hold.getActiveAnimInstances().stream().noneMatch(a -> a.getHolder() == forwardOnly),
+                "仅提供腰射的部件不能把腰射动作带入精瞄");
+        assertTrue(forwardOnly.controller.getLayers().get(MechaAnimGroups.HOLD_GUN).snapshotAnimations().isEmpty());
+        assertEquals(1, regular.controller.getLayers().get(MechaAnimGroups.HOLD_GUN).snapshotAnimations().size());
+    }
+
+    private float hipWeight(Target target, String clip) {
+        return hold.getActiveAnimInstances().stream()
+                .filter(a -> a.getHolder() == target && a.getOrigin() == clips.get(clip))
+                .findFirst().orElseThrow().getCurrentWeight();
+    }
+
+    @Test
+    void leftRearPassesUnderTheArmAndStaysOnTheSameSideThroughTheSeam() {
+        start(Gait.JOG);
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        vars.set(COMBAT_POSE, CombatPose.HIP);
+        context.setAimRotation(0, 90);
+        for (int i = 0; i < 15; i++) step(0, 2);
+        var active = List.copyOf(hold.getActiveAnimInstances());
+        context.setAimRotation(0, -179);
+        step(0, 2);
+        assertEquals(1, hipWeight(regular, MechaAnimPreset.HIP_BACK_LEFT), "从左侧单步跨过正后方应保留来向");
+        for (int pitch = -45; pitch <= 45; pitch += 15) {
+            for (int yaw = 90; yaw <= 180; yaw += 5) {
+                context.setAimRotation(pitch, yaw);
+                step(0, 2);
+                assertEquals(active, hold.getActiveAnimInstances());
+                assertEquals((yaw - 90) / 90f, hipWeight(regular, MechaAnimPreset.HIP_BACK_LEFT), 1e-6);
+                var forward = gunDirection();
+                var target = new Vector3f(0, 0, -1).rotateX((float) Math.toRadians(pitch))
+                        .rotateY((float) Math.toRadians(yaw));
+                assertTrue(forward.dot(target) > Math.cos(Math.toRadians(12)),
+                        "左后射偏离 " + pitch + " / " + yaw + "，实际 " + forward);
+            }
+        }
+        for (float yaw : new float[]{-179, 180, -169, -165}) {
+            context.setAimRotation(0, yaw);
+            step(0, 2);
+            assertEquals(1, hipWeight(regular, MechaAnimPreset.HIP_BACK_LEFT));
+        }
+        context.setAimRotation(0, -160);
+        step(0, 2);
+        var w = hipWeight(regular, MechaAnimPreset.HIP_BACK_LEFT);
+        assertTrue(w > 0 && w < 1, "超过滞回角才逐渐换侧");
+        for (int i = 0; i < 12; i++) step(0, 2);
+        assertEquals(0, hipWeight(regular, MechaAnimPreset.HIP_BACK_LEFT));
+        assertEquals(70f / 90, hipWeight(regular, MechaAnimPreset.HIP_BACK), 1e-6);
+        context.setAimRotation(0, 170);
+        step(0, 2);
+        assertEquals(1, hipWeight(regular, MechaAnimPreset.HIP_BACK));
+    }
+
+    @Test
+    void rearShotAndRetriggerKeepRearPoseAndRunningPhase() {
+        start(Gait.JOG);
+        vars.set(OPERATOR_MODE, OperatorMode.COMBAT);
+        vars.set(COMBAT_POSE, CombatPose.HIP);
+        context.setAimRotation(0, 180);
+        for (int i = 0; i < 36; i++) step(0, 2);
+        var gait = stand.getActiveAnimInstances().getFirst();
+        double start = regular.controller.blendBone("UpperBody").getRotation().y;
+        assertTrue(start < Math.toRadians(-45));
+        for (int i = 0; i < 2; i++) {
+            step(0, 2, MotionEvent.HIP_FIRE);
+            for (int j = 0; j < 6; j++) {
+                step(0, 2);
+                assertEquals(start, regular.controller.blendBone("UpperBody").getRotation().y, Math.toRadians(10));
+                assertEquals(1f, hipWeight(regular, MechaAnimPreset.HIP_BACK));
+                assertSame(gait, stand.getActiveAnimInstances().getFirst());
+                assertEquals(1, regular.controller.getLayers().get(MechaAnimGroups.FIRE).snapshotAnimations().size());
+            }
+        }
+        for (int i = 0; i < 25; i++) step(0, 2);
+        assertEquals(start, regular.controller.blendBone("UpperBody").getRotation().y, 1e-5);
+        assertTrue(regular.controller.getLayers().get(MechaAnimGroups.FIRE).snapshotAnimations().isEmpty());
     }
 
     @Test

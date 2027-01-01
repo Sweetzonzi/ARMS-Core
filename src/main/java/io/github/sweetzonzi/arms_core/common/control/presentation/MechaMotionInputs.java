@@ -106,8 +106,15 @@ public final class MechaMotionInputs {
         hoverTiltStates.clear();
     }
 
-    /** 服务端物理线程。局部轴按实际根刚体朝向投影世界速度，使慢速转身起步期间即可先向侧面迈步。 */
-    public void updateServerInputs(MechaCharacter body, PhysicsRigidBody root, float dt, boolean warped) {
+    /**
+     * 服务端物理线程为步态和持枪采样同一份根刚体朝向。
+     * @param body 整机控制器
+     * @param root 根刚体
+     * @param dt 本步秒数
+     * @param warped 本步是否发生传送
+     * @return 实际世界偏航（度，向右为正），水平投影退化时使用控制器目标
+     */
+    public float updateServerInputs(MechaCharacter body, PhysicsRigidBody root, float dt, boolean warped) {
         float yaw = (float) Math.toDegrees(body.getCurrentYaw());
         float rootYaw = rootYawDegrees(root.getPhysicsRotation(rootRotation), rootForward, yaw);
         if (warped) resetMotionFilters();
@@ -116,6 +123,7 @@ public final class MechaMotionInputs {
         molangContext.setWorldVelocity(velocity.x, velocity.y, velocity.z, rootYaw, body.getMoveIntent());
         body.getHorizontalVelocity(velocity);
         publishMotion(velocity.x, velocity.y, velocity.z, yaw, angularY, dt);
+        return rootYaw;
     }
 
     /** 客户端主线程每 tick 取一次呈现样本。 */

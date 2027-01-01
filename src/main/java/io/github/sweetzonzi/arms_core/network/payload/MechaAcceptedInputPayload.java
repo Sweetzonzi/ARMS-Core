@@ -19,7 +19,7 @@ import java.util.UUID;
 /**
  * 服务端已接受并广播给同维度客户端的 4 路原始武器输入副本。
  * <p>
- * 载荷只携带 4 路扳机位掩码与执行者路由身份，不携带 {@code AimInputSignal}、瞄准点、目标或来源代次。
+ * 载荷携带 4 路扳机位掩码、世界观察方向和执行者身份。锁定目标单独同步，各端按本地眼位求方向。
  * {@code lookWorld} 为零向量且掩码为 0 表示清除本装配体的武器输入。
  */
 public record MechaAcceptedInputPayload(
@@ -83,8 +83,6 @@ public record MechaAcceptedInputPayload(
             controller.clearWeaponInputFromSync();
             return;
         }
-        if (receiver.level().getEntity(payload.executingPlayerId()) instanceof Player executor) {
-            controller.applyWeaponInputFromSync(executor.getId(), payload.weaponTriggerMask(), payload.lookWorld());
-        }
+        controller.applyWeaponInputFromSync(payload.executingPlayerId(), payload.weaponTriggerMask(), payload.lookWorld());
     }
 }

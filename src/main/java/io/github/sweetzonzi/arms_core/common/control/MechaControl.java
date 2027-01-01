@@ -273,6 +273,8 @@ public class MechaControl {
     /** 头部相对机体的目标姿态（度），X 为低头正俯仰，Y 为向右正偏航。 */
     @Getter
     private volatile Rotations headRotation = REST_HEAD;
+    /** 同一次举枪竖直瞄准时沿用的相对偏航（度，左正），仅物理线程读写。 */
+    private float aimYaw;
     /** 客户端本地观察方向与同步机体偏航，供无身体的一侧推导原始观察角。 */
     private volatile Vec3 clientLookWorld = Vec3.ZERO;
     private volatile float clientBodyYaw;
@@ -591,16 +593,39 @@ public class MechaControl {
     }
 
     /**
-     * 物理线程按本步逻辑输出更新机构、动画与地面驱动。各部件提交关节目标后才实际施力。
+     * 物理线程在没有单独武器输入时以观察方向完成本步。
      * @param dt 物理步长，单位为秒
      * @param state 本步控制器的可用状态
      */
     public void finishPhysicsStep(float dt, ControllerState state) {
+        finishPhysicsStep(dt, state, Vec3.ZERO, Float.NaN);
+    }
+
+    /**
+     * 物理线程按本步逻辑输出更新机构、动画与地面驱动。各部件提交关节目标后才实际施力。
+     * @param dt 物理步长，单位为秒
+     * @param state 本步控制器的可用状态
+     * @param weaponDirection 双端武器输入的世界方向，无输入时用观察方向
+     * @param rootYaw 服务端根刚体实际偏航（度，向右为正），客户端传 NaN 并采用呈现帧
+     */
+    public void finishPhysicsStep(float dt, ControllerState state, Vec3 weaponDirection, float rootYaw) {
         var snap = getConditionSnapshot();
-        Rotations look = hasBody()
-                ? (snap.isDead() ? REST_HEAD : solveLook((float) Math.toDegrees(body.getCurrentYaw()), snap.lookWorld()))
-                : solveLook(clientBodyYaw, clientLookWorld);
+        float yaw = hasBody() ? (float) Math.toDegrees(body.getCurrentYaw())
+                : presentedMotion == null ? clientBodyYaw : presentedMotion.yaw();
+        Vec3 sight = hasBody() ? snap.lookWorld() : clientLookWorld;
+        Rotations look = hasBody() && snap.isDead() ? REST_HEAD : solveLook(yaw, sight);
+        Rotations aim = REST_HEAD;
+        var pose = getCurrentCombatPose();
+        if (pose != CombatPose.READY && state == ControllerState.ACTIVE && !snap.isDead()) {
+            Vec3 direction = weaponDirection.lengthSqr() > 1e-8 ? weaponDirection : sight;
+            // 精瞄时控制器可立即对准目标，根刚体仍在追赶。用当前身姿的偏差驱动上身。
+            if (presentedMotion != null) rootYaw = presentedMotion.rootYaw();
+            float baseYaw = pose == CombatPose.AIM && Float.isFinite(rootYaw) ? rootYaw : yaw;
+            aim = solveLook(baseYaw, direction, resetPresentation ? 0f : aimYaw);
+        }
+        aimYaw = aim.getY();
         presentation.setLookRotation(look);
+        presentation.setAimRotation(aim);
         presentation.setHeadRotation(headRotation);
         if (hasBody()) presentation.setWalkSpeedScale(body.getWalkPathScale());
         if (hasBody() && state == ControllerState.ACTIVE) {
@@ -1113,10 +1138,15 @@ public class MechaControl {
      * @return X 为俯仰（上正）、Y 为相对偏航（左正）、Z 为 0 的角度
      */
     static Rotations solveLook(float bodyYawDegrees, Vec3 look) {
+        return solveLook(bodyYawDegrees, look, 0f);
+    }
+
+    /** 物理线程在视线与竖直轴重合时用指定的相对偏航角（度）维持水平姿态。 */
+    private static Rotations solveLook(float bodyYawDegrees, Vec3 look, float verticalYaw) {
         if (look == null || !(look.lengthSqr() > 1e-8)) return REST_HEAD;
         double horizontal = look.horizontalDistance();
         float pitch = -(float) Math.toDegrees(Math.atan2(-look.y, horizontal));
-        float yaw = 0f;
+        float yaw = verticalYaw;
         if (horizontal > 1e-8) {
             float lookYaw = (float) Math.toDegrees(Math.atan2(-look.x, look.z));
             float relative = Mth.wrapDegrees(lookYaw - bodyYawDegrees);

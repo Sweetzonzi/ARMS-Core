@@ -282,10 +282,25 @@ sourceSets.main.resources.srcDir generateModMetadata
 // To avoid having to run "generateModMetadata" manually, make it run on every project reload
 neoForge.ideSyncTask generateModMetadata
 
+// 用同一套装配分别核对全量肩肘跟瞄、纯动画和随包权重。
+tasks.named('processResources') {
+    def frames = 'spark_modules/arms_core.builtin/arms_core/arms_frames'
+    [true, false].each { enabled ->
+        from("src/main/resources/$frames") {
+            include 'regular_wheel.json'
+            if (enabled) include 'regular.json'
+            into frames
+            rename { enabled ? "gametest_ik_$it" : "gametest_ik_off_$it" }
+            filter { line -> line.replaceAll(/"ik"\s*:\s*\{[^}]*}/, '"ik": ' + enabled) }
+        }
+    }
+}
+
 // GameTest 只服务开发期的 runGameTestServer：那条 run 加载的是 classes 目录而不是 jar，
 // 因此发布产物（jar / sourcesJar）排除这批类，游戏内用不到它们。
 tasks.withType(Jar).configureEach {
     exclude 'io/github/sweetzonzi/arms_core/common/gametest/**'
+    exclude '**/arms_frames/gametest_ik_*.json'
 }
 
 // Example configuration to allow publishing using the maven-publish plugin

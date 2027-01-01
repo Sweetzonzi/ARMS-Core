@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.util.PPhase;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
+import com.mojang.authlib.GameProfile;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
@@ -157,8 +158,12 @@ public class MechaTargetLockGameTest {
     public static void rightArmFollowsWeaponLockAndReturnsToSight(GameTestHelper helper) {
         var level = helper.getLevel();
         var core = ArmsCore.fromFrame(level, UUID.randomUUID(),
-                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "regular"), new Transform());
-        var player = helper.makeMockPlayer(GameType.SURVIVAL);
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "gametest_ik_regular"), new Transform());
+        // 驾驶员在旁观客户端是非本地玩家。GameTestHelper.makeMockPlayer 固定返回本地玩家。
+        var player = new Player(level, BlockPos.ZERO, 0, new GameProfile(UUID.randomUUID(), "arms-observed")) {
+            @Override public boolean isSpectator() { return false; }
+            @Override public boolean isCreative() { return false; }
+        };
         var cow = new Cow(EntityType.COW, level);
         cow.setNoGravity(true);
         cow.setNoAi(true);
@@ -196,8 +201,18 @@ public class MechaTargetLockGameTest {
                     cow.setPos(10, 179.5, 11);
                     helper.assertTrue(level.addFreshEntity(cow), "放置偏离观察射线的目标");
                     helper.assertTrue(!host.canAutoAcquireTarget(EntityTarget.of(cow)), "不能自动锁定普通动物");
+                    // 模拟旁观端处理驾驶员的广播，锁定点按独立的同步路径生效。
+                    host.applyWeaponInputFromSync(player.getId(), 0b1111, look.reverse());
+                    core.tickBody();
+                    helper.assertTrue(!host.hasWeaponInput() && host.getWeaponTriggerMask() == 0
+                            && host.getWeaponDirection().equals(look.reverse()), "旁观者保留手瞄朝向且不接管扳机");
                     host.targetLock().lockTarget(TargetIdentity.of(EntityTarget.of(cow)));
                     helper.assertTrue(host.targetLock().point(1) != null, "应锁定侧前方目标");
+                    core.tickBody();
+                    var expected = host.targetLock().point(1).subtract(player.getEyePosition());
+                    helper.assertTrue(host.getWeaponDirection().distanceToSqr(expected) < 1e-6, "旁观跟瞄使用本端锁定点");
+                    host.clearWeaponInputFromSync();
+                    helper.assertTrue(host.getWeaponDirection().equals(Vec3.ZERO), "撤销广播应清除旁观持枪方向");
                     helper.assertTrue(host.acceptServerWeaponInput(player, 0, look), "接受主武器手瞄输入");
                     sampleArm(core, EntityTarget.of(cow).point(1), first);
                 })
@@ -287,6 +302,11 @@ public class MechaTargetLockGameTest {
 
     private static void sampleArm(ArmsCore core, Vec3 expected, CompletableFuture<Void> result) {
         core.tickBody();
+        var eye = ((Player) core.getHost().getHostEntity()).getEyePosition();
+        var held = core.getControllerSubsystem().getWeaponDirection();
+        if (held.normalize().dot(expected.subtract(eye).normalize()) < .999) {
+            throw new AssertionError("持枪方向未跟随锁定或手瞄 " + held + "，期望 " + expected.subtract(eye));
+        }
         var weapon = core.getControllerSubsystem().getMainWeapons().getFirst().controller();
         SparkLevel.getPhysicsLevel(core.getLevel()).submitImmediateTask(PPhase.ALL, () -> {
             try {

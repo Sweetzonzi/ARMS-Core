@@ -358,6 +358,9 @@ class MechaMolangContextTest {
         String upperBodyPitch = upperBodyRotation.get(0).getAsString();
         String headPitch = headRotation.get(0).getAsString();
         MechaMolangContext context = new MechaMolangContext();
+        var modes = new StateVariableContainer();
+        modes.set(MechaStateVariableKeys.OPERATOR_MODE, OperatorMode.EXPLORE);
+        context.attachVariables(modes);
 
         // 零点：平视正前时全部四通道为 0
         context.setLookRotation(0f, 0f);
@@ -395,6 +398,12 @@ class MechaMolangContextTest {
         double clampedPitch = Math.abs(eval(context, upperBodyPitch)) + Math.abs(eval(context, headPitch));
         assertTrue(clampedYaw > 0.0 && clampedYaw < 180.0, "大偏航应被限幅");
         assertTrue(clampedPitch > 0.0 && clampedPitch < 120.0, "大俯仰应被限幅");
+        modes.set(MechaStateVariableKeys.OPERATOR_MODE, OperatorMode.COMBAT);
+        for (var channel : List.of(upperBodyYaw, upperBodyPitch, headYaw, headPitch)) {
+            assertEquals(0.0, eval(context, channel), 1e-6, "战斗时观察层应让出腰和头");
+        }
+        modes.set(MechaStateVariableKeys.OPERATOR_MODE, OperatorMode.EXPLORE);
+        assertEquals(clampedYaw, Math.abs(eval(context, upperBodyYaw)) + Math.abs(eval(context, headYaw)), 1e-6);
     }
 
     // ==========================================

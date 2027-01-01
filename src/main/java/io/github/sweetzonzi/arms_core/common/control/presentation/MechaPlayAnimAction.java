@@ -86,7 +86,7 @@ public final class MechaPlayAnimAction implements StateAction {
     private static OAnimation resolveClip(MultiAnimStateMachine machine, IAnimatable<?> target, String name) {
         if (machine.getStateMachineGraph() == MechaPresentationGraphs.HOLD_GUN) {
             var clip = machine.findAnimation(target, name);
-            if (clip == null && !name.equals(MechaAnimPreset.HIP)) clip = machine.findAnimation(target, MechaAnimPreset.HIP);
+            if (clip == null && name.equals(MechaAnimPreset.READY)) clip = machine.findAnimation(target, MechaAnimPreset.HIP);
             if (clip == null && !name.equals(MechaAnimPreset.READY)) clip = machine.findAnimation(target, MechaAnimPreset.READY);
             return clip != null ? clip : machine.findAnimation(target, "hold_gun");
         }

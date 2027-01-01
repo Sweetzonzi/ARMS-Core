@@ -327,7 +327,7 @@ public final class MechaAnimPresenter {
                 applyWalkRate(machine);
                 applyTurnRate(machine);
             } else if (machine.getStateMachineGraph() == MechaPresentationGraphs.HOLD_GUN) {
-                weapons.advance(machine, events, entering || reset);
+                weapons.advance(machine, events, entering || reset, walkDt);
             }
         }
         for (int i = fadingWalks.size() - 1; i >= 0; i--) {
@@ -499,6 +499,7 @@ public final class MechaAnimPresenter {
     private boolean autoHeadRotation = true;
     private Rotations headRotation = new Rotations(0, 0, 0);
     private Rotations lookRotation = new Rotations(0, 0, 0);
+    private Rotations aimRotation = new Rotations(0, 0, 0);
 
     /** @param enabled 素体是否在基础动画上叠加标准头部观察层，首次绑定前设置 */
     public void setAutoHeadRotation(boolean enabled) {
@@ -513,6 +514,11 @@ public final class MechaAnimPresenter {
     /** @param rotation 相对机体的原始观察目标角（X 俯仰向上为正，Y 偏航向左为正且未限幅），每个物理步在动画采样前更新 */
     public void setLookRotation(Rotations rotation) {
         lookRotation = rotation;
+    }
+
+    /** @param rotation 双端物理线程采用的持枪角（度，X 向上为正，Y 相对机体向左为正） */
+    public void setAimRotation(Rotations rotation) {
+        aimRotation = rotation;
     }
 
     private void start(List<IAnimatable<?>> readyTargets, OAnimationSet standard) {
@@ -797,6 +803,7 @@ public final class MechaAnimPresenter {
         if (!(molangContext instanceof MechaMolangContext source)) return;
         source.setHeadRotation(headRotation.getX(), headRotation.getY());
         source.setLookRotation(lookRotation.getX(), lookRotation.getY());
+        source.setAimRotation(aimRotation.getX(), aimRotation.getY());
         for (IAnimatable<?> target : current) {
             if (target.getMolangContext() instanceof MechaMolangContext context) {
                 context.copyCoreValuesFrom(source);

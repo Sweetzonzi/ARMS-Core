@@ -43,14 +43,95 @@ def upper(clip, firing=False):
     return {"loop": not firing, "animation_length": clip["animation_length"], "bones": bones}
 
 
-def first_pose(clip):
-    result = {}
-    for name, bone in clip["bones"].items():
-        if name in WEAPON:
-            continue
-        value = bone["rotation"]
-        result[name] = {"rotation": value["0.0"] if isinstance(value, dict) else value}
-    return {"loop": "hold_on_last_frame", "animation_length": 1, "bones": result}
+# regular 回身射击预览的平举姿态与上下两个端点，均为 Bedrock 导出角（度）。
+# 每行依次为胸、右上臂、右小臂。末列为头部相对胸口的平视偏航。
+HOLDS = {
+    "combat_hip": (
+        ([10.32, -37.33, -0.91], [9.9, 19.88, 10.53], [-52.61, -9.05, -0.41]),
+        ([-3.18, -37.0141, 0], [-7.347, 27.703, 23.897], [-56.969, 0, 0]),
+        ([-17.76, -36.81, -0.57], [-27.95, 34.66, 27.27], [-65.18, 6.15, 0.2]), 37),
+    "combat_hip_left": (
+        ([3.85, -50.24, 8.91], [-28.37, -3.01, 42.27], [-79.44, -44.39, -0.82]),
+        ([0, -50, 0], [-44.6, 8.5, 32.8], [-83.6, -31.5, -0.8]),
+        ([-2.96, -49.79, -9.08], [-54.42, 16.63, 16.66], [-87.41, -17.59, -0.8]), -32),
+    "combat_hip_right": (
+        ([0.67, 24.65, -9.11], [27.9, 19.79, 30.59], [-48.07, -4.84, 0.09]),
+        ([0, 25, 0], [17.65, 25.1, 52.45], [-50.1, 6.49, 0.72]),
+        ([-3.33, 25.42, 8.92], [11.55, 35.37, 67.34], [-57.27, 18.75, 1.26]), 44),
+    "combat_hip_back": (
+        ([-12.26, 55.37, -1.06], [47, 70.3, 47.29], [-23.75, 48.92, 5.98]),
+        ([0, 55, 0], [39.6, 66.6, 62.4], [-40, 45, 6]),
+        ([11.55, 55.39, 1.11], [18.95, 68.23, 73], [-57.93, 50.19, 6.56]), 54),
+    # 从左侧跨胸，右肘留在身前，前臂由左腋下向后送出。
+    "combat_hip_back_left": (
+        ([-17.44, -15.44, 18.88], [-103.8, -46.34, 47.53], [-105.4, -77, 11]),
+        ([-8.86, -27.07, -0.14], [-72.14, -47.82, 7.42], [-114.91, -77, 0.44]),
+        ([-1.74, -13.59, -10.16], [-66.38, -48.49, 3.79], [-127.14, -48.42, -11]), -54),
+    "combat_aim": (
+        ([15.26, 0, 0], [-34.19632, -6.77515, 23.07828], [-34.82, -19.77, -1.49]),
+        ([0, 0, 0], [-57.04102, 6.70839, 27.33022], [-34.8, -11.6, -0.8]),
+        ([-16.31, 0, 0], [-72.88994, 19.68721, 17.91664], [-39.95, -3.09, -0.17]), 0),
+}
+
+
+def hold(clip, name):
+    down, level, up, yaw = HOLDS[name]
+    bones = {}
+    for key, bone in clip["bones"].items():
+        if key not in WEAPON:
+            r = bone["rotation"]
+            bones[key] = {"rotation": r["0.0"] if isinstance(r, dict) else r}
+    for key, values in zip(("UpperBody", "RightArm", "RightForeArm"), zip(down, level, up)):
+        bones[key]["rotation"] = dict(zip(("0.0", "1.0", "2.0"), values))
+    bones["AllHead"]["rotation"] = [0, 0, 0]
+    bones["Head"]["rotation"] = {"0.0": [21, yaw, 0], "1.0": [-level[0][0], yaw, 0], "2.0": [-22, yaw, 0]}
+    if name == "combat_hip_back":
+        bones["LeftArm"]["rotation"] = [-15, 5, -6]
+        bones["LeftForeArm"]["rotation"] = [-40, 5, 0]
+    elif name == "combat_hip_back_left":
+        bones["LeftArm"]["rotation"] = [-22, -8, -52]
+        bones["LeftForeArm"]["rotation"] = [-54, 12, -3]
+    elif name == "combat_aim":
+        bones["LeftArm"]["rotation"] = [-16, 8, -12]
+        bones["LeftForeArm"]["rotation"] = [-56, 9, 1]
+        # 胸口带动双臂和头，颈部只接剩余偏航。俯仰由同一片段的三个姿势给出。
+        twist = "math.clamp(arms.aim_yaw, -55, 55)"
+        for time, (x, _, z) in bones["UpperBody"]["rotation"].items():
+            bones["UpperBody"]["rotation"][time] = [x, f"-{twist}", z]
+            bones["Head"]["rotation"][time][1] = f"math.clamp({twist} - arms.aim_yaw, -55, 55)"
+    return {"loop": "hold_on_last_frame", "animation_length": 2,
+            "anim_time_update": "math.clamp(1 + arms.aim_pitch / 45, 0, 2)", "bones": bones}
+
+
+def recoil(clip, deploy):
+    # Spark 右乘局部旋转增量。以开火首帧为基准，机构首帧须吻合展开终点。
+    bones = {}
+    for key, bone in clip["bones"].items():
+        for channel, frames in bone.items():
+            if not isinstance(frames, dict):
+                continue
+            def value(frame):
+                return frame["post"] if isinstance(frame, dict) else frame
+            base = value(frames["0.0"])
+            if key in WEAPON:
+                deployed = deploy["bones"][key][channel]
+                if isinstance(deployed, dict):
+                    deployed = next(reversed(deployed.values()))
+                assert base == value(deployed), (key, channel)
+            assert base == value(next(reversed(frames.values()))), (key, channel)
+            if all(value(frame) == base for frame in frames.values()):
+                continue
+            delta = {}
+            for time, frame in frames.items():
+                v = value(frame)
+                if channel == "rotation":
+                    offset = angles(product(list(zip(*matrix(base))), matrix(v)))
+                else:
+                    assert channel == "position"
+                    offset = [round(x - y, 5) for x, y in zip(v, base)]
+                delta[time] = dict(frame, post=offset) if isinstance(frame, dict) else offset
+            bones.setdefault(key, {})[channel] = delta
+    return {"loop": False, "animation_length": clip["animation_length"], "bones": bones}
 
 
 def retract(clip):
@@ -108,8 +189,8 @@ def main(folder):
     deploy = drive["arm_weapon_active"]
     write(folder, "combat", {
         "combat_ready": upper(drive["drive_idle_gun"]),
-        "combat_hip": first_pose(fire),
-        "combat_fire": fire,
+        **{name: hold(fire, name) for name in HOLDS},
+        "combat_fire": recoil(fire, deploy),
         "weapon_deploy": deploy,
         "weapon_retract": retract(deploy),
     })

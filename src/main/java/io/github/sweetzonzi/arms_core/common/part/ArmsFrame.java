@@ -7,6 +7,7 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.mech.subsystem.MechaControllerSubsystemAttr;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPartType;
@@ -116,10 +117,46 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
         ).apply(instance, Eye::new));
     }
 
-    /** 手骨和可选炮口须在同一刚体。伸臂比例在跟瞄炮口时决定偏好的屈肘角，单点跟随时限制手部距离。 */
-    public record AimArm(String subPart, String connector, String handBone, float reach, Optional<String> muzzleLocator) {
+    /** 肩肘跟瞄权重。布尔值统一控制两种姿态，按姿态填写时未指定的一侧保持纯动画。 */
+    public record ArmIk(float hip, float aim) {
+        private static final ArmIk FULL = new ArmIk(1, 1);
+        private static final ArmIk OFF = new ArmIk(0, 0);
+        private static final Codec<Float> WEIGHT = Codec.floatRange(0, 1);
+        private static final Codec<ArmIk> CODEC = Codec.withAlternative(
+                RecordCodecBuilder.create(instance -> instance.group(
+                        WEIGHT.optionalFieldOf("hip", 0f).forGetter(ArmIk::hip),
+                        WEIGHT.optionalFieldOf("aim", 0f).forGetter(ArmIk::aim)
+                ).apply(instance, ArmIk::new)), Codec.BOOL, enabled -> enabled ? FULL : OFF);
+
+        /** 物理线程读取当前持枪姿态的目标权重，低持枪固定为零。 */
+        public float weight(CombatPose pose) {
+            return switch (pose) {
+                case READY -> 0;
+                case HIP -> hip;
+                case AIM -> aim;
+            };
+        }
+    }
+
+    /** 手骨和炮口定位器属于同一刚体。开启肩肘 IK 时伸臂比例控制手部距离或偏好屈肘角度。 */
+    public record AimArm(String subPart, String connector, String handBone, float reach, Optional<String> muzzleLocator,
+                         ArmIk weights) {
         public AimArm(String subPart, String connector, String handBone, float reach) {
             this(subPart, connector, handBone, reach, Optional.empty());
+        }
+
+        public AimArm(String subPart, String connector, String handBone, float reach, Optional<String> muzzleLocator) {
+            this(subPart, connector, handBone, reach, muzzleLocator, true);
+        }
+
+        public AimArm(String subPart, String connector, String handBone, float reach, Optional<String> muzzleLocator,
+                      boolean ik) {
+            this(subPart, connector, handBone, reach, muzzleLocator, ik ? ArmIk.FULL : ArmIk.OFF);
+        }
+
+        /** 主线程装配时仅为至少一种姿态启用跟瞄的手臂创建求解器。 */
+        public boolean ik() {
+            return weights.hip() > 0 || weights.aim() > 0;
         }
 
         public static final Codec<AimArm> CODEC = RecordCodecBuilder.create(instance -> instance.group(
@@ -127,7 +164,8 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
                 NAME.fieldOf("connector").forGetter(AimArm::connector),
                 NAME.fieldOf("hand_bone").forGetter(AimArm::handBone),
                 Codec.floatRange(Float.MIN_VALUE, 1f).optionalFieldOf("reach", .9f).forGetter(AimArm::reach),
-                NAME.optionalFieldOf("muzzle_locator").forGetter(AimArm::muzzleLocator)
+                NAME.optionalFieldOf("muzzle_locator").forGetter(AimArm::muzzleLocator),
+                ArmIk.CODEC.optionalFieldOf("ik", ArmIk.FULL).forGetter(AimArm::weights)
         ).apply(instance, AimArm::new));
     }
 

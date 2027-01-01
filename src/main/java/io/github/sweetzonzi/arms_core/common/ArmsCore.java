@@ -512,7 +512,8 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         this.bodyAnimation = DEFAULT_FRAME_ID.equals(frameId.orElse(null)) ? new MechaBodyAnimation(this) : null;
         this.animationMotion = new MechaMotionInputs(bodyAnimation != null
                 ? bodyAnimation.getMolangContext() : corePart.getMechaMolangContext());
-        this.armAim = authoritative && definition != null ? definition.aimArm().map(ArmAim::new).orElse(null) : null;
+        this.armAim = authoritative && definition != null
+                ? definition.aimArm().filter(ArmsFrame.AimArm::ik).map(ArmAim::new).orElse(null) : null;
         this.syncedData = buildSyncedData(this);
         // 呈现缓冲只在客户端分配：服务端没有呈现路径，{@code DATA_POS} 在那边就是权威值本身
         this.presentationMotion = level.isClientSide() ? new PoseMotionBuffer() : null;
@@ -903,9 +904,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
                     ? ControllerState.ACTIVE : ControllerState.DISABLED;
             boolean warped = authoritative && positionIntake.applyPendingWarp();
             control.beginPhysicsStep(dt, warped, controllerState);
+            float rootYaw = Float.NaN;
             if (authoritative) {
                 var body = control.getBody();
-                animationMotion.updateServerInputs(body, getRootSubPart().body, dt, warped);
+                rootYaw = animationMotion.updateServerInputs(body, getRootSubPart().body, dt, warped);
                 var vel = body.getLinearVelocity(new Vector3f());
                 var loc = body.getPhysicsLocation(new Vector3f());
                 animationMotion.updateHoverPresentation(this, vel.x, vel.y, vel.z,
@@ -926,7 +928,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
             else subsystemController.prePhysicsTick();
             boolean active = !warped && controllerState == ControllerState.ACTIVE;
             if (authoritative) control.updateCombatPose(dt, controllerSubsystem.isMainWeaponHeld(), active);
-            control.finishPhysicsStep(dt, controllerState);
+            control.finishPhysicsStep(dt, controllerState, controllerSubsystem.getWeaponDirection(), rootYaw);
             if (armAim != null) armAim.requestPose(this, dt, !active);
             if (authoritative) control.prepareLegs(dt, active && riddenAssembly == null);
             partMap.values().forEach(AbstractPart::onPrePhysicsTick);

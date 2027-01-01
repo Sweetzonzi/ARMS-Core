@@ -89,6 +89,9 @@ public class MechaMolangContext extends MechMolangContext {
     /** 观察目标相对水平面的原始俯仰（度，向上为正） */
     private volatile float lookPitch;
 
+    private volatile float aimYaw;
+    private volatile float aimPitch;
+
     /** 每 tick 位移的世界系 X 分量 (m/tick) */
     private volatile float positionDeltaX;
 
@@ -136,6 +139,8 @@ public class MechaMolangContext extends MechMolangContext {
         headYRotation = source.headYRotation;
         lookYaw = source.lookYaw;
         lookPitch = source.lookPitch;
+        aimYaw = source.aimYaw;
+        aimPitch = source.aimPitch;
         positionDeltaX = source.positionDeltaX;
         positionDeltaY = source.positionDeltaY;
         positionDeltaZ = source.positionDeltaZ;
@@ -228,6 +233,16 @@ public class MechaMolangContext extends MechMolangContext {
     public void setLookRotation(float lookPitch, float lookYaw) {
         this.lookPitch = lookPitch;
         this.lookYaw = lookYaw;
+    }
+
+    /**
+     * 双端物理线程在持枪混合前发布本步瞄准角。
+     * @param pitch 俯仰角，度，向上为正
+     * @param yaw 相对机体的水平角，度，向左为正
+     */
+    public void setAimRotation(float pitch, float yaw) {
+        aimPitch = pitch;
+        aimYaw = yaw;
     }
 
     /**
@@ -400,6 +415,18 @@ public class MechaMolangContext extends MechMolangContext {
     @QueryBinding(value = "look_pitch", namespace = "arms")
     public double queryLookPitch() {
         return lookPitch;
+    }
+
+    /** @return 持枪目标相对机体的偏航角（度，向左为正，范围 ±180°）。 */
+    @QueryBinding(value = "aim_yaw", namespace = "arms")
+    public double queryAimYaw() {
+        return aimYaw;
+    }
+
+    /** @return 持枪目标相对水平面的俯仰角（度，向上为正，范围 ±90°）。 */
+    @QueryBinding(value = "aim_pitch", namespace = "arms")
+    public double queryAimPitch() {
+        return aimPitch;
     }
 
     /** 头部俯仰（度）。 */

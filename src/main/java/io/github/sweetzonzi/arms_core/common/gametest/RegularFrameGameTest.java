@@ -26,6 +26,7 @@ import io.github.sweetzonzi.arms_core.common.control.MechaConditionSnapshot;
 import io.github.sweetzonzi.arms_core.common.control.MechaEvent;
 import io.github.sweetzonzi.arms_core.common.control.MechaRootConstraint;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
+import io.github.sweetzonzi.arms_core.common.control.WorldDirection;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaModelPreset;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimGroups;
@@ -666,26 +667,55 @@ public final class RegularFrameGameTest {
     /** 低持枪不干预，出膛后在腰射姿态下跟瞄。 */
     @GameTest(template = "empty_platform", batch = "armsAim", timeoutTicks = 400)
     public static void rightArmUsesCombatPose(GameTestHelper helper) {
-        checkCombatAim(helper, "regular", 76, new Vec3(0, .1, 1), false, CombatPose.HIP);
+        checkCombatAim(helper, "gametest_ik_regular", 76, new Vec3(0, .1, 1), false, CombatPose.HIP);
+    }
+
+    /** 正后方腰射时默认素体用持枪动画独立驱动肩肘，开火后回到同一持枪方向。 */
+    @GameTest(template = "empty_platform", batch = "armsAim", timeoutTicks = 400)
+    public static void regularFiresBehindWithoutArmIk(GameTestHelper helper) {
+        checkCombatAim(helper, "regular", 108, new Vec3(0, 0, -1), false, CombatPose.HIP);
+    }
+
+    /** 轮足与双足使用同一套持枪采样，俯仰目标由观察方向提供。 */
+    @GameTest(template = "empty_platform", batch = "armsAim", timeoutTicks = 400)
+    public static void wheelAimsWithoutArmIk(GameTestHelper helper) {
+        checkCombatAim(helper, "gametest_ik_off_regular_wheel", 116, new Vec3(0, 1, 1), false, CombatPose.AIM);
+    }
+
+    /** 双足和轮足精瞄都以手部跟瞄补偿动画剩余误差。 */
+    @GameTest(template = "empty_platform", batch = "armsAim", timeoutTicks = 400)
+    public static void regularAssistsAimTowardLeft(GameTestHelper helper) {
+        checkCombatAim(helper, "regular", 124, new Vec3(1, 0, .2), false, CombatPose.AIM);
+    }
+
+    @GameTest(template = "empty_platform", batch = "armsAim", timeoutTicks = 400)
+    public static void wheelAssistsAimTowardRight(GameTestHelper helper) {
+        checkCombatAim(helper, "regular_wheel", 132, new Vec3(-1, 0, .2), false, CombatPose.AIM);
     }
 
     /** 平视远处时验证持枪层及素体选用的瞄准方式。 */
     @GameTest(template = "empty_platform", batch = "armsAim", timeoutTicks = 400)
     public static void regularHoldsGunOnLevelSightLine(GameTestHelper helper) {
-        checkCombatAim(helper, "regular", 100, new Vec3(0, 0, 1), false, CombatPose.AIM);
+        checkCombatAim(helper, "gametest_ik_regular", 100, new Vec3(0, 0, 1), false, CombatPose.AIM);
     }
 
     /** 近处斜向目标能区分从肩和从炮口出发的两条射线。 */
     @GameTest(template = "empty_platform", batch = "armsAim", timeoutTicks = 400)
     public static void wheelArmUsesCombatPoseNearBlock(GameTestHelper helper) {
-        checkCombatAim(helper, "regular_wheel", 92, new Vec3(-.4, -.25, 1), true, CombatPose.AIM);
+        checkCombatAim(helper, "gametest_ik_regular_wheel", 92, new Vec3(-.4, -.25, 1), true, CombatPose.AIM);
     }
 
     private static void checkCombatAim(GameTestHelper helper, String frame, int x, Vec3 look, boolean near,
                                        CombatPose expected) {
         var id = ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, frame);
-        helper.assertTrue(Objects.requireNonNull(ArmsFrameModule.INSTANCE.get(false, id)).aimArm().isPresent(),
-                frame + " 应启用跟瞄");
+        var arm = Objects.requireNonNull(ArmsFrameModule.INSTANCE.get(false, id)).aimArm().orElseThrow();
+        float weight = arm.weights().weight(expected);
+        boolean ik = weight > 0;
+        boolean assist = ik && weight < 1;
+        if (frame.startsWith("gametest_ik_off_")) helper.assertTrue(!arm.ik(), "纯动画夹具应关闭肩肘 IK");
+        else if (frame.startsWith("gametest_ik_")) helper.assertTrue(weight == 1, "跟瞄夹具应使用完整权重");
+        else helper.assertTrue(arm.weights().hip() == 0 && arm.weights().aim() > 0 && arm.weights().aim() < 1,
+                    frame + " 应保留腰射动画并仅辅助精瞄");
         var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(), id, new Transform());
         var player = helper.makeMockPlayer(GameType.SURVIVAL);
         player.setPos(x, 179, 12);
@@ -694,6 +724,7 @@ public final class RegularFrameGameTest {
         core.writeConditionSnapshot(input);
         var level = SparkLevel.getPhysicsLevel(helper.getLevel());
         var prepared = new CompletableFuture<Void>();
+        var raised = new CompletableFuture<Vec3>();
         var aimed = new CompletableFuture<Void>();
         var exited = new CompletableFuture<Void>();
         var released = new CompletableFuture<Void>();
@@ -746,19 +777,45 @@ public final class RegularFrameGameTest {
                             checkHoldGun(core, MechaAnimPreset.READY);
                             checkAimContribution(shoulder, false);
                             checkAimContribution(elbow, false);
+                            if (assist && LocomotionMode.DRIVE.availableIn(core.getLogicState().availableModes())) {
+                                core.postEvent(MechaEvent.TOGGLE_DRIVE);
+                            }
                             if (expected == CombatPose.HIP) core.getMechaControl().onMainWeaponShot();
                             else core.writeConditionSnapshot(input.toBuilder().aiming(true).build());
                             core.prePhysicsTick(.01f);
-                            // 先让 Spark 的动画队列消费换片和开火，再检查混合后的关节目标。
-                            level.submitImmediateTask(PPhase.ALL, () -> {
-                                try {
-                                    checkRaisedArm(core, expected, sight);
-                                    aimed.complete(null);
-                                } catch (Throwable error) {
-                                    aimed.completeExceptionally(error);
+                            raised.complete(sight);
+                        } catch (Throwable error) {
+                            raised.completeExceptionally(error);
+                        }
+                        return null;
+                    });
+                })
+                .thenWaitUntil(() -> helper.assertTrue(raised.isDone(), "等待举枪和姿态切换"))
+                .thenExecute(() -> {
+                    var sight = raised.join();
+                    // 仅精瞄时开启的手臂在收到精瞄输入后才采样手瞄点。
+                    if (ik && arm.weights().hip() == 0) core.tickBody();
+                    level.submitImmediateTask(PPhase.ALL, () -> {
+                        try {
+                            double before = core.getBody().getCurrentYaw();
+                            checkRaisedArm(core, expected, sight, weight);
+                            if (assist && LocomotionMode.DRIVE.availableIn(core.getLogicState().availableModes())) {
+                                if (core.getMechaControl().getCurrentLocomotionMode() != LocomotionMode.DRIVE
+                                        || Math.abs(core.getBody().getCurrentYaw() - before) > 1e-5) {
+                                    throw new AssertionError("轮足精瞄不应驱动车头转向");
                                 }
-                                return null;
-                            });
+                            }
+                            if (assist) {
+                                core.writeConditionSnapshot(input);
+                                core.getMechaControl().onMainWeaponShot();
+                                core.prePhysicsTick(.01f);
+                                if (core.getLogicState().combatPose() != CombatPose.HIP) {
+                                    throw new AssertionError("精瞄松开并出膛时应切到腰射");
+                                }
+                                checkAimContribution(driverAt(core, "right_shoulder_socket"), false);
+                                checkAimContribution(driverAt(core, "right_elbow_socket"), false);
+                            }
+                            aimed.complete(null);
                         } catch (Throwable error) {
                             aimed.completeExceptionally(error);
                         }
@@ -785,14 +842,14 @@ public final class RegularFrameGameTest {
                 .thenWaitUntil(() -> helper.assertTrue(exited.isDone(), "等待退出战斗模式"))
                 .thenExecute(() -> {
                     exited.join();
-                    // 精瞄退出时仍有渐出贡献，腰射用例在战斗模式内已退回低持枪。
+                    // 全量精瞄使用渐出，辅助精瞄用例已切到纯动画腰射。
                     core.tickBody();
                     level.submitImmediateTask(PPhase.ALL, () -> {
                         try {
                             var shoulder = driverAt(core, "right_shoulder_socket");
                             var shoulderStart = aimTargets(shoulder);
                             core.prePhysicsTick(.01f);
-                            checkAimDrive(shoulder, shoulderStart, expected == CombatPose.AIM);
+                            checkAimDrive(shoulder, shoulderStart, weight == 1 && expected == CombatPose.AIM);
                             for (int i = 0; i < 29; i++) core.prePhysicsTick(.01f);
                             checkHoldGun(core, null);
                             checkAimContribution(driverAt(core, "right_shoulder_socket"), false);
@@ -813,9 +870,11 @@ public final class RegularFrameGameTest {
                 .thenSucceed();
     }
 
-    private static void checkRaisedArm(ArmsCore core, CombatPose expected, Vec3 sight) {
+    private static void checkRaisedArm(ArmsCore core, CombatPose expected, Vec3 sight, float weight) {
         var shoulder = driverAt(core, "right_shoulder_socket");
         var elbow = driverAt(core, "right_elbow_socket");
+        boolean ik = weight > 0;
+        double assisted = Double.NaN;
         // 腰射用例等开火动作播完，精瞄用例等持枪混合和跟瞄渐入结束。
         for (int i = 0; i < 39; i++) core.prePhysicsTick(.01f);
         var shoulderStart = aimTargets(shoulder);
@@ -824,13 +883,31 @@ public final class RegularFrameGameTest {
         if (core.getLogicState().combatPose() != expected) {
             throw new AssertionError("持枪姿态未进入 " + expected);
         }
-        checkHoldGun(core, MechaAnimPreset.HIP);
-        checkMuzzleDirection(core, sight);
-        checkAimDrive(shoulder, shoulderStart, true);
-        checkAimDrive(elbow, elbowStart, true);
+        if (ik) {
+            checkHoldGun(core, expected == CombatPose.AIM ? MechaAnimPreset.AIM : MechaAnimPreset.HIP);
+            if (weight == 1) checkMuzzleDirection(core, sight);
+            else assisted = muzzleError(core, sight, false);
+        } else {
+            checkHoldGun(core, expected == CombatPose.AIM ? MechaAnimPreset.AIM : MechaAnimPreset.HIP_BACK);
+            var context = (MechaMolangContext) core.getCorePart().getMolangContext();
+            if (expected == CombatPose.AIM && Math.abs(context.queryAimPitch() - 45) > .01
+                    || expected == CombatPose.HIP && Math.abs(context.queryAimYaw()) < 179) {
+                throw new AssertionError("持枪采样角错误 " + context.queryAimPitch() + " / " + context.queryAimYaw());
+            }
+        }
+        checkAimDrive(shoulder, shoulderStart, ik);
+        checkAimDrive(elbow, elbowStart, ik);
+        if (ik && weight < 1) {
+            // 两个驱动器都已单独重采样，此时读到的是同一物理步去掉 IK 的动画目标。
+            double animated = muzzleError(core, sight, false);
+            if (!(assisted < animated && assisted > 0.05 * animated)) {
+                throw new AssertionError("部分跟瞄应减小偏差并保留动画贡献，动画 " + animated + "°，辅助 " + assisted + "°");
+            }
+        }
         checkAimContribution(driverAt(core, "left_shoulder_socket"), false);
         checkAimContribution(driverAt(core, "left_elbow_socket"), false);
         checkAimContribution(driverAt(core, "waist_socket"), false);
+        if (!ik && expected == CombatPose.AIM) checkAimLead(core);
         if (expected == CombatPose.HIP) {
             // 仍处于战斗模式，主线程的观察点也仍有效。腰射结束本身必须释放 IK。
             for (int i = 0; i < 80; i++) core.prePhysicsTick(.01f);
@@ -842,6 +919,30 @@ public final class RegularFrameGameTest {
         }
     }
 
+    /** 物理线程在两次 Bullet 步进之间切换精瞄朝向，根刚体静止时腰关节目标应立即跟随。 */
+    private static void checkAimLead(ArmsCore core) {
+        var input = core.getMechaControl().getConditionSnapshot();
+        var waist = driverAt(core, "waist_socket").connector;
+        var context = (MechaMolangContext) core.getCorePart().getMolangContext();
+        float base = (float) context.queryAimYaw();
+        double first = Double.NaN;
+        for (float offset : new float[]{-20, 20}) {
+            var facing = WorldDirection.relative(base - offset, 1, 0);
+            core.writeConditionSnapshot(input.toBuilder().facingWorld(facing)
+                    .lookWorld(new Vec3(facing.x(), 0, facing.z())).build());
+            core.prePhysicsTick(.01f);
+            double target = Math.toDegrees(waist.animationTarget(4));
+            if (!(Math.abs(context.queryAimYaw() - offset) < .01 && Double.isFinite(target))) {
+                throw new AssertionError("精瞄未按根刚体求偏航 " + context.queryAimYaw() + "，腰关节目标 " + target);
+            }
+            if (offset < 0) first = target;
+            else if (!(Math.abs(Math.abs(target - first) - 40) < 1)) {
+                throw new AssertionError("腰关节未跟随精瞄转向 " + first + " / " + target);
+            }
+        }
+        core.writeConditionSnapshot(input);
+    }
+
     /** 验证两段驱动采样的实际持枪层，避免测试手工播放的动画掩盖表现图接线错误。 */
     private static void checkHoldGun(ArmsCore core, @org.jetbrains.annotations.Nullable String expected) {
         boolean active = expected != null;
@@ -849,6 +950,10 @@ public final class RegularFrameGameTest {
             var controller = driverAt(core, socket).connector.subPart.part.getAnimController();
             var layer = controller.getLayers().get(MechaAnimGroups.HOLD_GUN);
             var instances = layer == null ? List.<AnimInstance>of() : layer.snapshotAnimations();
+            if (MechaAnimPreset.HIP.equals(expected) || MechaAnimPreset.HIP_BACK.equals(expected)) {
+                if (instances.size() != 5) throw new AssertionError(socket + " 应绑定左右两条腰射路径");
+                instances = instances.stream().filter(a -> a.getCurrentWeight() != 0f).toList();
+            }
             if (instances.size() != (active ? 1 : 0)) {
                 throw new AssertionError(socket + " 持枪层状态不符，预期激活=" + active + "，实际=" + instances);
             }
@@ -863,6 +968,11 @@ public final class RegularFrameGameTest {
 
     /** 从驱动目标重建肘到手的方向，以实际枪口为射线起点。独立于 IK 定位器和发射器修正。 */
     static void checkMuzzleDirection(ArmsCore core, Vec3 sight) {
+        muzzleError(core, sight, true);
+    }
+
+    /** 物理线程按关节目标还原炮口射线。全量跟瞄同时校验屈肘和指向，返回角误差（度）。 */
+    private static double muzzleError(ArmsCore core, Vec3 sight, boolean full) {
         var shoulder = driverAt(core, "right_shoulder_socket").connector;
         var elbow = driverAt(core, "right_elbow_socket").connector;
         var hand = elbow.attachedConnector.subPart;
@@ -889,9 +999,10 @@ public final class RegularFrameGameTest {
         double error = Math.toDegrees(forward.angle(sight.toVector3f().sub(origin)));
         ARMS.LOGGER.info("ArmAim {} distance={} errorDeg={} bendDeg={}", core.getLogicState().combatPose(),
                 sight.toVector3f().distance(origin), error, bend);
-        if (!(error < 1 && bend > 20 && bend < 80)) {
+        if (full && !(error < 1 && bend > 20 && bend < 80)) {
             throw new AssertionError("右臂跟瞄偏角 " + error + "°，屈肘 " + bend + "°，小臂轴 " + forward + "，期望 " + sight.toVector3f().sub(origin).normalize());
         }
+        return error;
     }
 
     /** 物理线程在推进动画前保留关节原生目标，供下一步校验速度前馈。 */

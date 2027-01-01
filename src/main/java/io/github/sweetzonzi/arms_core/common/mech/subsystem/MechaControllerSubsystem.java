@@ -96,11 +96,12 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     /** 上一轮由武器槽写入 AIM_FIRE 的 (接收者, 到达频道) 集合，用于退选与失权时精准清槽。 */
     private final Set<WeaponDeliveryRoute> lastWeaponSignalRoutes = new LinkedHashSet<>();
 
-    /** 本端接受的原始武器输入状态；主线程独占。 */
-    private boolean weaponInputActive;
+    /** 主线程接受武器输入，物理线程据此区分本地驾驶员和旁观者。 */
+    private volatile boolean weaponInputActive;
     /** 4 路扳机按住位掩码（bit 0..3 对应 WEAPON_1..4）；主线程写入，物理线程只读。 */
     private volatile int weaponTriggerMask;
-    private Vec3 weaponLook = Vec3.ZERO;
+    private volatile Vec3 weaponLook = Vec3.ZERO;
+    private volatile Vec3 trackedDirection = Vec3.ZERO;
     private int weaponExecutorId = -1;
     /** 本端信号源的来源代次，供武器控制器作废旧快照。 */
     private long weaponSourceRevision;
@@ -584,6 +585,16 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         return weaponTriggerMask;
     }
 
+    /**
+     * 双端物理线程优先跟踪目标。手瞄时本机直接采用本地视线，旁观者使用服务端接受的方向。
+     * @return 跟踪方向或广播方向，零向量让控制器使用当下的观察输入
+     */
+    public Vec3 getWeaponDirection() {
+        Vec3 tracked = trackedDirection;
+        if (tracked.lengthSqr() > 1e-8) return tracked;
+        return weaponInputActive && getLevel().isClientSide() ? Vec3.ZERO : weaponLook;
+    }
+
     public boolean isWeaponSlotHeld(ActiveWeaponSelection.Slot slot) {
         return (weaponTriggerMask & (1 << slot.index())) != 0;
     }
@@ -615,10 +626,21 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         return true;
     }
 
-    /** 客户端主线程应用广播来的 4 路原始输入。 */
+    /**
+     * 客户端主线程接收服务端认可的输入。旁观机体只保留持枪方向，武器信号由本机驾驶员发布。
+     * @param executorId 驾驶员实体编号
+     * @param triggerMask 四路持续扳机，取低四位
+     * @param lookWorld 世界观察方向，零向量清除输入
+     */
     public void applyWeaponInputFromSync(int executorId, int triggerMask, Vec3 lookWorld) {
         if (!finiteDirection(lookWorld)) {
             clearWeaponInputFromSync();
+            return;
+        }
+        if (!(getLevel().getEntity(executorId) instanceof Player executor)) return;
+        if (!executor.isLocalPlayer()) {
+            if (weaponInputActive) deactivateWeaponInput(false);
+            weaponLook = lookWorld.normalize();
             return;
         }
         applyWeaponInput(executorId, triggerMask & 0xF, lookWorld.normalize());
@@ -631,7 +653,10 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
 
     private void applyWeaponInput(int executorId, int triggerMask, Vec3 look) {
         boolean sourceChanged = !weaponInputActive || weaponExecutorId != executorId;
-        if (sourceChanged) weaponSourceRevision++;
+        if (sourceChanged) {
+            weaponSourceRevision++;
+            trackedDirection = Vec3.ZERO;
+        }
         weaponInputActive = true;
         weaponExecutorId = executorId;
         weaponTriggerMask = triggerMask;
@@ -654,6 +679,7 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
         weaponInputActive = false;
         weaponTriggerMask = 0;
         weaponLook = Vec3.ZERO;
+        trackedDirection = Vec3.ZERO;
         weaponExecutorId = -1;
         if (!wasActive) return;
         weaponSourceRevision++;
@@ -668,6 +694,13 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
 
     private void tickWeaponInput() {
         if (!(getSubPart().part.assembly instanceof ArmsCore)) return;
+        // 旁观端也按本刻的锁定位置更新持枪，目标移动无需等待驾驶员的下一份输入。
+        if (weaponLook.lengthSqr() > 0) {
+            Vec3 point = isWeaponTrackingEnabled() ? targetLock.point(1) : null;
+            Player observer = point == null ? null : targetSensorObserver();
+            trackedDirection = observer == null || getMainWeapons().isEmpty()
+                    ? Vec3.ZERO : point.subtract(observer.getEyePosition());
+        }
         if (!weaponInputActive) {
             clearPublishedWeaponSignals();
             return;

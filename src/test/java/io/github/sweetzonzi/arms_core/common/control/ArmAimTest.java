@@ -2,6 +2,7 @@ package io.github.sweetzonzi.arms_core.common.control;
 
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.CombatPose;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,29 @@ class ArmAimTest {
     }
 
     @Test
+    void armWeightsSeparateHipFromAimAndRejectInvalidInfluence() {
+        var arm = JsonParser.parseString("""
+                {"sub_part":"body","connector":"socket","hand_bone":"tip","ik":{"aim":0.6}}
+                """).getAsJsonObject();
+        var aim = ArmsFrame.AimArm.CODEC.parse(JsonOps.INSTANCE, arm).getOrThrow();
+        assertTrue(aim.ik());
+        assertEquals(0, aim.weights().weight(CombatPose.READY));
+        assertEquals(0, aim.weights().weight(CombatPose.HIP));
+        assertEquals(.6f, aim.weights().weight(CombatPose.AIM));
+        var encoded = ArmsFrame.AimArm.CODEC.encodeStart(JsonOps.INSTANCE, aim).getOrThrow();
+        assertEquals(aim, ArmsFrame.AimArm.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow());
+        arm.getAsJsonObject("ik").addProperty("hip", -.1);
+        assertTrue(ArmsFrame.AimArm.CODEC.parse(JsonOps.INSTANCE, arm).isError());
+        arm.getAsJsonObject("ik").addProperty("hip", 1);
+        arm.getAsJsonObject("ik").addProperty("aim", 1.1);
+        assertTrue(ArmsFrame.AimArm.CODEC.parse(JsonOps.INSTANCE, arm).isError());
+        arm.addProperty("ik", true);
+        var full = ArmsFrame.AimArm.CODEC.parse(JsonOps.INSTANCE, arm).getOrThrow();
+        assertEquals(1, full.weights().weight(CombatPose.HIP));
+        assertEquals(1, full.weights().weight(CombatPose.AIM));
+    }
+
+    @Test
     void frameRequiresConnectedShoulderAndValidReach() {
         var frame = JsonParser.parseString("""
                 {"core":"base","parts":{"base":{"part":"test:a"},"arm":{"part":"test:b"}},
@@ -46,6 +70,10 @@ class ArmAimTest {
         var point = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, frame).getOrThrow().aimArm().orElseThrow();
         assertEquals(.8f, point.reach());
         assertTrue(point.muzzleLocator().isEmpty());
+        assertTrue(point.ik());
+        arm.addProperty("ik", false);
+        var animated = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, frame).getOrThrow().aimArm().orElseThrow();
+        assertFalse(animated.ik());
         arm.addProperty("muzzle_locator", " ");
         assertTrue(ArmsFrame.CODEC.parse(JsonOps.INSTANCE, frame).isError());
         arm.addProperty("muzzle_locator", "barrel");

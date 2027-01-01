@@ -78,10 +78,7 @@ public final class ArmAim {
         return trace(player, eye, eye.add(lookWorld.scale(VIEW_RANGE))).getLocation();
     }
 
-    /**
-     * 主线程每游戏刻在战斗模式下从有效控制者的眼位查询一次瞄准意图点。
-     * 视线不动时也能跟踪经过准星的实体；退出战斗后保留最后一点供物理线程渐出。
-     */
+    /** 主线程按需采集瞄准点。仅精瞄启用的手臂在按下精瞄时开始采集，退出时保留末点供渐出。 */
     public void tick(ArmsCore core) {
         var host = core.getHost();
         var input = core.getMechaControl().getConditionSnapshot();
@@ -89,7 +86,7 @@ public final class ArmAim {
                 || player.level() != core.getLevel() || !player.isAlive() || player.isSpectator()
                 || input.isDead() || input.lookWorld().lengthSqr() == 0 || !core.getControllerSubsystem().isActive()) {
             invalidate();
-        } else if (core.getOperatorMode() == OperatorMode.COMBAT) {
+        } else if (core.getOperatorMode() == OperatorMode.COMBAT && (config.weights().hip() > 0 || input.aiming())) {
             aim = new Aim(aimPoint(player, input.lookWorld()), true, generation);
         } else {
             var last = aim;
@@ -115,10 +112,14 @@ public final class ArmAim {
             return;
         }
         if (chain != null && (boundGeneration != intent.generation || !chain.isValid())) release();
-        // 主线程可在低持枪时预采样。只有本步进入腰射或精瞄才接管肩肘，退回时沿最后一点渐出。
-        boolean tracking = intent.active && control.getCurrentCombatPose() != CombatPose.READY;
-        if (!tracking && weight == 0f) return;
-        weight = Math.clamp(weight + (tracking ? dt : -dt) / MechaAnimPreset.HOLD_BLEND_SECONDS, 0f, 1f);
+        var current = control.getCurrentCombatPose();
+        float strength = config.weights().weight(current);
+        float goal = intent.active ? strength : 0f;
+        if (goal == 0f && weight == 0f) return;
+        // 退出到低持枪时允许渐出。切到纯动画的持枪姿态时立即还给该姿态，避免上一帧的目标拖住手臂。
+        float step = dt / MechaAnimPreset.HOLD_BLEND_SECONDS;
+        weight = current != CombatPose.READY && strength == 0f
+                ? 0f : weight + Math.clamp(goal - weight, -step, step);
         if (weight == 0f) {
             release();
             return;
@@ -137,7 +138,7 @@ public final class ArmAim {
             boundGeneration = intent.generation;
             reported = false;
         }
-        if (tracking) aimPoint = weaponAimPoint(core, intent.point);
+        if (goal > 0f) aimPoint = weaponAimPoint(core, intent.point);
         chain.requestPose();
     }
 

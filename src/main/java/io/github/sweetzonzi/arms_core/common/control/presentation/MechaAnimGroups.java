@@ -19,7 +19,7 @@ public final class MechaAnimGroups {
 
     /** 持枪覆盖步态中的摆臂，闪避仍可接管全身。 */
     public static final int HOLD_GUN = AnimGroups.POSTURE;
-    /** 机构优先于步态，射击可覆盖机构和持枪，整机闪避优先级最高。 */
+    /** 机构优先于步态，单发后坐在持枪和机构上叠加，整机闪避优先级最高。 */
     public static final int WEAPON = AnimGroups.LOCOMOTION + 1;
     public static final int FIRE = AnimGroups.POSTURE + 1;
 
