@@ -641,6 +641,7 @@ public class MechaControl {
     /** 服务端物理线程，在部件动画开始混合前登记腿部任务。 */
     public void prepareLegs(float dt, boolean active) {
         if (hasBody()) body.prepareLegs(locomotion, dt, getCurrentLocomotionMode(), getCurrentGait(),
+                GaitSubGraphs.driveGear(variables), variables.get(WALK_OVERSPEED),
                 active && !resetLocomotion(), variables.get(POSTURE) == Posture.STAND, presentation);
     }
 
@@ -934,6 +935,9 @@ public class MechaControl {
         float horizontalSpeed = (float) Math.sqrt(
                 stateVelocity.x * stateVelocity.x + stateVelocity.z * stateVelocity.z);
         variables.set(StateVariableKeys.SPEED, horizontalSpeed);
+        // 模式切换发生在步态图推进期间，切回步行的第一步也要能读取超速判据。
+        variables.set(WALK_OVERSPEED, GaitSubGraphs.walkOverspeed(horizontalSpeed * body.getWalkPathScale(),
+                locomotion.walkSpeedLimit(), variables.get(WALK_OVERSPEED)));
         // 落地限位已经消掉入射速度，逻辑层需要看到接触前的相对速度来判断硬直。
         variables.set(StateVariableKeys.VERTICAL_SPEED, body.getLandingSpeed() > 0f ? -body.getLandingSpeed() : stateVelocity.y);
         boolean released = !snap.jumpPressed() || pendingEvents.contains(MechaEvent.JUMP_RELEASE);
@@ -1238,7 +1242,7 @@ public class MechaControl {
             // 支撑腿变化和切换模式都可能收窄档位。施力和足迹预测共用筛选后的权重。
             GearResponse.retainGears(driveWeights, mask);
         }
-        var gait = getCurrentGait();
+        var gait = GaitSubGraphs.driveGear(variables);
         int target = (mask & gait.bit()) != 0 ? GearResponse.GEARS.indexOf(gait) : -1;
         if (target >= 0) {
             driveWeights = GearResponse.step(driveWeights,

@@ -39,6 +39,16 @@ class WalkCycleTest {
     }
 
     @Test
+    void matchingSpeedIsLimitedByTheShortestAvailableStrideAndFastestPlayback() {
+        var shortLeg = new WalkCycle.Foot("other", FOOT.stance(), FOOT.samples(), FOOT.contacts(), 1.1f, 1f);
+        var clip = new WalkCycle(1f, 2f, List.of(FOOT, shortLeg));
+        assertEquals(clip.naturalSpeed() * WalkCycle.MAX_RATE * shortLeg.maxStrideScale(), clip.speedLimit());
+        assertEquals(CYCLE.naturalSpeed() * WalkCycle.MAX_RATE * WalkCycle.MAX_STRIDE_SCALE, CYCLE.speedLimit());
+        assertEquals(0f, new WalkCycle(1f, 2f, List.of()).speedLimit());
+        assertEquals(0f, new WalkCycle(1f, Float.NaN, List.of(FOOT)).speedLimit());
+    }
+
+    @Test
     void stepTimeCountsContactGroupsEvenForPairedFeet() {
         var other = new WalkCycle.Foot("paired", FOOT.stance(), FOOT.samples());
         var third = new WalkCycle.Foot("third", new Stance(0.15f, 0.5f, 2f), FOOT.samples());

@@ -304,6 +304,10 @@ public final class LocomotionGameTest {
                         foot.wheel() != drive || foot.status() == null || foot.jointWeight() != 1f)) {
                     throw new AssertionError("支撑末端未按模式绑定 " + feet);
                 }
+                if (mode == LocomotionMode.WALK && (gait == Gait.DRIFT || gait == Gait.IDLE)
+                        && feet.stream().anyMatch(foot -> !foot.grounded() || foot.locked() != (gait == Gait.IDLE))) {
+                    throw new AssertionError("前闪结束后双脚应贴地滑动，停稳时应锁脚 " + feet);
+                }
                 // DRIVE 三个片段的收脚位移均为 [0, 9, -3]，模型比例 0.7，安装帧 Z 反向。
                 var expected = drive ? new Vector3f(0, 9, 3).multLocal(0.7f / 16f) : new Vector3f();
                 for (var ankle : ankles) {

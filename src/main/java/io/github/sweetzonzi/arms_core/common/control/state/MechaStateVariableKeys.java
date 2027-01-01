@@ -76,6 +76,9 @@ public final class MechaStateVariableKeys {
     /** 连通驱动腿各自支持的档位交集。独立控制器默认支持全部档位。 */
     public static final StateVariableKey<Integer> WALK_GEARS =
             key("arms_core:walk_gears", Gait.ALL_GEARS);
+    /** 物理步的实速超出步行片段能覆盖的范围。只在地面步行姿态参与步态选择。 */
+    public static final StateVariableKey<Boolean> WALK_OVERSPEED =
+            key("arms_core:walk_overspeed", false);
     public static final StateVariableKey<Integer> DRIVE_GEARS =
             key("arms_core:drive_gears", Gait.ALL_GEARS);
 
@@ -154,7 +157,7 @@ public final class MechaStateVariableKeys {
     public static final StateVariableKey<Boolean> IS_SPRINTING_G =
             key("arms_core:is_sprinting_gait", false);
 
-    /** 惯性滑行 — 无输入但有残余速度 */
+    /** 惯性滑行或步行超速，允许保留驱动输入。 */
     public static final StateVariableKey<Boolean> IS_DRIFTING =
             key("arms_core:is_drifting", false);
 

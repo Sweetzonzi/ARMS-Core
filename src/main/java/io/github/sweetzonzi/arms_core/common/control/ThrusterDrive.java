@@ -449,7 +449,7 @@ final class ThrusterDrive {
         double scale = mass / dt;
         double preferredBrake = 0, fixedBrake = 0, lift = 0;
         boolean adjustable = false;
-        String gait = variables.get(GAIT).molangName();
+        String gait = GaitSubGraphs.driveGear(variables).molangName();
         Vertical state = variables.get(VERTICAL);
         boolean airborne = variables.get(IS_AIRBORNE) && !variables.get(IS_DODGING);
         boolean airBoost = state == Vertical.AIR_BOOST && airborne;

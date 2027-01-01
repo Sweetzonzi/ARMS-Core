@@ -141,9 +141,9 @@ final class WalkSupport {
         foot.preview = foot.tread;
         foot.crossingTime = Float.NaN;
 
-        // 只有实际到达的脚可以建立固定支点。保持期间重查原落点，不能跟着根滑动。
+        // 滑行时动力腿按当前足印承重。被动腿仍靠实体接触，固定支点须逐步复核。
         foot.fixed = false;
-        if (!planted || !continuous && !capture) {
+        if (!planted || (canMove && frame.driftWithoutSteps) || (!continuous && !capture)) {
             foot.anchorY = Float.NaN;
             return;
         }
@@ -241,19 +241,24 @@ final class WalkSupport {
         return true;
     }
 
+    /**
+     * 物理线程沿实速方向预判足底跨越的踏面。超速滑行保留驱动轨迹，松键时只预判到刹停点。
+     *
+     * @param plan 已写入本步实速和腿部驱动的步态计划
+     */
     void forecast(WalkStepPlan plan) {
         float speed = (float) Math.hypot(plan.vx, plan.vz);
         if (!continuous || !powered || !(speed > 0 && maxRise > 0)) return;
-        // 松键只停止开新步。地形仍按同一条驱动轨迹推到刹停点，不把站定或原地转向当成前进。
         float distance = maxRise / MechaCharacter.MAX_WALK_SLOPE_GRADE;
         var path = plan.trajectory();
-        float seconds = plan.travelling() ? distance / speed : path.brakingTime(distance);
+        boolean advancing = plan.travelling() || path.driven();
+        float seconds = advancing ? distance / speed : path.brakingTime(distance);
         if (!(seconds > 0)) return;
         plan.projectInto(projected, seconds);
         for (int i = 0; i < feet.size(); i++) {
             var foot = feet.get(i);
             foot.forecast(frame, projected, seconds);
-            if (!plan.travelling() && Float.isFinite(foot.crossingTime)) {
+            if (!advancing && Float.isFinite(foot.crossingTime)) {
                 // 足印扫掠给出路程比例。制动不匀速，需在积分轨迹上反查越棱时间。
                 float fraction = foot.crossingTime / seconds;
                 float travel = (float) Math.hypot(projected.rootX - plan.rootX, projected.rootZ - plan.rootZ);

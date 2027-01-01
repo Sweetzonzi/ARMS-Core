@@ -3,6 +3,7 @@ package io.github.sweetzonzi.arms_core.common.control.state;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
+import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -21,6 +22,7 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.LOCOMOTION_MODES;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.MOVE_SPEED_MODIFIER;
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.WALK_GEARS;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.WALK_OVERSPEED;
 import static io.github.sweetzonzi.arms_core.common.control.state.domain.Gait.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -68,6 +70,61 @@ class GaitSubGraphsTest extends LogicStateMachineTestSupport {
         machine.progress(TEST_DT);
         assertEquals(normal, variables.get(GAIT));
         assertFinalPermissions(normal != Gait.IDLE, true);
+    }
+
+    @Test
+    void overspeedUsesSeparateEntryAndRecoveryThresholdsAndRequiresCalibration() {
+        float limit = 4f;
+        float middle = limit + (GaitSubGraphs.DRIFT_ENTRY_SPEED_THRESHOLD + GaitSubGraphs.STOP_SPEED_THRESHOLD) / 2;
+        assertFalse(GaitSubGraphs.walkOverspeed(middle, limit, false));
+        assertTrue(GaitSubGraphs.walkOverspeed(middle, limit, true));
+        assertTrue(GaitSubGraphs.walkOverspeed(limit + 1f, limit, false));
+        assertFalse(GaitSubGraphs.walkOverspeed(limit, limit, true));
+        assertFalse(GaitSubGraphs.walkOverspeed(middle, 0f, true));
+    }
+
+    @Test
+    void switchingToWalkAtSpeedDriftsImmediatelyAndKeepsRespondingToInput() {
+        variables.set(LOCOMOTION_MODES, LocomotionMode.DRIVE.bit());
+        variables.set(WALK_OVERSPEED, true);
+        setMovement(true, false, false, 6f);
+        machine.progress(TEST_DT);
+        assertEquals(JOG, variables.get(GAIT));
+
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit());
+        machine.progress(TEST_DT);
+        assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
+        assertEquals(DRIFT, variables.get(GAIT));
+        assertEquals(JOG, GaitSubGraphs.driveGear(variables));
+        assertEquals(Posture.STAND.speedModifier(), variables.get(MOVE_SPEED_MODIFIER));
+        assertFinalPermissions(true, true);
+        assertOneHotConsistency();
+
+        setMovement(false, false, false, 6f);
+        machine.progress(TEST_DT);
+        assertEquals(DRIFT, variables.get(GAIT));
+        assertEquals(DRIFT, GaitSubGraphs.driveGear(variables));
+        assertEquals(0f, variables.get(MOVE_SPEED_MODIFIER));
+
+        setMovement(true, true, false, 6f);
+        machine.progress(TEST_DT);
+        assertEquals(DRIFT, variables.get(GAIT));
+        assertEquals(CREEP, GaitSubGraphs.driveGear(variables));
+        assertEquals(Posture.STAND.speedModifier(), variables.get(MOVE_SPEED_MODIFIER));
+        variables.set(WALK_OVERSPEED, false);
+        setMovement(true, true, false, 1f);
+        machine.progress(TEST_DT);
+        assertEquals(CREEP, variables.get(GAIT));
+        assertOneHotConsistency();
+    }
+
+    @Test
+    void highSpeedInTheAirDoesNotForceWalkDrift() {
+        variables.set(WALK_OVERSPEED, true);
+        enterPosture(Posture.AIR);
+        setMovement(true, false, false, 6f);
+        progress(2);
+        assertEquals(JOG, variables.get(GAIT));
     }
 
     @Test

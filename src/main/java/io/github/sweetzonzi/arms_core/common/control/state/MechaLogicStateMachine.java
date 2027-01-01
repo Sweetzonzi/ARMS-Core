@@ -186,6 +186,11 @@ public final class MechaLogicStateMachine {
 
         LocomotionMode mode = variables.get(LOCOMOTION_MODE);
         boolean mobile = mode.availableIn(variables.get(LOCOMOTION_MODES));
+        // 滑行中按下或松开方向键都可能留在同一节点，控制力倍率随本步输入更新。
+        if (variables.get(GAIT) == Gait.DRIFT) {
+            variables.set(MOVE_SPEED_MODIFIER, GaitSubGraphs.driveGear(variables).bit() != 0
+                    ? posture.speedModifier() : 0f);
+        }
         variables.set(CAN_MOVE,
                 postureAllowsMove && variables.get(GAIT_CAN_MOVE) && verticalAllowsMove
                         && GaitSubGraphs.requestedGear(variables) != Gait.IDLE);

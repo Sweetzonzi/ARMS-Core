@@ -210,6 +210,21 @@ class WalkSupportTest {
     }
 
     @Test
+    void driftReleasesThePhysicalAnchorWhileTheTreadStillCarriesWeight() {
+        var foot = sole(0, .1f, 0);
+        box(0, 0, 0, 2, 1, 2);
+        for (boolean drifting : new boolean[]{false, true, false}) {
+            frame.driftWithoutSteps = drifting;
+            support.begin(frame, null, null, 0, .01f, true, true, true, frame.range);
+            support.probe(foot, true, 0, 0, 0, true, 0, 0);
+            support.resolve();
+            assertEquals(1, support.count);
+            assertEquals(drifting ? 0 : 1, support.fixed);
+            assertEquals(drifting, Float.isNaN(foot.anchorY));
+        }
+    }
+
+    @Test
     void takeoffRevokesBothKindsOfEvidenceEvenIfTheCenterIsStillOverGround() {
         var foot = sole(0, .1f, 0);
         box(0, 0, 0, 2, 1, 2);
@@ -244,6 +259,30 @@ class WalkSupportTest {
         assertTrue(support.terrain > 0 && support.terrain < .5f);
         assertTrue(foot.crossingTime > 0);
         assertEquals(0, support.fixed);
+    }
+
+    @Test
+    void poweredDriftSeesTheStepAheadWithoutRestartingFootsteps() {
+        var foot = plate();
+        frame.driftWithoutSteps = true;
+        frame.root.z = -.6;
+        box(0, 0, 0, 4, .5f, 4);
+        box(0, .5f, 1, 2, .25f, 1);
+        sample(false, 0, foot);
+        sample(true, 0, foot);
+        var plan = new WalkStepPlan();
+        var legs = List.of(new LegDriveAttr(900, 900, 2, 4, 8, 1, 500, 0));
+        plan.trajectory().drive(legs, new double[]{0, 1, 0}, 1, true, 0, 1, 1, 1,
+                frame.dt, 100, 1, 981, 9.81f, 0, 0, 0, 0);
+        plan.motion(0, frame.root.z, 0, 0, 6f, 0, 0, 0);
+        plan.rhythm(null, null, Float.NaN, 1, 1, false, false, frame.dt);
+        support.forecast(plan);
+        support.resolve();
+        assertFalse(plan.travelling());
+        assertEquals(0, support.fixed);
+        assertEquals(0, support.ground, GroundProbe.EPSILON);
+        assertTrue(foot.crossingTime > 0);
+        assertTrue(support.terrain > 0);
     }
 
     @Test

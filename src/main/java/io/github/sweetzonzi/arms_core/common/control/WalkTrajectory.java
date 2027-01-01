@@ -74,6 +74,9 @@ final class WalkTrajectory {
 
     boolean started() { return started; }
 
+    /** @return 物理线程的预测轨迹是否带有腿部驱动输入，滑行时也可带输入 */
+    boolean driven() { return started && !legs.isEmpty() && moving; }
+
     /** 收步时调度器已停止行走时钟，驱动预测仍可提供制动位移。 */
     private boolean braking() { return started && !legs.isEmpty() && !moving; }
 

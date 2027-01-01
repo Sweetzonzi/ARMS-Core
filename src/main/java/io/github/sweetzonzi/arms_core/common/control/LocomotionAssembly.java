@@ -185,8 +185,8 @@ public final class LocomotionAssembly {
     }
 
     private record Foot(Node legRoot, Support support, LegIk ik) {}
-    private record FrameGaitData(Map<String, WalkCycle> cycles, WalkCycleLoader.IdleStand idleStand) {
-        static final FrameGaitData EMPTY = new FrameGaitData(Map.of(), WalkCycleLoader.IdleStand.EMPTY);
+    private record FrameGaitData(Map<String, WalkCycle> cycles, WalkCycleLoader.IdleStand idleStand, float speedLimit) {
+        static final FrameGaitData EMPTY = new FrameGaitData(Map.of(), WalkCycleLoader.IdleStand.EMPTY, 0f);
     }
     // 按部件安装顺序绑定各模式的末端。只有 WALK 表参与轨道、网络相位和步态调度。
     private final List<Foot> walkFeet = new ArrayList<>();
@@ -429,9 +429,11 @@ public final class LocomotionAssembly {
             legs.add(new WalkCycleLoader.Leg(foot.ik, chain, foot.support.node.subPart, shapes));
         }
         if (legs.isEmpty()) return FrameGaitData.EMPTY;
-        return new FrameGaitData(
-                WalkCycleLoader.load(root.subPart, legs),
-                WalkCycleLoader.sampleIdleStand(root.subPart, legs));
+        var cycles = WalkCycleLoader.load(root.subPart, legs);
+        // 方向切换和降档不应骤然降低整机的迈步上限。滑行期间也能从装配读取同一判据。
+        float limit = 0f;
+        for (var cycle : cycles.values()) limit = Math.max(limit, cycle.speedLimit());
+        return new FrameGaitData(cycles, WalkCycleLoader.sampleIdleStand(root.subPart, legs), limit);
     }
 
     /** 一个部件在每个模式只提供一份动力。未指定支撑几何的部件只要求根有供能。 */
@@ -672,6 +674,20 @@ public final class LocomotionAssembly {
 
     WalkTrajectory walkTrajectory() { return footGait.plan.trajectory(); }
 
+    /** @return 物理线程读取的整机步态速度上限（m/s），零表示没有可用的原片标定 */
+    float walkSpeedLimit() { return walkBinding.gait.speedLimit(); }
+
+    /**
+     * 物理线程在探地前决定步行足端能否随身体滑动。
+     *
+     * @param gait 本步逻辑步态
+     * @param overspeed 速度是否超出步行能力
+     * @return 超速滑行或没有待收步的滑行期间为真
+     */
+    boolean driftWithoutSteps(Gait gait, boolean overspeed) {
+        return gait == Gait.DRIFT && (overspeed || !footGait.hasStepsToSettle());
+    }
+
     void prepareFeet(LegIk.Frame frame, boolean enabled) {
         stepFootprints = List.of();
         boolean stepping = enabled && frame.mode == LocomotionMode.WALK && (frame.plant || frame.walking);
@@ -746,8 +762,13 @@ public final class LocomotionAssembly {
             for (int i = 0; i < feet.size(); i++) {
                 feet.get(i).ik.prepareWalkInput(rig, walkInputs.get(i));
             }
-            footGait.advance(walkInputs, frame.dt, frame.ground);
-            stepFootprints = null;
+            if (frame.driftWithoutSteps) {
+                footGait.followTerrain(walkInputs);
+                stepFootprints = List.of();
+            } else {
+                footGait.advance(walkInputs, frame.dt, frame.ground);
+                stepFootprints = null;
+            }
             if (footprintRequested) {
                 footprints = debugWalkFootprints();
                 footprintRequested = false;

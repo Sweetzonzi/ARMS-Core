@@ -190,13 +190,48 @@ final class FootGaitCoordinator {
     private int lastSwungIndex = -1;
 
     void clear() {
+        clearSteps();
+        plan.clear();
+    }
+
+    /**
+     * 物理线程在创建本步计划前检查上一步的步态。行进结束时，双脚即使都已落地也要先复核站位。
+     *
+     * @return 有行进步态、在途摆腿或待调支点时为真，腿部任务被中断后为假
+     */
+    boolean hasStepsToSettle() {
+        if (wasTravelling) return true;
+        for (int i = 0; i < states.size(); i++) {
+            var st = states.get(i);
+            if (st.mode == Mode.SWINGING || (st.mode == Mode.PLANTED && st.needsSettle)) return true;
+        }
+        return false;
+    }
+
+    /** 物理线程释放各腿的锁定与摆动历史，保留本步地形预判使用的运动轨迹。 */
+    private void clearSteps() {
         for (int i = 0; i < states.size(); i++) states.get(i).reset();
         initialized = prepared = false;
         scheduler.clear();
         wasTravelling = false;
-        plan.clear();
         wasTurning = false;
         lastSwungIndex = -1;
+    }
+
+    /**
+     * 物理线程在滑行期间按动画足端的水平位置逐脚探地。支撑面只约束高度和朝向，
+     * 踏面缺失时释放该脚，停稳或起步时从当前站位建立接触。
+     *
+     * @param inputs 本步已采样基础动画的各腿输入，位置单位为米
+     */
+    void followTerrain(List<FootInput> inputs) {
+        clearSteps();
+        for (int i = 0; i < inputs.size(); i++) {
+            var in = inputs.get(i);
+            if (!in.available) continue;
+            float ground = in.surfaceSampler.sample(in.animX, in.animZ);
+            if (Float.isFinite(ground)) plantAt(state(i), in.animX, ground, in.animZ, in.tipAboveSole, plan.yaw);
+        }
     }
 
     /** 最近一次在停步收步或原地踏步中摆动落稳的腿下标，无记录时返回 -1。 */

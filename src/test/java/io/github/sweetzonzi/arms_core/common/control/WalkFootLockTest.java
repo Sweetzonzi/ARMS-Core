@@ -113,6 +113,73 @@ class WalkFootLockTest {
     }
 
     @Test
+    void releasingMovementKeepsTheSwingUntilLandingButInterruptingTheLegsClearsIt() {
+        var clip = cycle(0.36f, 0.5f);
+        assertFalse(gait.hasStepsToSettle());
+        FootGaitCoordinator.FootState swinging = null;
+        for (int step = 0; step < 100 && swinging == null; step++) {
+            double z = step * DT;
+            gait.plan.motion(0, z, 0, 0, 1, 0, 0, 2);
+            gait.plan.rhythm(clip, clip, step * DT, 1, 1, true, false, DT);
+            for (var in : feet) in.hipZ = in.animZ = in.restZ = z;
+            gait.advance(feet, DT, 0);
+            assertTrue(gait.hasStepsToSettle());
+            for (int i = 0; i < feet.size(); i++) {
+                if (gait.state(i).mode == SWINGING) swinging = gait.state(i);
+            }
+        }
+        assertNotNull(swinging);
+        long sequence = swinging.sequence;
+        gait.plan.motion(0, feet.getFirst().hipZ, 0, 0, 0.8f, 0, 0, 2);
+        gait.plan.rhythm(null, clip, Float.NaN, 1, 1, false, false, DT);
+        gait.advance(feet, DT, 0);
+        assertTrue(gait.hasStepsToSettle());
+        assertEquals(SWINGING, swinging.mode);
+        assertEquals(sequence, swinging.sequence);
+        gait.clear();
+        assertFalse(gait.hasStepsToSettle());
+    }
+
+    @Test
+    void driftFollowsAnimatedFeetOverTerrainThenPlantsAtTheCurrentStance() {
+        gait.advance(feet, DT, 0f);
+        var left = gait.state(0);
+        var right = gait.state(1);
+        assertEquals(1f, left.support.weight);
+        right.mode = SWINGING;
+        right.progress = 0.5f;
+        var foot = feet.getFirst();
+        foot.tipAboveSole = 0.1f;
+        foot.surfaceSampler = (x, z) -> z < 1 ? 0f : 0.25f;
+        for (double z : new double[]{0.5, 1.5}) {
+            foot.animZ = z;
+            gait.plan.motion(0, z, 0.25f, 0, 4f, 1f, 0.25f, 2f);
+            gait.prepare(feet, DT);
+            gait.followTerrain(feet);
+            assertFalse(gait.hasStepsToSettle());
+            assertEquals(PLANTED, left.mode);
+            assertEquals(PLANTED, right.mode);
+            assertEquals(0f, left.support.weight);
+            assertEquals(0f, right.support.weight);
+            assertEquals(z, left.targetZ);
+            assertEquals(z < 1 ? 0.1 : 0.35, left.targetTipY, 1e-6);
+            assertEquals(0.25f, left.heading());
+        }
+        foot.surfaceSampler = (x, z) -> Float.NaN;
+        gait.followTerrain(feet);
+        assertEquals(INACTIVE, left.mode);
+        assertEquals(PLANTED, right.mode);
+
+        foot.surfaceSampler = (x, z) -> 0f;
+        for (var in : feet) in.hipZ = in.restZ = in.animZ = 2;
+        gait.plan.motion(0, 2, 0, 0, 0, 0, 0, 2f);
+        gait.advance(feet, DT, 0f);
+        assertEquals(2, right.targetZ);
+        assertEquals(1f, right.support.weight);
+        assertEquals(1f, left.support.weight);
+    }
+
+    @Test
     void contactPreservesWorldPrecisionSoleThicknessAndIndependentTreads() {
         double base = 16_000_000.1234;
         for (var in : feet) {

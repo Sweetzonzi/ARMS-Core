@@ -700,7 +700,21 @@ public class MechaCharacter extends PhysicsRigidBody {
         return idleFeet;
     }
 
+    /**
+     * 服务端物理线程登记腿部任务并预判支撑面。
+     *
+     * @param assembly 当前装配与足端绑定
+     * @param dt 本步时长（s）
+     * @param mode 当前运动模式
+     * @param gait 逻辑步态，决定迈步与滑行
+     * @param driveGear 用于轨迹预测的驱动档位，超速滑行时随输入选择
+     * @param overspeed 实速是否超出步行能力
+     * @param active 是否允许主动控制
+     * @param standing 当前是否为站姿
+     * @param presenter 动画呈现器，缺失时为空
+     */
     void prepareLegs(LocomotionAssembly assembly, float dt, LocomotionMode mode, Gait gait,
+                     Gait driveGear, boolean overspeed,
                      boolean active, boolean standing, @Nullable MechaAnimPresenter presenter) {
         groundAssembly = assembly;
         if (!assembly.hasFeet()) {
@@ -714,10 +728,11 @@ public class MechaCharacter extends PhysicsRigidBody {
                 && mode.isGroundMode() && mode != LocomotionMode.SKIM
                 && gait != Gait.DODGE && !jumpHeld && !isBoosting();
         var intent = moveIntent;
-        idleFeet = enabled && stepping && standing && !intent.present()
+        legFrame.driftWithoutSteps = stepping && assembly.driftWithoutSteps(gait, overspeed);
+        idleFeet = enabled && stepping && standing && !legFrame.driftWithoutSteps && !intent.present()
                 && getHSpeed() < (idleFeet ? 0.20f : 0.10f);
         boolean walking = enabled && stepping && standing && !idleFeet;
-        boolean travelling = walking && walkPredictionVelocity(legFrame.walkVelocity);
+        boolean travelling = walking && !legFrame.driftWithoutSteps && walkPredictionVelocity(legFrame.walkVelocity);
         if (!travelling) getHorizontalVelocity(legFrame.walkVelocity);
         var drive = driveInput;
         if (walking && drive != null && !drive.attrs().isEmpty()
@@ -725,7 +740,7 @@ public class MechaCharacter extends PhysicsRigidBody {
             float friction = walkFriction();
             float slide = slideForce(friction);
             float slope = intent.present() ? slopePathScale(surfaceGradeAlong(intent.x(), intent.z())) : getWalkPathScale();
-            assembly.walkTrajectory().drive(drive.attrs(), drive.weights(), GearResponse.GEARS.indexOf(gait),
+            assembly.walkTrajectory().drive(drive.attrs(), drive.weights(), GearResponse.GEARS.indexOf(driveGear),
                     intent.present(), intent.x(), intent.z(),
                     slope, controlForceScale(), dt, mass, friction, mass * gravity * groundNormal.y, gravity,
                     groundNormal.x * slide, groundNormal.z * slide, walkWallX, walkWallZ);

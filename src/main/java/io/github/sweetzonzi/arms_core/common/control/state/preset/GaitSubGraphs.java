@@ -34,8 +34,8 @@ import static io.github.sweetzonzi.arms_core.common.control.state.graph.SimpleVa
  * </pre>
  *
  * <p>
- * drift 是"有残余水平速度但无自主输入"的状态，与 idle (速度≈0) 区分。
- * 所有姿态均支持 drift，特别在 air 和 water 中极为常见。
+ * 各姿态在松键后有余速时进入 drift。地面步行超速时也进入 drift，
+ * 足端贴地滑动，水平动力继续响应输入档位。
  *
  * @author Sweetzonzi
  */
@@ -96,7 +96,48 @@ public final class GaitSubGraphs {
         return Gait.defaultGear(mask);
     }
 
+    /**
+     * 物理线程按超出步速上限的余量判断滑行，复用停走边界的速度滞回。
+     *
+     * @param speed 沿踏面的实速（m/s）
+     * @param limit 步行片段的速度上限（m/s），零表示没有标定
+     * @param previous 上一物理步是否超速
+     * @return 速度差超过当前边界时为真
+     */
+    public static boolean walkOverspeed(float speed, float limit, boolean previous) {
+        return limit > 0f && speed > limit + (previous ? STOP_SPEED_THRESHOLD : DRIFT_ENTRY_SPEED_THRESHOLD);
+    }
+
+    /**
+     * 物理线程只在地面站姿步行时应用步速上限。
+     *
+     * @param v 本步权威逻辑变量
+     * @return 是否需要因超速滑行
+     */
+    private static boolean slidingWalk(StateVariableContainer v) {
+        return v.get(WALK_OVERSPEED) && v.get(LOCOMOTION_MODE) == LocomotionMode.WALK
+                && v.get(POSTURE) == Posture.STAND && v.get(StateVariableKeys.ON_GROUND);
+    }
+
+    /**
+     * 物理线程选取驱动力、轨迹预测和喷口响应共用的档位。
+     *
+     * @param v 本步权威逻辑变量
+     * @return 有移动输入的超速滑行使用请求档位，其余情况使用逻辑步态
+     */
+    public static Gait driveGear(StateVariableContainer v) {
+        Gait gait = v.get(GAIT);
+        return gait == Gait.DRIFT && v.get(HAS_INPUT) && slidingWalk(v) ? requestedGear(v) : gait;
+    }
+
+    /**
+     * 物理线程选择本步动作，切换模式时使用新模式的档位。
+     *
+     * @param v 本步权威逻辑变量
+     * @return 地面步行超速时选择滑行，无驱动输入时由余速区分待机和滑行
+     */
     private static Gait nextGear(StateVariableContainer v) {
+        if (slidingWalk(v)) return Gait.DRIFT;
         if (!v.get(HAS_INPUT) || v.get(LOCOMOTION_MODE) == LocomotionMode.DRIVE && v.get(DRIVE_STEERING_ONLY)) {
             return Gait.IDLE;
         }
@@ -118,17 +159,22 @@ public final class GaitSubGraphs {
             floatLe(StateVariableKeys.SPEED, STOP_SPEED_THRESHOLD)
     ));
 
-    /** 无输入但仍有可见残余速度。 */
-    private static final StateCondition COND_COASTING = new StateCondition.All(List.of(
-            COND_NO_INPUT,
-            floatGt(StateVariableKeys.SPEED, STOP_SPEED_THRESHOLD)
-    ));
+    /**
+     * 物理线程判断松键后的惯性滑行与超速滑行。
+     *
+     * @param v 本步权威逻辑变量
+     * @param threshold 无驱动时的余速门槛（m/s）
+     * @return 超速或无驱动且余速超过门槛时为真
+     */
+    private static boolean shouldDrift(StateVariableContainer v, float threshold) {
+        Gait next = nextGear(v);
+        return next == Gait.DRIFT || next == Gait.IDLE && v.get(StateVariableKeys.SPEED) > threshold;
+    }
+
+    private static final StateCondition COND_COASTING = new SimpleVariableCondition(v -> shouldDrift(v, STOP_SPEED_THRESHOLD));
 
     /** idle 使用更高的进入阈值，避免在停止边界附近与 drift 抖动。 */
-    private static final StateCondition COND_IDLE_TO_DRIFT = new StateCondition.All(List.of(
-            COND_NO_INPUT,
-            floatGt(StateVariableKeys.SPEED, DRIFT_ENTRY_SPEED_THRESHOLD)
-    ));
+    private static final StateCondition COND_IDLE_TO_DRIFT = new SimpleVariableCondition(v -> shouldDrift(v, DRIFT_ENTRY_SPEED_THRESHOLD));
 
     // ═══════════════════════════════════════════════
     // 空常量复用
@@ -177,7 +223,7 @@ public final class GaitSubGraphs {
         idleTransitions.add(new StateTransition(null, Gait.JOG.molangName(), COND_JOG));
         if (hasSprint)
             idleTransitions.add(new StateTransition(null, Gait.SPRINT.molangName(), COND_SPRINT));
-        // 无输入 + 有残余速度 → drift
+        // 惯性或步行超速时进入滑行。
         idleTransitions.add(new StateTransition(null, Gait.DRIFT.molangName(), COND_IDLE_TO_DRIFT));
         idleTransitions.add(new StateTransition("dodge", Gait.DODGE.molangName(),
                 StateCondition.True.INSTANCE));
@@ -237,11 +283,11 @@ public final class GaitSubGraphs {
                     sprintTransitions, List.of(setSprint), NO_ACTIONS, NO_SUBGRAPHS);
         }
 
-        // ═══ drift — 惯性滑行（所有姿态均有）════
+        // ═══ drift — 惯性滑行或步行超速 ════
         var driftTransitions = new java.util.ArrayList<StateTransition>();
         // 速度归零 → idle
         driftTransitions.add(new StateTransition(null, Gait.IDLE.molangName(), COND_STOPPED));
-        // 恢复输入时按当前可用档位起步。
+        // 步速可匹配且有输入时按当前可用档位起步。
         driftTransitions.add(new StateTransition(null, Gait.CREEP.molangName(), COND_CREEP));
         driftTransitions.add(new StateTransition(null, Gait.JOG.molangName(), COND_JOG));
         if (hasSprint)

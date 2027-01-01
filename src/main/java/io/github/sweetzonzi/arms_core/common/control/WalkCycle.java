@@ -95,6 +95,18 @@ public record WalkCycle(float period, float naturalSpeed, List<Foot> feet, List<
     static final float MAX_RATE = 2f;
     static final float MAX_STRIDE_SCALE = 1.50f;
 
+    /**
+     * 装配加载时按共同步频和各腿能达到的步幅计算片段的速度上限。
+     *
+     * @return 沿踏面的最大可匹配速度（m/s），无有效轨迹时为零
+     */
+    float speedLimit() {
+        if (feet.isEmpty() || !(naturalSpeed > 0f) || !Float.isFinite(naturalSpeed)) return 0f;
+        float strideScale = MAX_STRIDE_SCALE;
+        for (var foot : feet) strideScale = Math.min(strideScale, foot.maxStrideScale());
+        return naturalSpeed * MAX_RATE * strideScale;
+    }
+
     /** 原速播放时两组落地事件之间的平均秒数。同步着地只算一次，跨周期的间隔也计入。 */
     float stepPeriod() {
         int groups = 0;

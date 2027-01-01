@@ -40,7 +40,7 @@ final class LegIk {
         LocomotionMode mode;
         @Nullable MechaAnimPresenter presenter;
         float ground, range, dt, yaw, rootYaw, yawRate, dx, dz, walkPathScale, walkClimbRate;
-        boolean plant, walking, travelling, acceptHeight, running;
+        boolean plant, walking, travelling, acceptHeight, running, driftWithoutSteps;
         float steeringSpeed;
         float terrainDelta;
         float poseRootHeight;
