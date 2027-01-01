@@ -65,14 +65,24 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
     private static final Codec<String> NAME = Codec.STRING.validate(name -> name.isBlank()
             ? DataResult.error(() -> "支撑点引用不能为空") : DataResult.success(name));
 
-    /** 指定同一子部件内的命中框，包含该名称下的全部支撑形状。 */
-    public record Support(String subPart, String hitBox) {
-        static final Codec<Support> CODEC = Codec.unboundedMap(NAME, NAME).comapFlatMap(fields -> {
-            if (fields.size() != 2 || !fields.containsKey("sub_part") || !fields.containsKey("hit_box")) {
-                return DataResult.error(() -> "支撑项只接受 sub_part 和 hit_box，两者必填");
+    /**
+     * 内容加载时按命中框声明支撑点，倍率只作用于引用该支撑点的接触摩擦。
+     * @param subPart 本变体内的子部件名
+     * @param hitBox 支撑命中框名，覆盖其全部支撑形状
+     * @param frictionScale 非负有限的摩擦倍率，缺省为 1，零表示无抓地力
+     */
+    public record Support(String subPart, String hitBox, float frictionScale) {
+        static final Codec<Support> CODEC = Codec.<String, Object>dispatchedMap(NAME,
+                key -> "friction_scale".equals(key) ? Codec.floatRange(0f, Float.MAX_VALUE) : NAME
+        ).comapFlatMap(fields -> {
+            if (!(fields.get("sub_part") instanceof String part) || !(fields.get("hit_box") instanceof String box)
+                    || fields.size() != (fields.containsKey("friction_scale") ? 3 : 2)) {
+                return DataResult.error(() -> "支撑项必填 sub_part 和 hit_box，可选 friction_scale");
             }
-            return DataResult.success(new Support(fields.get("sub_part"), fields.get("hit_box")));
-        }, support -> Map.of("sub_part", support.subPart, "hit_box", support.hitBox));
+            return DataResult.success(new Support(part, box, (float) fields.getOrDefault("friction_scale", 1f)));
+        }, support -> support.frictionScale == 1f
+                ? Map.of("sub_part", support.subPart, "hit_box", support.hitBox)
+                : Map.of("sub_part", support.subPart, "hit_box", support.hitBox, "friction_scale", support.frictionScale));
     }
 
     private static final Codec<Float> FORCE = Codec.floatRange(0f, Float.MAX_VALUE);

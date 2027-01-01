@@ -253,12 +253,35 @@ class DirectionalWalkTest {
                 "run", clips.get("run"))));
         var builtin = new OAnimationSet(new LinkedHashMap<>(Map.of("sprint", clips.get("sprint"))));
         for (boolean top : List.of(false, true)) {
-            assertSame(clips.get("walk"), MechaPlayAnimAction.walkGait(local, central, builtin, top));
+            assertSame(clips.get("walk"), MechaPlayAnimAction.walkGait(local, central, builtin, top, Gait.ALL_GEARS));
         }
-        assertSame(clips.get("walk_left"), MechaPlayAnimAction.walkGait(null, central, builtin, false));
-        assertSame(clips.get("run"), MechaPlayAnimAction.walkGait(null, central, builtin, true));
-        assertSame(clips.get("sprint"), MechaPlayAnimAction.walkGait(null, null, builtin, true));
-        assertNull(MechaPlayAnimAction.walkGait(null, null, null, false));
+        assertSame(clips.get("walk_left"), MechaPlayAnimAction.walkGait(null, central, builtin, false, Gait.ALL_GEARS));
+        assertSame(clips.get("run"), MechaPlayAnimAction.walkGait(null, central, builtin, true, Gait.ALL_GEARS));
+        assertSame(clips.get("sprint"), MechaPlayAnimAction.walkGait(null, null, builtin, true, Gait.ALL_GEARS));
+        assertNull(MechaPlayAnimAction.walkGait(null, null, null, false, Gait.ALL_GEARS));
+        int noSprint = Gait.CREEP.bit() | Gait.JOG.bit();
+        assertSame(clips.get("run"), MechaPlayAnimAction.walkGait(null, central, builtin, false, noSprint));
+        assertSame(clips.get("walk"), MechaPlayAnimAction.walkGait(local, central, builtin, false, noSprint));
+    }
+
+    /** 测试线程模拟物理步，检查无步行冲刺档时的常速、换向和轮足切换。 */
+    @Test
+    void jogUsesRunWithoutWalkSprintAndKeepsDirectionChangesLocal() {
+        vars.set(WALK_ANIMATION_GEARS, Gait.CREEP.bit() | Gait.JOG.bit());
+        start(Gait.JOG);
+        step(0, 2);
+        active("run");
+        var forward = stand.getActiveAnimInstances().getLast();
+        assertSame(clips.get("run"), forward.getOrigin());
+        step(2, 0);
+        active("walk_left");
+        assertSame(forward, stand.getActiveAnimInstances().getLast());
+        step(0, 2);
+        active("run");
+        assertSame(forward, stand.getActiveAnimInstances().getLast());
+        vars.set(LOCOMOTION_MODE, LocomotionMode.DRIVE);
+        step(0, 2);
+        assertSame(clips.get("drive_walk"), stand.getActiveAnimInstances().getLast().getOrigin());
     }
 
     @Test

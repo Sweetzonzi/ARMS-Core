@@ -20,7 +20,8 @@
         "supports": {
           "sole": {
             "sub_part": "shin",
-            "hit_box": "LeftShinHitBox"
+            "hit_box": "LeftShinHitBox",
+            "friction_scale": 4.0
           }
         },
         "walk": {
@@ -116,7 +117,8 @@
         "supports": {
           "sole": {
             "sub_part": "shin",
-            "hit_box": "RightShinHitBox"
+            "hit_box": "RightShinHitBox",
+            "friction_scale": 4.0
           }
         },
         "walk": {

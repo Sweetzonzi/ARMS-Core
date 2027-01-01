@@ -21,7 +21,8 @@
         "supports": {
           "sole": {
             "sub_part": "foot",
-            "hit_box": "LeftFootHitBox"
+            "hit_box": "LeftFootHitBox",
+            "friction_scale": 4.0
           },
           "wheel": {
             "sub_part": "wheel",
@@ -194,7 +195,8 @@
         "supports": {
           "sole": {
             "sub_part": "foot",
-            "hit_box": "RightFootHitBox"
+            "hit_box": "RightFootHitBox",
+            "friction_scale": 4.0
           },
           "wheel": {
             "sub_part": "wheel",

@@ -11,6 +11,11 @@
       ],
       "locomotion": {
         "supports": {
+          "sole": {
+            "sub_part": "wheel",
+            "hit_box": "WheelHitBox",
+            "friction_scale": 4.0
+          },
           "wheel": {
             "sub_part": "wheel",
             "hit_box": "WheelHitBox"
@@ -18,7 +23,7 @@
         },
         "walk": {
           "supports": [
-            "wheel"
+            "sole"
           ],
           "max_force": 350,
           "drag_limit": 350,
@@ -103,6 +108,11 @@
       ],
       "locomotion": {
         "supports": {
+          "sole": {
+            "sub_part": "wheel",
+            "hit_box": "WheelHitBox",
+            "friction_scale": 4.0
+          },
           "wheel": {
             "sub_part": "wheel",
             "hit_box": "WheelHitBox"
@@ -110,7 +120,7 @@
         },
         "walk": {
           "supports": [
-            "wheel"
+            "sole"
           ],
           "max_force": 350,
           "drag_limit": 350,
@@ -195,6 +205,11 @@
       ],
       "locomotion": {
         "supports": {
+          "sole": {
+            "sub_part": "wheel",
+            "hit_box": "WheelHitBox",
+            "friction_scale": 4.0
+          },
           "wheel": {
             "sub_part": "wheel",
             "hit_box": "WheelHitBox"
@@ -202,7 +217,7 @@
         },
         "walk": {
           "supports": [
-            "wheel"
+            "sole"
           ],
           "max_force": 350,
           "drag_limit": 350,
@@ -287,6 +302,11 @@
       ],
       "locomotion": {
         "supports": {
+          "sole": {
+            "sub_part": "wheel",
+            "hit_box": "WheelHitBox",
+            "friction_scale": 4.0
+          },
           "wheel": {
             "sub_part": "wheel",
             "hit_box": "WheelHitBox"
@@ -294,7 +314,7 @@
         },
         "walk": {
           "supports": [
-            "wheel"
+            "sole"
           ],
           "max_force": 350,
           "drag_limit": 350,
@@ -379,6 +399,11 @@
       ],
       "locomotion": {
         "supports": {
+          "sole": {
+            "sub_part": "wheel",
+            "hit_box": "WheelHitBox",
+            "friction_scale": 4.0
+          },
           "wheel": {
             "sub_part": "wheel",
             "hit_box": "WheelHitBox"
@@ -386,7 +411,7 @@
         },
         "walk": {
           "supports": [
-            "wheel"
+            "sole"
           ],
           "max_force": 350,
           "drag_limit": 350,

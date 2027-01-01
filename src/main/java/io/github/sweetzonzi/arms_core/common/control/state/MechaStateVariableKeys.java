@@ -76,6 +76,9 @@ public final class MechaStateVariableKeys {
     /** 连通驱动腿各自支持的档位交集。独立控制器默认支持全部档位。 */
     public static final StateVariableKey<Integer> WALK_GEARS =
             key("arms_core:walk_gears", Gait.ALL_GEARS);
+    /** 表现层按装配声明区分常速跑和冲刺，双端共用相同的步行动画选档规则。 */
+    public static final StateVariableKey<Integer> WALK_ANIMATION_GEARS =
+            key("arms_core:walk_animation_gears", Gait.ALL_GEARS);
     /** 物理步的实速超出步行片段能覆盖的范围。只在地面步行姿态参与步态选择。 */
     public static final StateVariableKey<Boolean> WALK_OVERSPEED =
             key("arms_core:walk_overspeed", false);

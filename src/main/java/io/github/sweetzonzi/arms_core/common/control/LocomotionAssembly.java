@@ -159,7 +159,7 @@ public final class LocomotionAssembly {
         }
     }
 
-    private record Support(Node node, int modes, SupportShape shape, HitBox hitBox) {
+    private record Support(Node node, int modes, SupportShape shape, HitBox hitBox, float frictionScale) {
         SupportShape heightShape(LocomotionMode mode) {
             // WALK 的根标高、标定和 IK 使用同一接触几何。碰撞与诊断保留原形状。
             return mode == LocomotionMode.WALK && node.walkShape != null ? node.walkShape : shape;
@@ -581,6 +581,15 @@ public final class LocomotionAssembly {
         if (!reference.part.getLevel().isClientSide()) refresh();
     }
 
+    /**
+     * 装配独占加载期绑定支撑形状与摩擦倍率，同一命中框可供不同模式按各自的支撑点使用。
+     * @param body 支撑点所属的身体部件
+     * @param support 部件变体内的支撑声明
+     * @param mask 引用该支撑的运动模式位集
+     * @param soles 本腿的步行支撑输出
+     * @param wheels 本腿的行驶轮面输出
+     * @param skids 本腿的滑行支撑输出
+     */
     private void bindSupport(BodyPart body, LocomotionAttr.Support support, int mask,
                              List<Support> soles, List<Support> wheels, List<Support> skids) {
         var part = body.subParts.get(support.subPart());
@@ -602,7 +611,7 @@ public final class LocomotionAssembly {
                 geometry = new SupportShape(geometry.points(), geometry.radius(), axis,
                         2f * part.attr.wheelHalfWidths.getOrDefault(id, 0f));
             }
-            var bound = new Support(node, mask, geometry, part.getHitBox(id));
+            var bound = new Support(node, mask, geometry, part.getHitBox(id), support.frictionScale());
             supports.add(bound);
             if (LocomotionMode.WALK.availableIn(mask)) soles.add(bound);
             if (wheel && LocomotionMode.DRIVE.availableIn(mask)) wheels.add(bound);
@@ -875,7 +884,7 @@ public final class LocomotionAssembly {
     }
 
     /**
-     * 物理线程按承重腿平分法向载荷，同一腿的多块接触材质取均值。一个命中框的多个形状只采一次。
+     * 物理线程按承重腿平分法向载荷，每个命中框按支撑点倍率缩放后取腿内均值。一个命中框的多个形状只采一次。
      * @param mode 步行或滑行
      * @param walk 步行足印，使用中央支撑时由整机判定接地
      * @param x 世界水平作用方向 X 分量，允许未归一化
@@ -902,11 +911,11 @@ public final class LocomotionAssembly {
                 previous = box;
                 var mu = box.attr.friction();
                 if (mu.x() == mu.y() && mu.y() == mu.z()) {
-                    materials += coefficient(mu.x());
+                    materials += support.frictionScale * coefficient(mu.x());
                 } else {
                     support.node.subPart.body.getPhysicsRotation(surfaceRotation);
                     MyQuaternion.rotateInverse(surfaceRotation, localSlip.set(x, 0f, z), localSlip);
-                    materials += directionalFriction(localSlip, mu.x(), mu.y(), mu.z());
+                    materials += support.frictionScale * directionalFriction(localSlip, mu.x(), mu.y(), mu.z());
                 }
                 boxes++;
             }
@@ -943,6 +952,15 @@ public final class LocomotionAssembly {
         return powered ? common : 0;
     }
 
+    /**
+     * 物理线程在表现层启动时读取已装配步行驱动的共同档位。两端都按安装配置选片，临时失能只影响出力。
+     *
+     * @return 各驱动腿声明的档位交集，无步行驱动时为零
+     */
+    public int declaredWalkGaits() {
+        return commonGaits(walkLegs.isEmpty() ? fallback : walkLegs.stream().map(GroundLeg::attr).toList());
+    }
+
     /** 物理线程取整机档位。滑行与悬浮的动作选择独立于腿部力速曲线。 */
     public int gaitMask(LocomotionMode mode) {
         return switch (mode) {
@@ -953,7 +971,8 @@ public final class LocomotionAssembly {
     }
 
     /**
-     * 按有效动力路径和轮胎几何筛选轮组，牵引力臂取实际刚体位置。整机的接地许可由控制器判定。
+     * 物理线程按有效动力路径和轮胎几何筛选轮组，牵引力臂取实际刚体位置。
+     * 支撑点倍率同时缩放纵向和侧向附着，滚阻独立计算。整机的接地许可由控制器判定。
      * @param com 连通装配质心（m）
      * @param forward 机体水平单位前轴
      * @return 本步有效的轮足列表，下次采样时复用
@@ -968,8 +987,8 @@ public final class LocomotionAssembly {
             for (var wheel : leg.supports) {
                 var part = wheel.node.subPart;
                 if (!wheel.node.powered || part.isDestroyed() || !wheel.hitBox.isActive()) continue;
-                frontMu += coefficient(wheel.hitBox.getMuFront());
-                sideMu += coefficient(wheel.hitBox.getMuSide());
+                frontMu += wheel.frictionScale * coefficient(wheel.hitBox.getMuFront());
+                sideMu += wheel.frictionScale * coefficient(wheel.hitBox.getMuSide());
                 // 材质给的是无量纲滚阻系数，控制器直接用法向载荷换算水平阻力。
                 rolling += coefficient(wheel.hitBox.attr.rollingFriction());
                 part.body.getTransform(wheelPose);

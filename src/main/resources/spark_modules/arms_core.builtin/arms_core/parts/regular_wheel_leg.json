@@ -20,6 +20,11 @@
           "boost_force": 250
         },
         "supports": {
+          "sole": {
+            "sub_part": "wheel",
+            "hit_box": "LeftWheelHitBox",
+            "friction_scale": 4.0
+          },
           "wheel": {
             "sub_part": "wheel",
             "hit_box": "LeftWheelHitBox"
@@ -32,7 +37,7 @@
             "heavy_land": "arms_core:footstep.humanoid.heavy_land"
           },
           "supports": [
-            "wheel"
+            "sole"
           ],
           "max_force": 350,
           "lift_power": 300,
@@ -163,6 +168,11 @@
           "boost_force": 250
         },
         "supports": {
+          "sole": {
+            "sub_part": "wheel",
+            "hit_box": "RightWheelHitBox",
+            "friction_scale": 4.0
+          },
           "wheel": {
             "sub_part": "wheel",
             "hit_box": "RightWheelHitBox"
@@ -175,7 +185,7 @@
             "heavy_land": "arms_core:footstep.humanoid.heavy_land"
           },
           "supports": [
-            "wheel"
+            "sole"
           ],
           "max_force": 350,
           "lift_power": 300,

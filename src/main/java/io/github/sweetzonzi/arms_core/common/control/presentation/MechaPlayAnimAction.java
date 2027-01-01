@@ -9,6 +9,7 @@ import cn.solarmoon.spark_core.animation.state.MultiAnimStateMachine;
 import cn.solarmoon.spark_core.state_machine.graph.StateAction;
 import cn.solarmoon.spark_core.state_machine.graph.StateGraphController;
 import com.mojang.serialization.MapCodec;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.OperatorMode;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import kotlin.Unit;
@@ -18,6 +19,7 @@ import org.jetbrains.annotations.NotNull;
 import java.util.ArrayList;
 
 import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.OPERATOR_MODE;
+import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys.WALK_ANIMATION_GEARS;
 
 /**
  * 在广播式动画状态机上按名字播一个动画 —— {@link cn.solarmoon.spark_core.state_machine.graph.actions.PlayAnimAction}
@@ -82,7 +84,14 @@ public final class MechaPlayAnimAction implements StateAction {
         }
     }
 
-    /** 每个目标按模式独立选档。只有 walk/run 两段的动画集以 walk 覆盖慢速和常速，run 负责冲刺。 */
+    /**
+     * 物理线程按运动模式为每个目标独立选片。
+     *
+     * @param machine 当前表现层状态机
+     * @param target 当前动画目标
+     * @param name 节点请求的动画名
+     * @return 命中的片段，无可用片段时返回 null
+     */
     private static OAnimation resolveClip(MultiAnimStateMachine machine, IAnimatable<?> target, String name) {
         if (machine.getStateMachineGraph() == MechaPresentationGraphs.HOLD_GUN) {
             var clip = machine.findAnimation(target, name);
@@ -118,33 +127,70 @@ public final class MechaPlayAnimAction implements StateAction {
         return machine.findAnimation(target, name);
     }
 
+    /**
+     * 物理线程按目标选择常速或冲刺片段。轮足行驶的双片段动画集将 {@code drive_run} 留给冲刺。
+     *
+     * @param machine 整机姿态机
+     * @param target 当前动画目标
+     * @param name 带模式前缀的请求片段名
+     * @param prefix 步行为空串，轮足行驶为 {@code drive_}
+     * @return 命中的片段，缺片时返回 null
+     */
     private static OAnimation resolveGait(MultiAnimStateMachine machine, IAnimatable<?> target,
                                           String name, String prefix) {
         boolean topGear = name.equals(prefix + MechaAnimPreset.SPRINT);
-        // WALK 的三个档位共用一套骨架。先在部件、素体各自的片段内降档，再借用内置动画。
+        int gears = prefix.isEmpty() ? machine.getVariables().get(WALK_ANIMATION_GEARS) : Gait.ALL_GEARS;
         if (prefix.isEmpty() && (machine.getFallbackAnimations() != null || machine.getBuiltinAnimations() != null)) {
             return walkGait(target.getAnimController().getOriginAnimations(), machine.getFallbackAnimations(),
-                    machine.getBuiltinAnimations(), topGear);
+                    machine.getBuiltinAnimations(), topGear, gears);
         }
         return gait(machine.findAnimation(target, prefix + MechaAnimPreset.WALK),
                 machine.findAnimation(target, prefix + MechaAnimPreset.RUN),
-                machine.findAnimation(target, prefix + MechaAnimPreset.SPRINT), topGear);
+                machine.findAnimation(target, prefix + MechaAnimPreset.SPRINT), topGear, gears);
     }
 
-    static OAnimation walkGait(OAnimationSet part, OAnimationSet frame, OAnimationSet builtin, boolean topGear) {
-        var clip = gaitIn(part, topGear);
-        if (clip == null) clip = gaitIn(frame, topGear);
-        return clip != null ? clip : gaitIn(builtin, topGear);
+    /**
+     * 物理线程依次检查部件、素体和内置骨架，每个动画集独立选档。
+     *
+     * @param part 部件动画集，可空
+     * @param frame 素体动画集，可空
+     * @param builtin 内置动画集，可空
+     * @param topGear 是否请求冲刺
+     * @param gears 步行驱动共同声明的档位掩码
+     * @return 首个可用片段，所有来源都缺片时返回 null
+     */
+    static OAnimation walkGait(OAnimationSet part, OAnimationSet frame, OAnimationSet builtin, boolean topGear, int gears) {
+        var clip = gaitIn(part, topGear, gears);
+        if (clip == null) clip = gaitIn(frame, topGear, gears);
+        return clip != null ? clip : gaitIn(builtin, topGear, gears);
     }
 
-    private static OAnimation gaitIn(OAnimationSet set, boolean topGear) {
+    /**
+     * 物理线程在单个步行动画集中选片。
+     *
+     * @param set 当前骨架的动画集，可空
+     * @param topGear 是否请求冲刺
+     * @param gears 步行驱动共同声明的档位掩码
+     * @return 当前骨架的片段，缺片时返回 null
+     */
+    private static OAnimation gaitIn(OAnimationSet set, boolean topGear, int gears) {
         return set == null ? null : gait(set.getAnimation(MechaAnimPreset.WALK), set.getAnimation(MechaAnimPreset.RUN),
-                set.getAnimation(MechaAnimPreset.SPRINT), topGear);
+                set.getAnimation(MechaAnimPreset.SPRINT), topGear, gears);
     }
 
-    private static OAnimation gait(OAnimation walk, OAnimation run, OAnimation sprint, boolean topGear) {
+    /**
+     * 物理线程为常速和冲刺分配片段。仅当模式支持冲刺且缺少专用冲刺片段时，常速和慢走共用 walk。
+     *
+     * @param walk 慢走片段，可空
+     * @param run 跑步片段，可空
+     * @param sprint 冲刺片段，可空
+     * @param topGear 是否请求冲刺
+     * @param gears 当前模式用于选片的档位掩码
+     * @return 当前档位的片段，无可用片段时返回 null
+     */
+    private static OAnimation gait(OAnimation walk, OAnimation run, OAnimation sprint, boolean topGear, int gears) {
         if (topGear && sprint != null) return sprint;
-        if ((topGear || sprint != null) && run != null) return run;
+        if (run != null && (topGear || sprint != null || (gears & Gait.SPRINT.bit()) == 0)) return run;
         return walk != null ? walk : run;
     }
 

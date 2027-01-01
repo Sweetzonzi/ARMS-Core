@@ -69,6 +69,30 @@ public final class ThrusterDriveGameTest {
     }
 
     /**
+     * 主线程装配白闪，物理线程检查直行时慢走与常速各自使用的步态片段。
+     *
+     * @param helper 当前测试场景
+     */
+    @GameTest(template = "empty_platform", batch = "armsThruster", timeoutTicks = 300)
+    public static void forwardWalkClips(GameTestHelper helper) {
+        scenario(helper, 445, true, core -> {
+            var control = core.getMechaControl();
+            var forward = new WorldDirection(0, 1);
+            for (var gait : List.of(Gait.CREEP, Gait.JOG, Gait.CREEP)) {
+                core.writeConditionSnapshot(MechaConditionSnapshot.builder().moveWorld(forward)
+                        .tryWalk(gait == Gait.CREEP).build());
+                core.prePhysicsTick(STEP_SECONDS);
+                var clip = control.getPresentation().walkClip();
+                String expected = gait == Gait.CREEP ? "walk" : "run";
+                if (control.getCurrentLocomotionMode() != LocomotionMode.WALK || control.getCurrentGait() != gait
+                        || !expected.equals(clip))
+                    throw new AssertionError("直行 " + gait + " 应播放 " + expected + "，实际为 "
+                            + control.getCurrentLocomotionMode() + "/" + control.getCurrentGait() + "/" + clip);
+            }
+        });
+    }
+
+    /**
      * 主线程安排地面试验，物理线程验证冲刺换形、足迹释放、前推、制动和手动切换。
      * @param helper 当前测试场景
      */

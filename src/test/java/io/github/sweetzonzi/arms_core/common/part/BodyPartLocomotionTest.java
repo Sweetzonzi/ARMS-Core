@@ -208,6 +208,37 @@ class BodyPartLocomotionTest {
         }
     }
 
+    /** 测试线程校验同一命中框在各模式下的倍率、缺省值、显式零和编解码边界。 */
+    @Test
+    void supportFrictionScalesRoundTripAcrossModes() {
+        var codec = LocomotionAttr.FIELDS.codec();
+        var input = JsonParser.parseString("""
+                {"locomotion":{
+                  "supports":{
+                    "step":{"sub_part":"shin","hit_box":"base","friction_scale":2.5},
+                    "tire":{"sub_part":"shin","hit_box":"base","friction_scale":0.75},
+                    "skid":{"sub_part":"shin","hit_box":"base","friction_scale":0},
+                    "probe":{"sub_part":"shin","hit_box":"base"}},
+                  "walk":{"supports":["step"],"jog_speed":3},
+                  "drive":{"supports":["tire"],"jog_speed":5},
+                  "slide":{"supports":["skid"]},
+                  "skim":{"supports":["probe"],"lift_force":600}}}
+                """).getAsJsonObject();
+        var attr = codec.parse(JsonOps.INSTANCE, input).getOrThrow();
+        assertEquals(2.5f, attr.supports().get("step").frictionScale());
+        assertEquals(0.75f, attr.supports().get("tire").frictionScale());
+        assertEquals(0f, attr.supports().get("skid").frictionScale());
+        assertEquals(1f, attr.supports().get("probe").frictionScale());
+        var encoded = codec.encodeStart(JsonOps.INSTANCE, attr).getOrThrow();
+        assertEquals(attr, codec.parse(JsonOps.INSTANCE, encoded).getOrThrow());
+
+        var step = input.getAsJsonObject("locomotion").getAsJsonObject("supports").getAsJsonObject("step");
+        for (var invalid : List.of("-1", "1e100", "true", "\"bad\"")) {
+            step.add("friction_scale", JsonParser.parseString(invalid));
+            assertTrue(codec.parse(JsonOps.INSTANCE, input).isError(), invalid);
+        }
+    }
+
     @Test
     void rejectsDanglingOrAmbiguousSupportsAndUnknownModes() {
         var part = new JsonObject();

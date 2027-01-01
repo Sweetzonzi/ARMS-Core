@@ -521,10 +521,19 @@ public final class MechaAnimPresenter {
         aimRotation = rotation;
     }
 
+    /**
+     * 物理线程在动画目标就绪后绑定整机步行档位并启动各层。
+     *
+     * @param readyTargets 已完成模型绑定的动画目标，首个目标提供整机上下文
+     * @param standard 标准人形动画集
+     */
     private void start(List<IAnimatable<?>> readyTargets, OAnimationSet standard) {
         humanoidAnimations = standard;
         molangContext = readyTargets.get(0).getMolangContext();
         OAnimationSet fallbackAnimations = findCentralFallback(readyTargets);
+        if (locomotion != null && locomotion.isBound()) {
+            variables.set(MechaStateVariableKeys.WALK_ANIMATION_GEARS, locomotion.declaredWalkGaits());
+        }
 
         startPersistentLayers(readyTargets, fallbackAnimations);
         startMachines(readyTargets, fallbackAnimations);

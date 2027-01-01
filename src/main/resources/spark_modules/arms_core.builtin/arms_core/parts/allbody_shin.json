@@ -18,7 +18,8 @@
         "supports": {
           "sole": {
             "sub_part": "body",
-            "hit_box": "left_shin_hit_foot"
+            "hit_box": "left_shin_hit_foot",
+            "friction_scale": 4.0
           }
         },
         "walk": {
@@ -69,7 +70,8 @@
         "supports": {
           "sole": {
             "sub_part": "body",
-            "hit_box": "right_shin_hit_foot"
+            "hit_box": "right_shin_hit_foot",
+            "friction_scale": 4.0
           }
         },
         "walk": {

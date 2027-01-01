@@ -606,6 +606,9 @@
 		"run": {
 			"loop": true,
 			"animation_length": 0.6667,
+			"curves": {
+				"root_roll": "-20 * arms.drive_lean / 45"
+			},
 			"bones": {
 				"Root": {
 					"rotation": [0, 0, 0],
@@ -649,6 +652,9 @@
 						"0.625": [15.96, -14.63, -2.68],
 						"0.6667": [15.59, -16.61, -3.27]
 					}
+				},
+				"AllHead": {
+					"rotation": [0, 0, "10 * arms.drive_lean / 45"]
 				},
 				"Head": {
 					"rotation": {
@@ -928,6 +934,9 @@
 		"sprint": {
 			"loop": true,
 			"animation_length": 0.5333,
+			"curves": {
+				"root_roll": "-20 * arms.drive_lean / 45"
+			},
 			"bones": {
 				"Root": {
 					"position": {
@@ -970,6 +979,9 @@
 						"0.5": [23.4, -15.8591, -2.4465],
 						"0.5333": [24.7, -17.9101, -3.4226]
 					}
+				},
+				"AllHead": {
+					"rotation": [0, 0, "10 * arms.drive_lean / 45"]
 				},
 				"Head": {
 					"rotation": {
