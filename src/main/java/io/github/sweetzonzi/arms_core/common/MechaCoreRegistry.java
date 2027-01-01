@@ -114,6 +114,16 @@ public final class MechaCoreRegistry {
         return level.isClientSide() ? CLIENT_CORES.values() : List.of();
     }
 
+    /**
+     * 客户端主线程通知独立登记的实体镜像更新物理几何，呈现采集由客户端刻驱动。
+     * @param level 已完成刚体采样的客户端维度
+     */
+    static void invalidateMirrorGeometry(Level level) {
+        for (var core : CLIENT_ENTITY_MIRRORS.values()) {
+            if (core.getLevel() == level) core.getAssemblyGeometry().invalidatePhysics();
+        }
+    }
+
     /** 客户端物理线程仅推进当前世界的实体镜像，玩家核心走宿主登记表。 */
     static void advanceEntityMirrors(Level level, float dt) {
         for (var core : CLIENT_ENTITY_MIRRORS.values()) {

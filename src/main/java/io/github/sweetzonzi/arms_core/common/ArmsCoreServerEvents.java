@@ -55,7 +55,7 @@ import java.util.Locale;
  *       （服务端 {@code tps = 100}、客户端 {@code tps = 60}），而 {@code dt = 1f / tps} 是同一个
  *       公式，因此动画在两端都按物理子步推进。与 {@code VehicleCore} 的
  *       {@code ObjectManager.onPrePhysicsTick} 同相位。</li>
- *   <li>{@code PhysicsSnapshotReadyEvent}（服务端主线程）：记录根位姿之外的控制量。</li>
+ *   <li>{@code PhysicsSnapshotReadyEvent}（维度主线程）：通知机体刷新物理几何，服务端采集控制量。</li>
  *   <li>{@code LevelTickEvent.Post}（主线程，两端）：服务端读逻辑状态和根部件位置 →
  *       写 {@code syncedData} → {@code packDirty()} → 广播增量和事件。客户端处理待创建的快照。</li>
  * </ul>
@@ -65,8 +65,8 @@ import java.util.Locale;
  * {@code Minecraft#tick} 与 {@code MinecraftServer#tickChildren(BooleanSupplier)} 两处发出。
  * 客户端的 {@link ArmsCore} 实例由创建包构造，因此客户端注册表也可用。
  * <p>
- * 不在 {@code LevelTickEvent.Pre} 做同步：Spark-Core 自身在该相位（{@code HIGH}）调用
- * {@code physicsLevel.requestStep()}，避开与请求步进竞争。
+ * Spark-Core 在 {@code LevelTickEvent.Pre / HIGHEST} 请求步进。机体通过
+ * {@code PhysicsSnapshotReadyEvent} 在刚体与查询世界同步完成后、地形消费前交付控制输入。
  *
  * @author Sweetzonzi
  */
@@ -130,8 +130,21 @@ public final class ArmsCoreServerEvents {
     // ==========================================
 
     /**
-     * Spark 在上一轮求解结束、下一轮尚未启动时交接数据。此时各刚体的主线程位姿还未刷新，
-     * 只取根部件本身不包含的量，等 MM 发布根位姿后再换算探针中心。
+     * 主线程在业务订阅者查询前使本维度的机体物理几何失效。
+     * @param event 刚体和查询世界已同步的维度
+     */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void invalidatePhysicsGeometry(PhysicsSnapshotReadyEvent event) {
+        Level level = event.getPhysicsLevel().getMcLevel();
+        for (var core : MechaCoreRegistry.all(level)) {
+            if (core.getLevel() == level) core.getAssemblyGeometry().invalidatePhysics();
+        }
+        if (level.isClientSide()) MechaCoreRegistry.invalidateMirrorGeometry(level);
+    }
+
+    /**
+     * 服务端主线程在刚体采样后处理地形保活，采集根部件之外的控制量。
+     * @param event 本轮物理步进前的快照就绪通知
      */
     @SubscribeEvent
     public static void onSnapshotReady(PhysicsSnapshotReadyEvent event) {

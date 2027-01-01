@@ -3,7 +3,9 @@ package io.github.sweetzonzi.arms_core.client;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.machine_max.client.render.AssemblyEffects;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.api.distmarker.OnlyIn;
 import net.neoforged.bus.api.EventPriority;
@@ -39,12 +41,21 @@ public final class MechaPoseDelayTick {
     private MechaPoseDelayTick() {
     }
 
-    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    /**
+     * 客户端主线程在子部件推进后、实体更新前推进机体游标并提交整体效果。
+     * @param event 客户端刻初事件，暂停期间跳过
+     */
+    @SubscribeEvent(priority = EventPriority.HIGH)
     public static void onClientTickPre(ClientTickEvent.Pre event) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null || minecraft.isPaused()) return;
         for (ArmsCore core : MechaCoreRegistry.clientPresentationCores(minecraft.level)) {
             core.advancePresentationPose();
+            var motion = core.getPresentedMotion();
+            if (motion != null) {
+                AssemblyEffects.submit(core, new Vec3(motion.centerX(), motion.centerY(), motion.centerZ()),
+                        new Vec3(motion.x(), motion.y(), motion.z()));
+            }
         }
     }
 }

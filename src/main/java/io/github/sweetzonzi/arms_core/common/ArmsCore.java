@@ -52,6 +52,7 @@ import io.github.sweetzonzi.arms_core.common.control.presentation.PoseMotionBuff
 import io.github.sweetzonzi.machine_max.common.entity.MMVehicleEntity;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.SubsystemController;
 import io.github.sweetzonzi.machine_max.common.mech.subsystem.WeaponControllerSubsystem;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyGeometry;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyTopology;
 import io.github.sweetzonzi.machine_max.common.mech.assembly.IPartAssembly;
 import io.github.sweetzonzi.machine_max.common.mech.part.AbstractPart;
@@ -360,7 +361,13 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
 
     /** 主线程维护身体成员和外部连接。运动控制与 IK 共享同一份关节快照。 */
     @Getter
-    private final AssemblyTopology<AbstractPart<?>> topology = new AssemblyTopology<>();
+    private final AssemblyTopology<AbstractPart<?>> topology = new AssemblyTopology<>(this, this::getRootSubPart);
+
+    /** 主线程读取机体拓扑持有的几何缓存，参考系由运动控制中枢确定。 */
+    @Override
+    public AssemblyGeometry getAssemblyGeometry() {
+        return topology.geometry();
+    }
     @Getter
     private final Map<UUID, AbstractPart<?>> partMap = topology.parts();
     /** 核心在构造时确定，换核心需要创建另一具装配体。 */
@@ -703,10 +710,18 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         presentationMotion.advance(buffer, mechaControl);
     }
 
-    /** 在整批增量（含位姿）写入后关联事件。首次跟踪仅恢复当前状态。 */
+    /**
+     * 客户端主线程在位姿写入后关联动作事件，首次跟踪时断开连续运动历史。
+     * @param events 本批动作事件
+     * @param reset 是否建立跟踪基线
+     * @param phases 步态相位样本
+     */
     public void receiveMotion(List<MotionEvent> events, boolean reset, ByteImmutableList phases) {
         if (presentationMotion == null) return;
-        if (reset) animationMotion.resetMotionFilters();
+        if (reset) {
+            animationMotion.resetMotionFilters();
+            getAssemblyGeometry().invalidate();
+        }
         var state = ArmsCoreServerEvents.readLogicState(syncedData);
         if (state != null) presentationMotion.push(presentationPose,
                 new MotionChannel.Frame(state, events, reset, syncedData.get(DATA_WALK_RATE), phases, null),

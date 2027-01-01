@@ -25,6 +25,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.graph.MechaStateActions;
 import io.github.sweetzonzi.arms_core.common.control.state.preset.GaitSubGraphs;
+import io.github.sweetzonzi.machine_max.common.mech.assembly.AssemblyGeometry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -52,6 +53,80 @@ import static io.github.sweetzonzi.arms_core.common.control.state.MechaStateVari
 @GameTestHolder(ARMS.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class LocomotionGameTest {
+    /**
+     * 服务端主线程验证注册表按物理快照通知机体，并让同一轮查询复用完整结果。
+     * @param helper 实际挂入刚体的测试场地
+     */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 200)
+    public static void registeredAssemblyRefreshesPhysicsGeometry(GameTestHelper helper) {
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
+                ResourceLocation.parse("arms_core:regular_wheel"), new Transform());
+        helper.assertTrue(MechaCoreRegistry.addServer(core, core.getBoundHostEntityId()), "应登记机体");
+        GameTestTasks.onFinish(helper, () -> MechaCoreRegistry.removeServer(core));
+        var placement = core.getPhysicsGeometry();
+        helper.assertTrue(placement != null && placement.worldBounds().getSize() > 0, "离线布放应有整机范围");
+        var start = helper.absolutePos(new BlockPos(2, 4, 2));
+        MechaCoreRegistry.enterPhysicsSpace(core, new Vector3f(start.getX(), start.getY(), start.getZ()));
+        helper.assertTrue(core.getPhysicsGeometry() == placement, "入场申请本身不改变布放位姿");
+        AssemblyGeometry.Sample[] first = new AssemblyGeometry.Sample[1];
+        helper.succeedWhen(() -> {
+            helper.assertTrue(core.isInLevel(), "等待机体挂入");
+            var sample = core.getPhysicsGeometry();
+            helper.assertTrue(sample != null && sample != placement, "入场后应按物理采样重算整机范围");
+            helper.assertTrue(sample == core.getPhysicsGeometry(), "同批重复查询应复用结果");
+            var root = core.getRootSubPart().body.getBodyStateOrNull();
+            helper.assertTrue(root != null && sample.referencePosition().equals(root.getAbsoluteLocation()),
+                    "整机参考点应取本轮运动根位姿");
+            if (first[0] == null) first[0] = sample;
+            helper.assertTrue(sample != first[0], "下一批物理快照应使机体缓存失效");
+        });
+    }
+
+    /**
+     * 主线程验证机体无物理挂入也可按运动控制中枢定义呈现坐标系。缺件与结构变化须中断采集。
+     * @param helper 真实机体装配夹具所在关卡
+     */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
+    public static void assemblyPresentationUsesMotionReference(GameTestHelper helper) {
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
+                ResourceLocation.parse("arms_core:regular_wheel"), new Transform());
+        try {
+            var geometry = core.getAssemblyGeometry();
+            var root = core.getRootSubPart();
+            var members = core.getPartMap().values().stream().flatMap(part -> part.subParts.values().stream()).toList();
+            var placement = core.getPhysicsGeometry();
+            geometry.beginPresentation();
+            geometry.contribute(root, null);
+            geometry.finishPresentation();
+            helper.assertTrue(core.getPresentationGeometry() == null, "只收到参考根时不能发布局部盒");
+            geometry.beginPresentation();
+            for (var member : members) if (member != root) geometry.contribute(member, null);
+            geometry.contribute(root, null);
+            geometry.finishPresentation();
+            var sample = core.getPresentationGeometry();
+            double volume = members.stream().mapToDouble(member -> member.attr.getShapeVolume()).sum();
+            helper.assertTrue(sample != null && sample.referencePosition().equals(root.getPresentationPosition())
+                            && sample.localBounds().getSize() > 0 && sample.worldBounds().getSize() > 0
+                            && volume > 0 && Math.abs(sample.shapeVolume() - volume) < 1e-6,
+                    "参考根最后贡献时也应覆盖完整机体，体积按安装实例求和");
+            helper.assertTrue(placement != null && placement != sample && core.getPhysicsGeometry() == placement
+                            && placement.shapeVolume() == sample.shapeVolume(),
+                    "离线机体的布放和呈现几何应独立缓存，共用结构体积");
+            geometry.beginPresentation();
+            for (var member : members) geometry.contribute(member, null);
+            var hip = core.getBodyLinks().stream().filter(link -> link.simple().subPart.part.subParts.containsKey("wheel"))
+                    .findFirst().orElseThrow();
+            var leg = hip.simple().subPart.part;
+            helper.assertTrue(hip.advanced().detach(false), "测试机体的髋关节应能解扣");
+            core.removePart(leg);
+            geometry.finishPresentation();
+            helper.assertTrue(core.getPresentationGeometry() == null, "结算期间拆腿应使整批结果失效");
+        } finally {
+            core.disposeBody();
+        }
+        helper.succeed();
+    }
+
     /** 使用实际装配和资源验证动作层，与普通足、轮足的移动层同时播放。 */
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 300)
     public static void regularDodgeOverlaysMovement(GameTestHelper helper) {
