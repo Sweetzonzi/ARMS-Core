@@ -102,7 +102,7 @@ final class WalkContact {
             }
             // 从静止、转步或另一片段继承的支点也可能被迫等另一脚落地。行进时从
             // 可达边界退让，避免在解锁瞬间才把一个腿长以外的旧支点投影回摆动轨迹。
-            if (plan.travelling()) constrain(in, st, anchorX, anchorZ);
+            if (plan.travelling()) constrain(plan, in, st, anchorX, anchorZ);
             return;
         }
         weight = lockWeight(clock);
@@ -144,11 +144,19 @@ final class WalkContact {
             lift = clearanceHeight(peakLift * (float) Math.sin(Math.PI * tail), (1 - weight) * in.animationLift());
         }
         st.targetTipY = st.targetGroundY + in.tipAboveSole + lift;
-        constrain(in, st, x, z);
+        constrain(plan, in, st, x, z);
     }
 
-    /** 用真实髋高复核。带踝点的链检查近端可达球，球足和轮心直接检查末端。 */
-    private void constrain(FootInput in, FootState st, double x, double z) {
+    /**
+     * 物理线程按真实髋高复核足端可达性。带踝点的链检查近端可达球，球足和轮心直接检查末端。
+     *
+     * @param plan 本步根位置、朝向及腾空许可
+     * @param in 本腿的髋位、链长与踏面采样
+     * @param st 待更新的接触目标
+     * @param x 候选足心世界 X（m）
+     * @param z 候选足心世界 Z（m）
+     */
+    private void constrain(WalkStepPlan plan, FootInput in, FootState st, double x, double z) {
         double cx = in.hipX, cz = in.hipZ, height = in.hipY - st.targetTipY;
         double reach = in.chainLength;
         if (in.proximalReach > 0 && Float.isFinite(st.plantedYaw)) {
@@ -165,7 +173,19 @@ final class WalkContact {
         limited = horizontal > budget;
         if (limited) exitX = exitZ = 0;
         if (limited && horizontal > 0) {
-            double scale = Math.sqrt(Math.max(0, budget) / horizontal);
+            // 只有够不到支点时才调整回收方向。先避开机身中线，再按髋部可达范围收短。
+            float width = canYield(plan) ? st.releaseWidth(plan, in) : 0f;
+            if (width > 0 && budget > 0) {
+                double side = Math.signum(in.restOffsetX);
+                double nx = -Math.cos(plan.yaw) * side, nz = -Math.sin(plan.yaw) * side;
+                double inset = width - nx * (x - plan.rootX) - nz * (z - plan.rootZ);
+                if (inset > 0) {
+                    dx += nx * inset;
+                    dz += nz * inset;
+                    horizontal = dx * dx + dz * dz;
+                }
+            }
+            double scale = horizontal > budget ? Math.sqrt(Math.max(0, budget) / horizontal) : 1;
             x = cx + dx * scale;
             z = cz + dz * scale;
         }

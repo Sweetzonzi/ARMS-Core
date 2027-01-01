@@ -128,6 +128,19 @@ final class FootGaitCoordinator {
             return travel && track != null ? Math.min(idle, Math.abs(centerX)) : idle;
         }
 
+        /**
+         * 物理线程计算换脚时足心在本侧需要保留的横向距离。连续支撑时外脚须等另一脚着地，
+         * 让出半个脚掌的宽度，窄站姿以自身站宽为限。
+         *
+         * @param plan 本步的移动与腾空许可
+         * @param in 本腿的站位与足底尺寸
+         * @return 交接时的横向距离（m），允许腾空或缺少站位时为零
+         */
+        float releaseWidth(WalkStepPlan plan, FootInput in) {
+            if (!keepSide || !in.hasRestOffset || !plan.travelling() || plan.permitsFlight()) return 0f;
+            return Math.min(in.halfWidth, stanceWidth(in));
+        }
+
         /** 从摆动末段到锁定起点用同一条曲线，触地事件两侧不能各做一轮减速。 */
         float approachPose(float u) {
             return smoothstep((1 - u + entrySpan / span) / contactBlend);
@@ -580,8 +593,15 @@ final class FootGaitCoordinator {
         return best;
     }
 
+    /**
+     * 物理线程从实际起脚位置接续摆动。若交接时已向内偏移，沿摆程逐渐恢复站宽。
+     *
+     * @param in 本腿的站位与足底尺寸
+     * @param st 已写入本次起点的足端状态
+     */
     private void beginPath(FootInput in, FootState st) {
-        st.startSide = Math.min(0, insideMargin(plan, in, st.startX, st.startZ) * Math.abs(in.restOffsetX));
+        double lateral = insideMargin(plan, in, st.startX, st.startZ) * Math.abs(in.restOffsetX);
+        st.startSide = Math.min(st.releaseWidth(plan, in), lateral);
         st.path.begin(st);
     }
 
@@ -1073,8 +1093,7 @@ final class FootGaitCoordinator {
         return Math.hypot(x1 - x2, z1 - z2);
     }
 
-    /** 起脚时只守住中线，允许身体从支点上方经过。已经越线的脚从现有位置收回。
-     * 到摆动中点恢复站宽并维持到触地，防止弯道外腿沿弦线切入内侧后立即再起摆。 */
+    /** 起脚时沿用交接侧界，到摆动中点恢复站宽并维持到触地。 */
     private double sideInset(FootInput in, FootState st, double x, double z, float progress) {
         if (!st.keepSide || !in.hasRestOffset || Math.abs(in.restOffsetX) < 1e-4f) return 0;
         double lateral = insideMargin(plan, in, x, z) * Math.abs(in.restOffsetX);

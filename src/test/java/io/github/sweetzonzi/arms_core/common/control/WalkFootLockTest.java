@@ -333,6 +333,45 @@ class WalkFootLockTest {
     }
 
     @Test
+    void walkingHandsOffAnOverextendedFootOnItsOwnSideWithoutDraggingALockedContact() {
+        var plan = gait.plan;
+        for (int i = 0; i < feet.size(); i++) {
+            var foot = feet.get(i);
+            foot.halfWidth = 0.07f;
+            var stance = new Stance(0, 0.5f, 1f);
+            var track = new WalkCycle.Foot(foot.hip, stance, List.of(new WalkCycle.Sample(0, -1, 0)),
+                    List.of(stance), 1, 1, List.of(0.2f));
+            var clip = new WalkCycle(1, 1, List.of(track));
+            var st = gait.state(i);
+            st.travel = st.keepSide = true;
+            st.clip = clip;
+            st.track = track;
+            st.centerX = foot.restOffsetX;
+            double side = Math.signum(foot.restX);
+            plan.motion(0, 0, 0, 0, 1, 0, 0, 0);
+            plan.rhythm(clip, null, 0, 1, 1, true, false, DT);
+            FootGaitCoordinator.plantAt(st, side * 0.01, 0, 0, 0, 0);
+            st.support.begin(plan, st, 0);
+            st.support.apply(plan, foot, st, 0.25);
+            assertFalse(st.support.limited);
+            assertEquals(side * 0.01, st.targetX);
+            foot.hipZ = 0.7;
+            plan.rhythm(clip, null, 0, 1, 1, true, true, DT);
+            st.support.apply(plan, foot, st, 0.5);
+            double radius = Math.sqrt(Math.pow(foot.chainLength * WalkSwingPlanner.MAX_REACH_RATIO, 2)
+                    - foot.hipY * foot.hipY);
+            double scale = radius / Math.hypot(st.support.anchorX - foot.hipX, foot.hipZ);
+            assertEquals(foot.hipX + (st.support.anchorX - foot.hipX) * scale, st.targetX, 1e-6);
+            plan.rhythm(clip, null, 0, 1, 1, true, false, DT);
+            st.support.apply(plan, foot, st, 0.5);
+            assertTrue(st.support.limited);
+            assertTrue(st.targetX * side >= foot.halfWidth);
+            assertEquals(side * 0.01, st.support.anchorX);
+            assertTrue(Math.hypot(st.targetX - foot.hipX, st.targetZ - foot.hipZ) <= radius + 1e-6);
+        }
+    }
+
+    @Test
     void inheritedSupportStaysReachableWhileWaitingForAnotherLeg() {
         var foot = feet.getFirst();
         var st = gait.state(0);
