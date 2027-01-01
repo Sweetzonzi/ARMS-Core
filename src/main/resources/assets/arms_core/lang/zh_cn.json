@@ -20,7 +20,7 @@
   "controls.arms_core.view": "跟随视线",
   "controls.arms_core.reset": "重置此页",
   "controls.arms_core.hint": "第三人称可选择身体朝向。相对机体移动时，身体跟随视线。第一人称下身体始终跟随视线。",
-  "controls.arms_core.drive_hint": "相对镜头时，车头转向按键指定的方向。相对机体时，前后键控制前进和倒车，左右键控制转向。",
+  "controls.arms_core.drive_hint": "相对镜头时按方向行驶，精瞄时后退键倒车，横向自动选转角较小的一端。相对机体时前后键控制油门，左右键转向。",
   "controls.arms_core.locked": "要让身体跟随移动，请先选择相对镜头。",
   "key.arms_core.sprint": "机体冲刺",
   "key.arms_core.crouch": "机体下蹲 / 下降 / 空中缓降",

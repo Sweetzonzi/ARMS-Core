@@ -20,7 +20,7 @@
   "controls.arms_core.view": "View",
   "controls.arms_core.reset": "Reset page",
   "controls.arms_core.hint": "Body-relative movement requires facing the view. First person always faces the view.",
-  "controls.arms_core.drive_hint": "Camera steers toward the requested direction. Body uses forward and back for throttle and reverse, left and right for steering.",
+  "controls.arms_core.drive_hint": "Camera follows movement. While aiming, Back reverses and sideways input takes the shorter turn. Body uses throttle and steering.",
   "controls.arms_core.locked": "Choose Camera to face the direction of movement.",
   "key.arms_core.sprint": "Mecha Sprint",
   "key.arms_core.crouch": "Mecha Crouch / Descend / Slow Fall",

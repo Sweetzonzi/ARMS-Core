@@ -33,6 +33,8 @@ public record MechaConditionSnapshot(
         Vec3 flightView,
         /** 玩家主动精瞄。指定水平朝向也可用于普通转身。 */
         boolean aiming,
+        /** 轮足方向驾驶精瞄时，1 表示前进，-1 表示倒车，0 表示按实际车头朝向选择。 */
+        int driveLongitudinal,
         /** 交互期间及短暂收尾时允许身体协助转向。 */
         boolean interacting,
         /** 跳跃键是否按住（持续状态，用于保持跳跃助推窗口） */

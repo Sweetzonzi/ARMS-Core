@@ -586,7 +586,8 @@ public class MechaControllerSubsystem extends BasicSubsystem implements ITargetL
     }
 
     /**
-     * 双端物理线程优先跟踪目标。手瞄时本机直接采用本地视线，旁观者使用服务端接受的方向。
+     * 客户端主线程计算精瞄朝向，双端物理线程计算持枪角，两处优先使用跟踪方向。
+     * 手瞄时本机直接采用本地视线，旁观者使用服务端接受的方向。
      * @return 跟踪方向或广播方向，零向量让控制器使用当下的观察输入
      */
     public Vec3 getWeaponDirection() {

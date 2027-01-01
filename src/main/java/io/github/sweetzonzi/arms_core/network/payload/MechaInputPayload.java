@@ -52,6 +52,9 @@ public record MechaInputPayload(
 
     /** 飞行时水平朝向和俯仰共同表达驾驶视线，武器继续使用眼位射线。 */
     public static final int BIT_FLIGHT_VIEW = 1 << 10;
+    /** 轮足方向驾驶精瞄时的前进和后退意图，水平视角与准星射线可独立变化。 */
+    public static final int BIT_DRIVE_FORWARD = 1 << 11;
+    public static final int BIT_DRIVE_BACKWARD = 1 << 12;
 
     /** 载荷 id */
     public static final Type<MechaInputPayload> TYPE = new Type<>(
@@ -82,6 +85,14 @@ public record MechaInputPayload(
     /** 提取 4 路武器槽按住位掩码（bit 0..3 对应 WEAPON_1..4）。 */
     public int weaponTriggerMask() {
         return (keyFlags >>> 6) & 0xF;
+    }
+
+    /**
+     * 服务端主线程解码轮足方向驾驶的纵向输入。
+     * @return 前进为 1，倒车为 -1，未指定或两键抵消为 0
+     */
+    public int driveLongitudinal() {
+        return ((keyFlags & BIT_DRIVE_FORWARD) != 0 ? 1 : 0) - ((keyFlags & BIT_DRIVE_BACKWARD) != 0 ? 1 : 0);
     }
 
     /** 没有闪避的包省略闪避向量。接收方按事件位读取，不依赖本地按键。 */

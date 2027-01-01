@@ -160,6 +160,7 @@ public final class MechaInputHandler {
                 .lookWorld(payload.lookWorld())
                 .glanceWorld(payload.glanceWorld())
                 .aiming((payload.keyFlags() & MechaInputPayload.BIT_AIM) != 0)
+                .driveLongitudinal(payload.driveLongitudinal())
                 .interacting((payload.keyFlags() & MechaInputPayload.BIT_INTERACT) != 0)
                 .jumpPressed((payload.keyFlags() & MechaInputPayload.BIT_JUMP) != 0)
                 .trySprint((payload.keyFlags() & MechaInputPayload.BIT_TRY_SPRINT) != 0)

@@ -18,6 +18,49 @@ class DriveIntentTest {
     }
 
     @Test
+    void aimedCameraChoosesTheSameHeadingForOppositeDiagonalsAcrossWorldYawSeams() {
+        for (int yaw : new int[]{0, 71, 179, -125}) {
+            for (int left = -1; left <= 1; left++) {
+                var forward = WorldDirection.relative(yaw, 1, left);
+                var backward = WorldDirection.relative(yaw, -1, -left);
+                var ahead = DriveIntent.directional(forward, yaw, yaw, 1);
+                var reverse = DriveIntent.directional(backward, yaw, yaw, -1);
+                assertEquals(0, Math.IEEEremainder(ahead.yaw() - yaw + 45 * left, 360), 1e-4);
+                assertEquals(0, Math.IEEEremainder(reverse.yaw() - ahead.yaw(), 360), 1e-4);
+                assertEquals(left == 0 ? 1 : Math.sqrt(.5), ahead.throttle(), 1e-5);
+                assertEquals(-ahead.throttle(), reverse.throttle(), 1e-5);
+                assertEquals(-1, DriveIntent.directional(backward, reverse.yaw(), yaw, -1).throttle(), 1e-5);
+            }
+        }
+    }
+
+    @Test
+    void aimedDriveHoldsTheThrottleUntilTheSelectedEndCanMoveTowardTheRequest() {
+        var south = new WorldDirection(0, 1);
+        assertEquals(0, DriveIntent.directional(south, 0, 0, -1).throttle());
+        assertEquals(0, DriveIntent.directional(south, 90, 0, -1).throttle());
+        assertEquals(-.5, DriveIntent.directional(south, 120, 0, -1).throttle(), 1e-5);
+        assertEquals(0, DriveIntent.directional(south, 120, 0, 1).throttle());
+        assertEquals(1, DriveIntent.directional(south, 0, 0, 1).throttle());
+    }
+
+    @Test
+    void lateralDriveUsesTheClosestEndAndKeepsTheLastHeadingNearATie() {
+        var right = WorldDirection.relative(0, 0, -1);
+        var left = WorldDirection.relative(0, 0, 1);
+        assertEquals(90, DriveIntent.directional(right, 0, 0, 0).yaw(), 1e-5);
+        for (float jitter : new float[]{-6, 0, 6}) {
+            assertEquals(90, DriveIntent.directional(right, jitter, 90, 0).yaw(), 1e-5);
+            assertEquals(-90, DriveIntent.directional(right, jitter, -90, 0).yaw(), 1e-5);
+        }
+        assertEquals(-90, DriveIntent.directional(right, -12, 90, 0).yaw(), 1e-5);
+        assertEquals(90, DriveIntent.directional(right, 12, -90, 0).yaw(), 1e-5);
+        var opposite = DriveIntent.directional(left, 90, 90, 0);
+        assertEquals(90, opposite.yaw(), 1e-5);
+        assertEquals(-1, opposite.throttle(), 1e-5);
+    }
+
+    @Test
     void aimedKeysUseCameraBasisWithoutTurningTowardTheCamera() {
         for (int yaw : new int[]{0, 71, 179, -125}) {
             var front = WorldDirection.relative(yaw, 1, 0);

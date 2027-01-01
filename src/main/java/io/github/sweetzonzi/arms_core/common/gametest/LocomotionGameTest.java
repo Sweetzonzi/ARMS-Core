@@ -34,7 +34,6 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -642,10 +641,7 @@ public final class LocomotionGameTest {
                     "重新开启 armsCreativeFlightAssist 后，创造玩家应恢复 HOVER 能力位");
 
             // 创造飞行在水下（inWater=true）仍应保留 HOVER 能力位。
-            core.writeConditionSnapshot(new MechaConditionSnapshot(
-                    WorldDirection.NONE, WorldDirection.NONE, Vec3.ZERO, Vec3.ZERO, Vec3.ZERO,
-                    false, false, false, false, false, false,
-                    true, false, false, false, false, false, false));
+            core.writeConditionSnapshot(MechaConditionSnapshot.builder().inWater(true).build());
             int underwaterCreative = core.getMechaControl().refreshAvailableLocomotionModes();
             helper.assertTrue(LocomotionMode.HOVER.availableIn(underwaterCreative),
                     "开启 armsCreativeFlightAssist 时，水下创造飞行应继续保留 HOVER 能力位");

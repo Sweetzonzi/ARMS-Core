@@ -317,6 +317,58 @@ class MechaControlTest {
     }
 
     @Test
+    void cameraDriveSelectsReverseOnTheFirstAimStepAndReleasesItWithAim() {
+        available |= LocomotionMode.DRIVE.bit();
+        var rearLeft = WorldDirection.relative(0, -1, 1);
+        var drive = MechaConditionSnapshot.builder().moveWorld(rearLeft).driveLongitudinal(-1)
+                .aiming(true).lookWorld(new Vec3(0, 1, 0)).build();
+        control.applyConditionSnapshot(drive);
+        control.postEvent(MechaEvent.TOGGLE_DRIVE);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        assertEquals(-135, Math.toDegrees(kcc.getCurrentYaw()), 1e-4);
+
+        control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+        control.frameLogic(DT);
+        assertEquals(45, Math.toDegrees(kcc.getCurrentYaw()), 1e-4);
+        assertEquals(rearLeft, kcc.getMoveIntent());
+        control.applyConditionSnapshot(drive.toBuilder().moveWorld(WorldDirection.NONE)
+                .lookWorld(new Vec3(-1, 0, 0)).build());
+        control.frameLogic(DT);
+        assertEquals(45, Math.toDegrees(kcc.getCurrentYaw()), 1e-4);
+
+        control.applyConditionSnapshot(drive.toBuilder().aiming(false).build());
+        control.frameLogic(DT);
+        assertEquals(-135, Math.toDegrees(kcc.getCurrentYaw()), 1e-4);
+        control.applyConditionSnapshot(drive.toBuilder().facingWorld(rearLeft).build());
+        control.frameLogic(DT);
+        assertEquals(-135, Math.toDegrees(kcc.getCurrentYaw()), 1e-4);
+    }
+
+    @Test
+    void oppositeAimInputsReverseWheelThrottleWithoutChangingTheSteeringTarget() {
+        available = LocomotionMode.DRIVE.bit();
+        var ahead = MechaConditionSnapshot.builder().aiming(true).driveLongitudinal(1)
+                .moveWorld(WorldDirection.relative(0, 1, -1)).build();
+        control.postEvent(MechaEvent.TOGGLE_OPERATOR_MODE);
+        control.applyConditionSnapshot(ahead);
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertEquals(LocomotionMode.DRIVE, control.getCurrentLocomotionMode());
+        assertEquals(Math.sqrt(.5), kcc.throttle, 1e-5);
+        assertEquals(45, Math.toDegrees(kcc.getCurrentYaw()), 1e-4);
+
+        var back = ahead.toBuilder().driveLongitudinal(-1).moveWorld(WorldDirection.relative(0, -1, 1)).build();
+        control.applyConditionSnapshot(back);
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertEquals(-1, kcc.throttle, 1e-5);
+        assertEquals(45, Math.toDegrees(kcc.getCurrentYaw()), 1e-4);
+        control.applyConditionSnapshot(back.toBuilder().moveWorld(WorldDirection.NONE).build());
+        control.onPhysicsStep(DT, ControllerState.ACTIVE);
+        assertEquals(0, kcc.throttle);
+        assertEquals(45, Math.toDegrees(kcc.getCurrentYaw()), 1e-4);
+    }
+
+    @Test
     void lateralInputSwitchesBetweenSteeringAndWalkingWithoutWaitingForAnotherInput() {
         available = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
         control.getLogicStateMachine().getVariables().set(MechaStateVariableKeys.WALK_GEARS, Gait.CREEP.bit());

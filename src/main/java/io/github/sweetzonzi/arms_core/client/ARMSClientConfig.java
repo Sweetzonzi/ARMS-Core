@@ -36,7 +36,7 @@ public final class ARMSClientConfig {
                 String name = key(pose);
                 var defaults = ControlProfile.defaults(mode, pose);
                 var movement = builder.comment(mode == LocomotionMode.DRIVE
-                                ? "CAMERA steers toward the requested direction. BODY uses throttle and steering."
+                                ? "CAMERA follows movement and allows reverse while aiming. BODY uses throttle and steering."
                                 : "Direction keys are relative to the camera or the body. BODY requires VIEW facing.")
                         .defineEnum("movement." + name, defaults.movement());
                 var facing = defaults.facing() == null ? null

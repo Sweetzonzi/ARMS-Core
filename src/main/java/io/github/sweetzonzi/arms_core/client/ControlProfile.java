@@ -37,7 +37,20 @@ record ControlProfile(Movement movement, @Nullable Facing facing) {
     }
 
     /**
-     * 轮足方向驾驶留空，由车头追踪移动意图。手动驾驶发送与移动同一根参考轴，
+     * 客户端主线程只给镜头相对移动的第三人称精瞄分配转胯角。机体相对移动必须保持参考轴独立于按键。
+     *
+     * @param mode 同步的运动模式，尚未同步时为空
+     * @param firstPerson 是否第一人称
+     * @param aiming 本刻是否精瞄
+     * @return 步行或自由悬浮且采用镜头移动、视线朝向时允许按步向偏转
+     */
+    boolean usesAimFacing(@Nullable LocomotionMode mode, boolean firstPerson, boolean aiming) {
+        return aiming && !firstPerson && movement == Movement.CAMERA && facing == Facing.VIEW
+                && (mode == LocomotionMode.WALK || mode == LocomotionMode.HOVER);
+    }
+
+    /**
+     * 轮足方向驾驶留空，由控制器根据移动意图选择前进或倒车。手动驾驶发送与移动同一根参考轴，
      * 供服务端还原油门与转向。其余模式第一人称固定跟随水平视线。
      */
     WorldDirection requestedFacing(boolean firstPerson, float cameraYaw, float bodyYaw, Vec3 look) {

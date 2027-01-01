@@ -83,6 +83,28 @@ class ARMSNetworkCodecTest {
     }
 
     @Test
+    void directionalDriveKeysSurviveTheInputCodecIndependentlyOfWeaponsAndPitch() {
+        int forward = MechaInputPayload.BIT_DRIVE_FORWARD;
+        int back = MechaInputPayload.BIT_DRIVE_BACKWARD;
+        for (int bits : new int[]{forward, back, 0, forward | back}) {
+            int flags = bits | MechaInputPayload.BIT_AIM | MechaInputPayload.BIT_WEAPON_4_FIRE;
+            var packet = new MechaInputPayload(UUID.randomUUID(), new WorldDirection(1, 0), WorldDirection.NONE,
+                    new Vec3(0, 1, 0), Vec3.ZERO, flags, 7, 0, WorldDirection.NONE);
+            var buffer = newBuffer();
+            try {
+                MechaInputPayload.STREAM_CODEC.encode(buffer, packet);
+                var decoded = MechaInputPayload.STREAM_CODEC.decode(buffer);
+                assertEquals(bits == forward ? 1 : bits == back ? -1 : 0, decoded.driveLongitudinal());
+                assertEquals(8, decoded.weaponTriggerMask());
+                assertEquals(packet, decoded);
+                assertEquals(0, buffer.readableBytes());
+            } finally {
+                buffer.release();
+            }
+        }
+    }
+
+    @Test
     void acceptedInputPayloadRoundTripsRawInputOnly() {
         int mask = (1 << 0) | (1 << 2) | (1 << 3);
         MechaAcceptedInputPayload original = new MechaAcceptedInputPayload(

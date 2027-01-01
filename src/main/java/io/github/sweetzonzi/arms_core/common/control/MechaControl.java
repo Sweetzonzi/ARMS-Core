@@ -1045,7 +1045,10 @@ public class MechaControl {
         return actual;
     }
 
-    /** 行驶时头部独立追踪视线。进入手动驾驶或结束手动转向时，保持当下的车头方向。 */
+    /**
+     * 物理线程按本步输入选择轮足行驶方向。方向驾驶精瞄时允许倒车，松键时保持实际车头。
+     * @param snap 本步输入，带朝向参考轴时按手动驾驶解码
+     */
     private void applyDriveFacing(MechaConditionSnapshot snap) {
         turningForInteraction = false;
         float held = (float) Math.toDegrees(body.getCurrentYaw());
@@ -1054,11 +1057,15 @@ public class MechaControl {
         wheelForward.set((float) -Math.sin(radians), 0, (float) Math.cos(radians));
         boolean manual = snap.facingWorld().present();
         wheelControlEnabled = !snap.isDead() && acceptsHorizontalInput();
-        var intent = DriveIntent.resolve(wheelControlEnabled ? snap.moveWorld() : WorldDirection.NONE,
-                snap.facingWorld(), actual, held, vehicleSteering || manual && !manualDrive,
-                attr.locomotion().drive().steeringSpeedAt(body.getHSpeed()));
+        var move = wheelControlEnabled ? snap.moveWorld() : WorldDirection.NONE;
+        // 持枪姿态在物理步后段更新，驾驶按当前输入和已生效的战斗模式判定。
+        boolean aimed = !manual && move.present() && snap.aiming() && variables.get(OPERATOR_MODE) == OperatorMode.COMBAT;
+        var intent = aimed
+                ? DriveIntent.directional(move, actual, held, snap.driveLongitudinal())
+                : DriveIntent.resolve(move, snap.facingWorld(), actual, held, vehicleSteering || manual && !manualDrive,
+                        attr.locomotion().drive().steeringSpeedAt(body.getHSpeed()));
         manualDrive = manual;
-        vehicleSteering = intent.steering();
+        vehicleSteering = aimed || intent.steering();
         wheelThrottle = intent.throttle();
         body.setBodyYaw(intent.yaw());
         headRotation = snap.isDead() ? REST_HEAD : solveHead(actual, snap.lookWorld(), snap.glanceWorld());

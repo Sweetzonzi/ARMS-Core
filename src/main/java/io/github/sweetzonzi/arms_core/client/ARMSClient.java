@@ -107,6 +107,7 @@ public final class ARMSClient {
 
     private static final GaitInput gaitInput = new GaitInput();
     private static final HipInput hipInput = new HipInput();
+    private static final AimFacing aimFacing = new AimFacing();
     private static boolean lastWalkToggle;
 
     /** 上帧是否已随目标切换重置过跟踪状态 */
@@ -275,6 +276,7 @@ public final class ARMSClient {
         hasSentOnce = wasJumpDown = descending = lastWalkToggle = false;
         gaitInput.clear();
         hipInput.clear();
+        aimFacing.clear();
         interactionTicks = 0;
         localOperatorMode = OperatorMode.EXPLORE;
         observedSyncedOperatorMode = OperatorMode.EXPLORE;
@@ -597,6 +599,52 @@ public final class ARMSClient {
         }
     }
 
+    /** 客户端主线程按精瞄目标与移动轴的夹角确定下身朝向，转速由根关节控制。 */
+    static final class AimFacing {
+        private static final float MAX_OFFSET = 45f;
+        private static final float STRAFE_ANGLE = 80f;
+        private static final int HOLD_TICKS = 3;
+
+        private LocomotionMode heldMode;
+        private float offset;
+        private int remaining;
+
+        /** 客户端主线程退出精瞄、切换机体或切换输入参考轴时清除松键保持。 */
+        void clear() {
+            remaining = 0;
+        }
+
+        /**
+         * 客户端主线程每刻计算一次。前进和倒退共用同一条轴，接近横移时平滑收回偏角。
+         * 松键仅保留相对偏角，新的瞄准方向当刻生效。
+         *
+         * @param mode 当前步行或自由悬浮模式
+         * @param move 世界水平移动意图，松键时为空方向
+         * @param target 瞄准方向的非零水平投影，竖直瞄准时取镜头偏航
+         * @return 相对目标偏转不超过 45° 的机体期望朝向
+         */
+        WorldDirection step(LocomotionMode mode, WorldDirection move, WorldDirection target) {
+            float yaw = target.yawDegrees();
+            if (move.present()) {
+                // 以 180° 为周期折叠移动方向，左后退和右前进对应同一个下身朝向。
+                offset = (float) Math.IEEEremainder(move.yawDegrees() - yaw, 180.0);
+                float angle = Math.abs(offset);
+                if (angle > MAX_OFFSET) {
+                    float t = Math.max(0f, (STRAFE_ANGLE - angle) / (STRAFE_ANGLE - MAX_OFFSET));
+                    offset = Math.copySign(MAX_OFFSET * t * t * (3f - 2f * t), offset);
+                }
+                heldMode = mode;
+                remaining = HOLD_TICKS;
+            } else if (heldMode == mode && remaining > 0) {
+                remaining--;
+            } else {
+                clear();
+                return target;
+            }
+            return offset == 0f ? target : WorldDirection.relative(yaw + offset, 1, 0);
+        }
+    }
+
     private static ControlProfile controls(ArmsCore active, boolean mainHeld) {
         if (active == null) return ControlProfile.defaults(LocomotionMode.WALK, CombatPose.READY);
         var data = active.getSyncedData();
@@ -740,9 +788,17 @@ public final class ARMSClient {
         // 飞行的平移键和驾驶朝向共用编码基准，服务端还原各轴后才按实际机体姿态施力。
         var move = keys.movement(flight ? yaw : profile.movementYaw(yaw, bodyYaw));
         WorldDirection facing;
-        if (coast) facing = WorldDirection.NONE;
-        else if (active == null || flight) facing = WorldDirection.relative(yaw, 1, 0);
-        else facing = profile.requestedFacing(firstPerson, yaw, bodyYaw, look);
+        if (active != null && !flight && profile.usesAimFacing(mode, firstPerson, aiming)) {
+            var controller = active.getControllerSubsystem();
+            Vec3 tracked = controller == null ? Vec3.ZERO : controller.getWeaponDirection();
+            var target = profile.requestedFacing(false, yaw, bodyYaw, tracked.lengthSqr() > 1e-8 ? tracked : look);
+            facing = aimFacing.step(mode, move, target);
+        } else {
+            aimFacing.clear();
+            if (coast) facing = WorldDirection.NONE;
+            else if (active == null || flight) facing = WorldDirection.relative(yaw, 1, 0);
+            else facing = profile.requestedFacing(firstPerson, yaw, bodyYaw, look);
+        }
         if (active == null || mc.screen != null) interactionTicks = 0;
         else if (player.isUsingItem() || mc.gameMode != null && mc.gameMode.isDestroying()) interactionTicks = INTERACTION_HOLD;
         boolean interacting = interactionTicks > 0;
@@ -752,6 +808,10 @@ public final class ARMSClient {
 
         if (interacting) keyFlags |= MechaInputPayload.BIT_INTERACT;
         if (aiming) keyFlags |= MechaInputPayload.BIT_AIM;
+        if (aiming && mode == LocomotionMode.DRIVE && !facing.present()) {
+            if (keys.forward() > 0) keyFlags |= MechaInputPayload.BIT_DRIVE_FORWARD;
+            if (keys.forward() < 0) keyFlags |= MechaInputPayload.BIT_DRIVE_BACKWARD;
+        }
         if (jumpDown) keyFlags |= MechaInputPayload.BIT_JUMP;
         if (weapons) {
             if (mainHeld) keyFlags |= MechaInputPayload.BIT_WEAPON_1_FIRE;
