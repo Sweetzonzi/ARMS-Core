@@ -115,7 +115,7 @@ public final class MechaCoreRegistry {
     }
 
     /**
-     * 客户端主线程通知独立登记的实体镜像更新物理几何，呈现采集由客户端刻驱动。
+     * 客户端主线程在快照就绪时使本维度独立登记的实体镜像物理几何失效。
      * @param level 已完成刚体采样的客户端维度
      */
     static void invalidateMirrorGeometry(Level level) {

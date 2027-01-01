@@ -46,7 +46,7 @@ public final class MechaPoseDelayTick {
     }
 
     /**
-     * 客户端主线程在子部件推进后、实体更新前推进机体游标。足音和整体效果读取同一呈现帧。
+     * 客户端主线程在子部件推进后、实体更新前推进机体游标。按呈现帧定位足音，并向整体效果提交位置和速度。
      * @param event 客户端刻初事件，暂停期间跳过
      */
     @SubscribeEvent(priority = EventPriority.HIGH)

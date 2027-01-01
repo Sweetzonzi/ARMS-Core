@@ -83,44 +83,34 @@ public final class LocomotionGameTest {
     }
 
     /**
-     * 主线程验证机体无物理挂入也可按运动控制中枢定义呈现坐标系。缺件与结构变化须中断采集。
+     * 主线程验证离线机体以运动控制中枢为参考，拆腿后按剩余成员重算装配体几何。
      * @param helper 真实机体装配夹具所在关卡
      */
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
-    public static void assemblyPresentationUsesMotionReference(GameTestHelper helper) {
+    public static void detachedAssemblyGeometryFollowsMembership(GameTestHelper helper) {
         var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
                 ResourceLocation.parse("arms_core:regular_wheel"), new Transform());
         try {
-            var geometry = core.getAssemblyGeometry();
             var root = core.getRootSubPart();
             var members = core.getPartMap().values().stream().flatMap(part -> part.subParts.values().stream()).toList();
-            var placement = core.getPhysicsGeometry();
-            geometry.beginPresentation();
-            geometry.contribute(root, null);
-            geometry.finishPresentation();
-            helper.assertTrue(core.getPresentationGeometry() == null, "只收到参考根时不能发布局部盒");
-            geometry.beginPresentation();
-            for (var member : members) if (member != root) geometry.contribute(member, null);
-            geometry.contribute(root, null);
-            geometry.finishPresentation();
-            var sample = core.getPresentationGeometry();
+            var sample = core.getPhysicsGeometry();
             double volume = members.stream().mapToDouble(member -> member.attr.getShapeVolume()).sum();
-            helper.assertTrue(sample != null && sample.referencePosition().equals(root.getPresentationPosition())
+            helper.assertTrue(sample != null && sample.referencePosition().equals(root.body.getBodyStateOrNull().getAbsoluteLocation())
                             && sample.localBounds().getSize() > 0 && sample.worldBounds().getSize() > 0
                             && volume > 0 && Math.abs(sample.shapeVolume() - volume) < 1e-6,
-                    "参考根最后贡献时也应覆盖完整机体，体积按安装实例求和");
-            helper.assertTrue(placement != null && placement != sample && core.getPhysicsGeometry() == placement
-                            && placement.shapeVolume() == sample.shapeVolume(),
-                    "离线机体的布放和呈现几何应独立缓存，共用结构体积");
-            geometry.beginPresentation();
-            for (var member : members) geometry.contribute(member, null);
+                    "离线机体应按运动根定义局部坐标，体积按全部安装实例求和");
+            helper.assertTrue(sample == core.getPhysicsGeometry(), "重复查询应复用离线整机几何");
             var hip = core.getBodyLinks().stream().filter(link -> link.simple().subPart.part.subParts.containsKey("wheel"))
                     .findFirst().orElseThrow();
             var leg = hip.simple().subPart.part;
+            double legVolume = leg.subParts.values().stream().mapToDouble(member -> member.attr.getShapeVolume()).sum();
             helper.assertTrue(hip.advanced().detach(false), "测试机体的髋关节应能解扣");
             core.removePart(leg);
-            geometry.finishPresentation();
-            helper.assertTrue(core.getPresentationGeometry() == null, "结算期间拆腿应使整批结果失效");
+            var remaining = core.getPhysicsGeometry();
+            helper.assertTrue(remaining != null && remaining != sample && remaining == core.getPhysicsGeometry()
+                            && remaining.shapeVolume() < sample.shapeVolume()
+                            && Math.abs(remaining.shapeVolume() - (volume - legVolume)) < 1e-6,
+                    "拆腿后应按剩余成员重建并缓存整机几何");
         } finally {
             core.disposeBody();
         }
