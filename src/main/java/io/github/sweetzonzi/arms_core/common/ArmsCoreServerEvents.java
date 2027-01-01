@@ -22,6 +22,7 @@ import io.github.sweetzonzi.arms_core.common.control.state.domain.Posture;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Vertical;
 import io.github.sweetzonzi.arms_core.common.debug.MechaStateTrace;
 import io.github.sweetzonzi.arms_core.common.debug.MechaTelemetry;
+import io.github.sweetzonzi.arms_core.common.entity.ArmsEntities;
 import io.github.sweetzonzi.arms_core.common.entity.ArmsEntity;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsCoreCreatePayload;
@@ -30,7 +31,8 @@ import net.minecraft.core.Rotations;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
@@ -43,7 +45,9 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * {@link ArmsCore} 的生命周期、物理步与主线程同步。
@@ -72,6 +76,9 @@ import java.util.Locale;
  */
 @EventBusSubscriber(modid = ARMS.MOD_ID)
 public final class ArmsCoreServerEvents {
+
+    /** 服务端主线程只在世界资源尚未就绪时暂存，玩家退场或完成一次装配尝试后清理。 */
+    private static final Set<ServerPlayer> WAITING_PLAYERS = new HashSet<>();
 
     private ArmsCoreServerEvents() {
     }
@@ -162,14 +169,14 @@ public final class ArmsCoreServerEvents {
     }
 
     /**
-     * 主线程每 tick 一次，两端各做一件事。
+     * 主线程每 tick 一次，服务端在同步前处理等待入场的玩家。
      * <p>
      * 权威侧：采样位姿与逻辑状态，按脏数据发包。
      * <p>
      * 客户端刷新待创建的机体。下行状态在整批字段应用后交给 {@link ArmsCore#receiveMotion}。
      * <p>
-     * 呈现位姿的推进<b>不在</b>本相位：它必须早于实体 tick，见
-     * {@code client/MechaPoseDelayTick.java#onClientTickPre}。
+     * 客户端呈现位姿须在实体 tick 前推进。
+     * @param event 当前维度的刻末事件
      */
     // MM 在 NORMAL 发布 SubPart 的主线程位姿，宿主回写和发包都要等它完成。
     @SubscribeEvent(priority = EventPriority.LOW)
@@ -183,6 +190,10 @@ public final class ArmsCoreServerEvents {
             }
             MechaTelemetry.flushClient();
             return;
+        }
+        if (!WAITING_PLAYERS.isEmpty()) {
+            WAITING_PLAYERS.removeIf(player -> player.isRemoved() || player.level() == level
+                    && restorePlayer(player, (IArmsHost) player));
         }
         for (ArmsCore core : MechaCoreRegistry.all(level)) {
             if (!core.isInLevel()) continue;
@@ -212,7 +223,10 @@ public final class ArmsCoreServerEvents {
                 data.get(ArmsCore.DATA_FLIGHT_INPUT));
     }
 
-    /** 以根部件的主线程位置为准，同一次换算同时用于宿主和网络同步。 */
+    /**
+     * 服务端主线程以根部件的已发布位置为准，同一次换算同时用于宿主和网络同步。
+     * @param core 已入场的权威机体
+     */
     public static void syncToClients(ArmsCore core) {
         MechaControl control = core.getMechaControl();
         if (control == null) return;
@@ -262,7 +276,6 @@ public final class ArmsCoreServerEvents {
             host.applySprinting(core.isSprintGait());
         }
         ArmsEntity entityHost = host instanceof ArmsEntity entity ? entity : null;
-        if (entityHost != null) entityHost.updateServerCheckpoint(core);
 
         // 每 tick 发送一次，核心与身体共用位姿复用标志，动作事件随本轮样本投递。
         int shellId = entityHost == null ? ArmsCoreCreatePayload.NO_HOST_ENTITY : entityHost.getId();
@@ -383,17 +396,34 @@ public final class ArmsCoreServerEvents {
     // ==========================================
 
     /**
-     * 玩家登录或换维度后把所在维度的装配体逐个补发。
-     * <p>
-     * 用 {@link EntityJoinLevelEvent} 而不是 {@code PlayerLoggedInEvent}：前者在玩家实体真正
-     * 加入维度后触发，此时 {@code player.level()} 已是目标维度，正是创建包需要校验的维度。
-     * 换维度路径同时由 {@link PlayerEvent.PlayerChangedDimensionEvent} 覆盖（重生也走该事件）。
+     * 服务端主线程在登录、重生或跨维度入场时恢复宿主。跨维度传送复用玩家对象，须先注销出发维度的机体。
+     * @param event 玩家加入目标世界的事件
      */
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onPlayerJoinLevel(EntityJoinLevelEvent event) {
-        if (event.getLevel().isClientSide()) return;
-        if (!(event.getEntity() instanceof ServerPlayer player)) return;
+        if (!(event.getLevel() instanceof ServerLevel) || !(event.getEntity() instanceof ServerPlayer player)) return;
+        if (player instanceof IArmsHost host) {
+            ArmsCore previous = host.getControlledArmsCore();
+            if (previous != null && previous.getLevel() != event.getLevel()) host.releaseArmsBody(true);
+            if (!restorePlayer(player, host)) WAITING_PLAYERS.add(player);
+            else WAITING_PLAYERS.remove(player);
+        }
         MechaCoreRegistry.sendAllTo(player);
+    }
+
+    /**
+     * 服务端主线程等待世界资源就绪，装配失败的附件保留到下次入场。
+     * @param player 当前玩家
+     * @param host 玩家的宿主接口
+     * @return 世界资源尚未就绪时返回假，完成尝试后返回真
+     */
+    private static boolean restorePlayer(ServerPlayer player, IArmsHost host) {
+        try {
+            return host.restoreArmsBody();
+        } catch (RuntimeException failure) {
+            ARMS.LOGGER.error("[ARMS-Core] 玩家 {} 恢复机体失败，保留存档数据", player.getUUID(), failure);
+            return true;
+        }
     }
 
     /** 实体生成数据与逐 tick 采样各有时点，开始跟踪后用下一轮完整位姿对齐。 */
@@ -405,38 +435,52 @@ public final class ArmsCoreServerEvents {
         }
     }
 
-    /** 换维度 / 重生：清掉该玩家的绑定，再补发新维度。 */
+    /**
+     * 服务端主线程在维度切换完成后补发已入场的机体。
+     * @param event 玩家换维度事件
+     */
     @SubscribeEvent
     public static void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
-        releaseCoresControlledBy(event.getEntity());
-        if (event.getEntity() instanceof ServerPlayer player) {
-            MechaCoreRegistry.sendAllTo(player);
-        }
+        if (event.getEntity() instanceof ServerPlayer player) MechaCoreRegistry.sendAllTo(player);
     }
 
     /**
-     * 断线：该玩家控制的装配体必须回到空快照，否则状态机卡在最后一帧（R11）。
-     * <p>
-     * 同时解绑：玩家实体即将退场，绑定字段留在它上面没有意义，而 {@code ArmsCore} 侧的宿主引用
-     * 若继续指向这个实体，位姿回写会写到一个已经不在世界里的对象上（静默无效）。
+     * 服务端主线程在原版保存玩家前提取最终数据，注销物理核心。
+     * @param event 玩家离线事件
      */
     @SubscribeEvent
     public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
-        releaseCoresControlledBy(event.getEntity());
+        Player player = event.getEntity();
+        WAITING_PLAYERS.remove(player);
+        if (player instanceof IArmsHost host) {
+            host.releaseArmsBody(!player.isDeadOrDying() || keepsBodyOnDeath(player));
+        }
     }
 
     /**
-     * 释放某个玩家承载的装配体。
-     * <p>
-     * 判据取自绑定字段本身（{@link IArmsHost#getControlledArmsCore}），因此不需要按玩家 UUID
-     * 反查「他控制着哪些装配体」——那个方向的信息就是绑定字段。
+     * 服务端主线程在 NeoForge 的附件复制后清理离场实例。末地返回由框架复制，死亡按物品保留规则交接。
+     * @param event 玩家实体替换事件
      */
-    private static void releaseCoresControlledBy(Entity entity) {
-        if (!(entity instanceof IArmsHost host)) return;
-        ArmsCore core = host.getControlledArmsCore();
-        if (core != null) {
-            host.setControlledArmsCore(null);
+    @SubscribeEvent(priority = EventPriority.LOW)
+    public static void onPlayerClone(PlayerEvent.Clone event) {
+        Player original = event.getOriginal();
+        WAITING_PLAYERS.remove(original);
+        if (!(original instanceof IArmsHost host)) return;
+        boolean transfer = event.isWasDeath() && keepsBodyOnDeath(original);
+        host.releaseArmsBody(transfer);
+        if (transfer) {
+            var body = original.removeData(ArmsEntities.ARMS_BODY);
+            if (body != null) event.getEntity().setData(ArmsEntities.ARMS_BODY, body);
         }
+    }
+
+    /**
+     * 服务端主线程沿用玩家物品的死亡保留条件。
+     * @param player 死亡时的玩家
+     * @return 旁观者或开启保留物品规则时为真
+     */
+    private static boolean keepsBodyOnDeath(Player player) {
+        return player.isSpectator() || player.level().getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY);
     }
 
     // ==========================================
@@ -444,14 +488,16 @@ public final class ArmsCoreServerEvents {
     // ==========================================
 
     /**
-     * 维度卸载时清空注册表。
+     * 主线程在维度卸载时清空注册表与等待恢复的玩家。
      * <p>
      * 服务端卸载与客户端退出共用同一入口：客户端换维度时同样会卸载旧的 {@code ClientLevel}，
      * 此时清空本地表，随后由服务端补发的创建包重新填充。
+     * @param event 维度卸载事件
      */
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onLevelUnload(LevelEvent.Unload event) {
         if (!(event.getLevel() instanceof Level level)) return;
+        if (!level.isClientSide()) WAITING_PLAYERS.removeIf(player -> player.level() == level);
         MechaTelemetry.stopAll();
         MechaStateTrace.stopAll();
         MechaCoreRegistry.onLevelUnload(level);

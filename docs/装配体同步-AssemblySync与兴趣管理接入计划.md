@@ -35,7 +35,7 @@
 | `common/ArmsCore.java#tickBody` | 跑动画、部件与子系统生命周期，组成就绪后登记真实子件及版本。子系统取值归入当前机体同步包。不得遍历同维玩家推送初值 |
 | `common/ArmsCoreServerEvents.java#onPostTick`、`common/ArmsCoreServerEvents.java#syncToClients` | 在 `LevelTick.Post / LOW` 按顺序运行身体、权威写回、核心采样、遥测与伤害投递。MM 在 `LOWEST` 统一收尾。收尾检查宿主与版本，拒绝把结算期间失效的机体写入连续更新包 |
 | `common/control/MotionChannel.java#drain`、`network/SyncedDataCodec.java#writeMotionBatch` | 主线程每轮只取一次持续状态和有序事件，同一批事件供多个有效观察者复用。重用值表和事件编码，不能嵌套另一份核心包头 |
-| `common/ArmsCore.java#deliverPendingDamage`、`common/entity/ArmsEntity.java#updateServerCheckpoint` | 权威结算与检查点独立于接收人数。零观察者同样写回位置、维护冲刺与传送作用域、推进位置固定期限、消费动作、投递伤害和更新检查点 |
+| `common/ArmsCore.java#deliverPendingDamage`、`common/part/ArmsBodyData.java#forDisk` | 权威结算与存档独立于接收人数。零观察者时也写回位置、维护冲刺与传送作用域、推进位置固定期限、消费动作和投递伤害。附件编码按需采集身体数据。 |
 
 **机体宿主段。** 开始包提供核心 UUID 对应的装配体身份、宿主种类、必要的实体绑定和身体结构。连续更新包复用已绑定的流号、版本和游戏 tick。宿主段包含位置、速度、yaw、头部、姿态、步态、垂直状态、能量、移动模式、可用模式、确认腾空、动作事件和动作重置位，字段定义见 `common/ArmsCore.java#DATA_AIR_CONFIRMED` 与 `common/ArmsCoreServerEvents.java#readLogicState`。按观察者授权选字段。核心身份与动作批次各只编码一次。
 
@@ -54,7 +54,7 @@
 
 - **确认与基线。** 先分配流代次，再发 `BEGIN`。等待就绪期间不发依赖成员的增量。每轮出队前重验资格。收到有效确认后以当前 tick 一份 `BASELINE` 覆盖所有应有值，包括恢复默认值的字段。该 tick 不另发连续更新包。准备失败终止该次建立并记录诊断。结构换代和换维使迟到确认失效。
 - **客户端接线。** `common/MechaCoreRegistry.java#queueClientSnapshot` 和 `common/entity/ArmsEntity.java#ensureClientMirror` 的资源等待交给流代次管理。`common/MechaCoreRegistry.java#queuePendingSync` 和 `common/entity/ArmsEntity.java#queueClientDelta` 的独立核心增量队列退出。不得让等待中的旧核心覆盖同 UUID 的新实例。
-- **网络与存档分离。** `common/entity/ArmsEntity.java#writeSpawnData` 与 `common/entity/ArmsEntity.java#readSpawnData` 同步收窄，更新 `common/entity/ArmsEntitySnapshot.java#SPAWN_DATA_VERSION`。磁盘检查点的 `common/entity/ArmsEntitySnapshot.java#SCHEMA_VERSION`、`common/entity/ArmsEntitySnapshot.java#toDiskTag` 和 `common/entity/ArmsEntitySnapshot.java#fromDiskTag` 按存档格式维护，网络去重不能损害重载能力。
+- **网络与存档分离。** `common/entity/ArmsEntity.java#writeSpawnData` 与 `common/entity/ArmsEntity.java#readSpawnData` 共享 `common/entity/ArmsEntity.java#SPAWN_DATA_VERSION`。实体存档使用 `common/part/ArmsBodyData.java#DISK_CODEC`，网络裁剪只操作本次发送的数据。
 
 ## 4. 客户端只推进一次
 
@@ -72,7 +72,7 @@
 | 双观察者 | 一人近距，一人只持有接触。完整订阅稳定 20 Hz 时每具机体每秒同步 20 次。动作只取一次，各获准接收者各收到一次。旁观者不能借精确点得到身体或库存 |
 | 动作时序 | `PoseMotionBufferTest` 覆盖同轮起跳与着地、短暂助推、自然跌落、复位、缓冲跳样、暂停、持续状态恢复。逐 tick 比较核心、根、其他子件、镜像与动作的呈现游标 |
 | 生命周期 | `BodyPartGameTest`、`RegularFrameGameTest`、`ArmsEntityGameTest` 覆盖身体变更、壳与开始包乱序、未就绪离开、迟到确认、壳 ID 复用、读档和重复绑定。未知 ID 应用、泄漏和重复创建均为零 |
-| 无观察者 | `PlayerHostDamageGameTest` 对照相同输入下的位置写回、受击、死亡、检查点和存档。最后一个人退订不能触发 `common/ArmsCore.java#disposeBody` |
+| 无观察者 | 对照相同输入下的位置写回、受击、死亡和存档。最后一个人退订不能触发 `common/ArmsCore.java#disposeBody` |
 | 机娘乘车 | 同一玩家对本体和车辆各有一条订阅。切镜只撤销对应视点，切座只改变相应权限，瞄准千米目标不触发整维广播。客户端同时只有一条推进链 |
 
 联调在 ARMS-Core 仓库使用 `.\gradlew --offline -ParmsUseUpstreamSources=true test` 与 `.\gradlew --offline -ParmsUseUpstreamSources=true runGameTestServer`。随后核对两端依赖版本、双客户端联机与不匹配版本拒绝。

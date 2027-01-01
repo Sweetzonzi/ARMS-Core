@@ -1,6 +1,13 @@
 package io.github.sweetzonzi.arms_core.common;
 
+import cn.solarmoon.spark_core.api.SparkLevel;
+import com.jme3.math.Vector3f;
+import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.entity.ArmsEntities;
+import io.github.sweetzonzi.arms_core.common.part.ArmsBodyData;
+import io.github.sweetzonzi.machine_max.common.mech.part.PartDefinitions;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
@@ -14,9 +21,10 @@ import java.util.function.Consumer;
 /**
  * 机娘宿主 —— 承载一份 {@link ArmsCore} 的实体。
  * <p>
- * 本接口回答三件事：
+ * 本接口约定以下宿主行为：
  * <ol>
  *   <li><b>绑定关系</b>：这个宿主当前承载哪一个装配体。这是「是不是机娘」的唯一判据。</li>
+ *   <li><b>机体交接</b>：服务端按附件恢复或释放运行核心。</li>
  *   <li><b>位姿落地</b>：{@link ArmsCore} 把控制器算出的位姿与线速度写进宿主实体。</li>
  *   <li><b>状态落地</b>：机体的冲刺步态写成宿主实体的冲刺旗标，见 {@link #applySprinting(boolean)}。</li>
  * </ol>
@@ -49,7 +57,7 @@ public interface IArmsHost {
     void setControlledArmsCore(@Nullable ArmsCore core);
 
     /**
-     * 建立或解除独占绑定的共用规则：旧核心解除宿主，新核心若已绑定别的宿主先令其解绑，
+     * 主线程建立或解除独占绑定。先解除双方持有的绑定，
      * 写入新绑定后同步 {@link ArmsCore#setHost}。解绑时清理旧核心的输入与位置摄入状态，
      * 并把宿主实体的冲刺旗标交还原版。
      *
@@ -62,12 +70,17 @@ public interface IArmsHost {
     static boolean rebind(IArmsHost host, @Nullable ArmsCore previous, @Nullable ArmsCore replacement,
                           Consumer<ArmsCore> store) {
         if (previous == replacement) return false;
+        LivingEntity entity = host.getHostEntity();
+        ArmsBodyData body = replacement != null && !entity.level().isClientSide()
+                ? ArmsBodyData.attached(replacement) : null;
         if (previous != null) previous.setHost(null);
         if (replacement != null) {
             IArmsHost oldHost = replacement.getHost();
             if (oldHost != null && oldHost != host) oldHost.setControlledArmsCore(null);
         }
         store.accept(replacement);
+        if (body != null) entity.setData(ArmsEntities.ARMS_BODY, body);
+        else if (!entity.level().isClientSide()) entity.removeData(ArmsEntities.ARMS_BODY);
         if (replacement != null) {
             replacement.setHost(host);
         } else if (previous != null) {
@@ -76,6 +89,60 @@ public interface IArmsHost {
             host.getHostEntity().setSprinting(false);
         }
         return true;
+    }
+
+    /**
+     * 服务端主线程在实体入世后按脚底位置和偏航恢复机体。失败时回滚本次绑定并保留读档数据。
+     * @return 世界资源尚未就绪时返回 false，无待恢复机体或恢复成功时返回 true
+     */
+    default boolean restoreArmsBody() {
+        LivingEntity entity = getHostEntity();
+        if (!(entity.level() instanceof ServerLevel level) || entity.isRemoved() || entity.isDeadOrDying()
+                || getControlledArmsCore() != null) return true;
+        ArmsBodyData data = entity.getExistingDataOrNull(ArmsEntities.ARMS_BODY);
+        if (data == null) return true;
+        if (!PartDefinitions.isReady(false) || SparkLevel.getPhysicsLevelOrNull(level) == null) return false;
+        if (MechaCoreRegistry.get(level, data.assemblyId()) != null) {
+            throw new IllegalStateException("服务端已有同 UUID 装配体 " + data.assemblyId());
+        }
+        Vector3f center = new Vector3f((float) entity.getX(),
+                MechaBodyPreset.controllerCenterYFromFeet(entity.getY()), (float) entity.getZ());
+        ArmsCore core = new ArmsCore(level, data);
+        try {
+            core.initializePlacementState(center, entity.getYRot());
+            setControlledArmsCore(core);
+            if (!MechaCoreRegistry.addServer(core, entity.getId())) {
+                throw new IllegalStateException("服务端已有同 UUID 装配体 " + data.assemblyId());
+            }
+            MechaCoreRegistry.enterPhysicsSpace(core, center);
+            return true;
+        } catch (RuntimeException | Error failure) {
+            if (!MechaCoreRegistry.detachOwnedServerCore(core)) {
+                if (getControlledArmsCore() == core) setControlledArmsCore(null);
+                core.disposeBody();
+            }
+            entity.setData(ArmsEntities.ARMS_BODY, data);
+            throw failure;
+        }
+    }
+
+    /**
+     * 服务端主线程在宿主离场时注销权威核心。需要交接时先读取完整数据，解绑后挂回独立副本。
+     * @param keepBody 是否保留机体供后续存盘或恢复
+     */
+    default void releaseArmsBody(boolean keepBody) {
+        LivingEntity entity = getHostEntity();
+        ArmsCore core = getControlledArmsCore();
+        if (core != null) {
+            ArmsBodyData saved = keepBody ? core.saveBody() : null;
+            if (!MechaCoreRegistry.detachOwnedServerCore(core)) {
+                setControlledArmsCore(null);
+                core.disposeBody();
+            }
+            if (saved != null) entity.setData(ArmsEntities.ARMS_BODY, saved);
+        } else if (!keepBody) {
+            entity.removeData(ArmsEntities.ARMS_BODY);
+        }
     }
 
     /**
@@ -94,16 +161,8 @@ public interface IArmsHost {
     /**
      * 把控制器刚体的线速度写进宿主实体。由 {@link ArmsCore} 在服务端主线程调用。
      * <p>
-     * <b>三个轴同为 m/s。</b> 刚体路线统一了速度的量纲，
-     * 不再有「水平是每物理步位移、垂直是 m/s」那种混合语义，因此换算只剩一个因子：
-     *
-     * <pre>
-     * m/s → 每 tick 位移：÷ 20
-     * </pre>
-     * <p>
-     * 宿主实体的 {@code net.minecraft.world.entity.Entity#setDeltaMovement} 三个分量统一是
-     * <b>每 tick 位移</b>，而 1 tick = 1/20 s，因此 1 m/s 就是每 tick 走 1/20 格。这个因子与物理步频
-     * 无关，不需要再传物理步长。
+     * 三轴速度单位均为 m/s。宿主实体的 {@link net.minecraft.world.entity.Entity#setDeltaMovement(Vec3)}
+     * 接收每游戏刻的位移，因此三个分量都除以 20，与物理步频无关。
      *
      * @param velocity 控制器线速度 (m/s)，三个轴同单位
      */

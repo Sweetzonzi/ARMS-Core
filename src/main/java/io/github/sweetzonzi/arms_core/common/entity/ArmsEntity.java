@@ -1,24 +1,25 @@
 package io.github.sweetzonzi.arms_core.common.entity;
 
-import cn.solarmoon.spark_core.api.SparkLevel;
 import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
-import io.github.sweetzonzi.ballistics_framework.api.BFHitResolveResult;
-import io.github.sweetzonzi.ballistics_framework.api.BFHitResolver;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
-import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.HostPositionIntake;
+import io.github.sweetzonzi.arms_core.common.IArmsHost;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.part.ArmsBodyData;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsAssemblySyncPayload;
 import io.github.sweetzonzi.arms_core.network.payload.ArmsEntityMirrorReadyPayload;
-import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
+import io.github.sweetzonzi.ballistics_framework.api.BFHitResolveResult;
+import io.github.sweetzonzi.ballistics_framework.api.BFHitResolver;
 import io.github.sweetzonzi.machine_max.common.mech.part.PartDefinitions;
+import io.github.sweetzonzi.machine_max.network.payload.assembly.AssemblySync;
+import net.minecraft.Util;
+import net.minecraft.core.Rotations;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.Tag;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -47,15 +48,16 @@ import java.util.UUID;
  * 之后只按实体范围的增量更新该镜像，不参加以玩家为宿主的全局核心创建流程。
  */
 public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntityWithComplexSpawn, BFHitResolver {
-    /** 实体存档中的稳定装配体身份；与壳自己的原版 UUID 不同。 */
-    private @Nullable UUID coreId;
-    /** 服务端是当前入世或待入世的权威核心；客户端是由生成快照建立的只读呈现镜像。 */
+    /** 实体生成包的协议版本。 */
+    public static final int SPAWN_DATA_VERSION = 1;
+    /** 服务端为权威核心，客户端为实体独占的呈现镜像。 */
     private volatile @Nullable ArmsCore controlledCore;
-    /** 服务端最近一个稳定同步拍的快照，客户端是尚未水合的生成快照。 */
-    private @Nullable ArmsEntitySnapshot savedSnapshot;
-    private boolean hydrationFailed;
-    private @Nullable String dormantReason;
-    /** 客户端实体已收到、但镜像仍等待部件定义就绪时暂存的最新同步值；不创建核心。 */
+    private boolean serverRestoreFailed;
+
+    /** 客户端按生成包的装配体身份校验随后收到的增量。 */
+    private @Nullable UUID clientCoreId;
+    /** 客户端在部件定义就绪前持有生成包的身体标签和已合并的同步字段。 */
+    private @Nullable CompoundTag pendingBody;
     private @Nullable ArmsAssemblySyncPayload.Pending pendingSync;
 
     public ArmsEntity(EntityType<? extends LivingEntity> type, Level level) {
@@ -66,8 +68,12 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
     }
 
     /**
-     * 服务端在命令位置创建一台新机体，登记核心并生成唯一的壳。
-     * 先建立完整生成快照再让实体加入世界与开始追踪，客户端无需等待另一条创建包。
+     * 服务端主线程在命令位置创建机体，绑定宿主后才向世界发布。
+     * @param level 生成维度
+     * @param frameId 素体注册名
+     * @param controllerCenter 控制器中心世界坐标，单位格
+     * @param yawDegrees 身体偏航角，单位度
+     * @return 成功登记的实体，失败时释放已构造的核心并抛出异常
      */
     public static ArmsEntity spawn(ServerLevel level, ResourceLocation frameId,
                                    Vector3f controllerCenter, float yawDegrees) {
@@ -77,12 +83,10 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
         ArmsCore core = ArmsCore.fromFrame(level, coreId, frameId, rootPose);
         core.initializePlacementState(controllerCenter, yawDegrees);
         ArmsEntity entity = new ArmsEntity(ArmsEntities.ARMS_ENTITY.get(), level);
-        entity.coreId = coreId;
         entity.placeShellRaw(controllerCenter, yawDegrees);
-        entity.setControlledArmsCore(core);
-        entity.savedSnapshot = ArmsEntitySnapshot.capture(core);
         boolean added = false;
         try {
+            entity.setControlledArmsCore(core);
             if (!MechaCoreRegistry.addServer(core, entity.getId())) {
                 throw new IllegalStateException("服务端已存在同 UUID 装配体 " + coreId);
             }
@@ -93,32 +97,44 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
         } catch (RuntimeException | Error failure) {
             if (added) {
                 MechaCoreRegistry.removeServer(core);
+            } else if (entity.controlledCore == core) {
+                entity.releaseRuntimeCore(false);
             } else {
-                entity.releaseRuntimeCore();
+                core.disposeBody();
             }
             throw failure;
         }
     }
 
+    /**
+     * 主线程读取装配体身份。服务端在机体入场前即可从附件取得身份。
+     * @return 当前机体的 UUID，宿主未携带机体时为空
+     */
     public @Nullable UUID getCoreId() {
-        return coreId;
+        if (level().isClientSide()) return clientCoreId;
+        ArmsBodyData data = getExistingDataOrNull(ArmsEntities.ARMS_BODY);
+        return data == null ? null : data.assemblyId();
     }
 
     /**
-     * 客户端：实体已持有自己的生成快照、但镜像尚待定义就绪时，把增量并入这份待物化初值。
-     * 已失败的实体不接受增量，也不会由增量创建镜像。
+     * 客户端主线程将等待部件定义期间的增量并入初值。
+     * @param payload 收到的装配增量
+     * @return 存在待创建镜像且身份匹配时为真
      */
     public boolean queueClientDelta(ArmsAssemblySyncPayload payload) {
-        if (!level().isClientSide() || hydrationFailed || controlledCore != null || savedSnapshot == null
-                || coreId == null || !coreId.equals(payload.common().assemblyId())) return false;
-        if (pendingSync == null) pendingSync = new ArmsAssemblySyncPayload.Pending();
+        if (pendingSync == null || !payload.common().assemblyId().equals(clientCoreId)) return false;
         pendingSync.merge(payload);
         return true;
     }
 
+    /**
+     * 主线程在注册客户端镜像时核对装配体身份。
+     * @return 当前装配体 UUID，缺少身份时抛出异常
+     */
     public UUID getAssemblyId() {
-        if (coreId == null) throw new IllegalStateException("ArmsEntity 缺少装配体 UUID");
-        return coreId;
+        UUID id = getCoreId();
+        if (id == null) throw new IllegalStateException("ArmsEntity 缺少装配体 UUID");
+        return id;
     }
 
     @Override
@@ -132,12 +148,12 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
     }
 
     /**
-     * 一个壳至多拥有一个核心；与玩家宿主相同的双向绑定规则，但不做飞行许可或玩家位移策略。
-     * 解绑会清输入与位置摄入状态，避免旧绑定留下的按键或作用域被下一份核心继承。
+     * 主线程绑定或释放机体，由宿主接口管理服务端附件。
+     * @param core 待绑定的核心，空值表示解绑
      */
     @Override
     public void setControlledArmsCore(@Nullable ArmsCore core) {
-        IArmsHost.rebind(this, this.controlledCore, core, value -> this.controlledCore = value);
+        IArmsHost.rebind(this, controlledCore, core, value -> controlledCore = value);
     }
 
     @Override
@@ -188,13 +204,14 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
     // 原版运动与生命周期
     // ==========================================
 
+    /** 主线程在实体刻处理服务端入场或客户端镜像的创建、呈现与释放。 */
     @Override
     public void tick() {
         if (level().isClientSide()) {
             super.tick();
             if (isRemoved()) return;
             if (isDeadOrDying()) {
-                releaseClientMirror();
+                releaseClientMirror(controlledCore);
                 return;
             }
             ensureClientMirror();
@@ -214,26 +231,36 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
         if (!level().isClientSide()) ensureServerRuntime();
     }
 
+    /** 主线程在区块卸载时保留独立的机体数据，销毁实体时清空附件。 */
     @Override
     public void onRemovedFromLevel() {
         ARMS.LOGGER.debug("[ARMS-Core][ArmsEntity] onRemovedFromLevel id={} coreId={} core={} ticking={}",
-                getId(), coreId, controlledCore != null, isAlwaysTicking());
-        releaseRuntimeCore();
+                getId(), getCoreId(), controlledCore != null, isAlwaysTicking());
+        RemovalReason reason = getRemovalReason();
+        releaseRuntimeCore(reason != null && !reason.shouldDestroy());
         super.onRemovedFromLevel();
     }
 
+    /**
+     * 主线程根据实体退场原因选择是否保留机体。
+     * @param reason 原版退场原因
+     */
     @Override
     public void remove(@NotNull RemovalReason reason) {
-        ARMS.LOGGER.debug("[ARMS-Core][ArmsEntity] remove id={} coreId={} reason={}", getId(), coreId, reason);
-        releaseRuntimeCore();
+        ARMS.LOGGER.debug("[ARMS-Core][ArmsEntity] remove id={} coreId={} reason={}", getId(), getCoreId(), reason);
+        releaseRuntimeCore(!reason.shouldDestroy());
         super.remove(reason);
     }
 
+    /**
+     * 主线程在致命伤确认后结束机体生命周期。
+     * @param source 致命伤害来源
+     */
     @Override
     public void die(@NotNull DamageSource source) {
-        ARMS.LOGGER.debug("[ARMS-Core][ArmsEntity] die id={} coreId={} health={}", getId(), coreId, getHealth());
+        ARMS.LOGGER.debug("[ARMS-Core][ArmsEntity] die id={} coreId={} health={}", getId(), getCoreId(), getHealth());
         super.die(source);
-        if (!level().isClientSide() && isDeadOrDying()) releaseRuntimeCore();
+        if (!level().isClientSide() && isDeadOrDying()) releaseRuntimeCore(false);
     }
 
     /** 由注册表在管理员注销核心时移除仍存在的壳；核心一侧已先解绑。 */
@@ -291,147 +318,50 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
     }
 
     // ==========================================
-    // 服务端存档与延迟水合
+    // 服务端附件恢复
     // ==========================================
 
-    /** 主线程稳定同步拍更新落盘缓存；不在存档回调里访问物理线程对象。 */
-    public void updateServerCheckpoint(ArmsCore core) {
-        if (level().isClientSide() || controlledCore != core || !(level() instanceof ServerLevel)) return;
-        try {
-            savedSnapshot = ArmsEntitySnapshot.capture(core);
-        } catch (RuntimeException failure) {
-            // 保留上一份完整快照，避免一次采样异常把存档写成半份数据。
-            ARMS.LOGGER.error("[ARMS-Core] 更新实体 {} 装配体 {} 检查点失败", getId(), coreId, failure);
-        }
-    }
-
-    @Override
-    public void addAdditionalSaveData(@NotNull CompoundTag tag) {
-        super.addAdditionalSaveData(tag);
-        if (isDeadOrDying()) return;
-        if (coreId != null) tag.putUUID(ArmsEntitySnapshot.NBT_CORE_ID, coreId);
-        ArmsEntitySnapshot snapshot = savedSnapshot;
-        if (snapshot != null && !level().isClientSide()) {
-            tag.put(ArmsEntitySnapshot.NBT_KEY, snapshot.toDiskTag());
-        }
-    }
-
-    @Override
-    public void readAdditionalSaveData(@NotNull CompoundTag tag) {
-        super.readAdditionalSaveData(tag);
-        if (tag.hasUUID(ArmsEntitySnapshot.NBT_CORE_ID)) coreId = tag.getUUID(ArmsEntitySnapshot.NBT_CORE_ID);
-        if (!tag.contains(ArmsEntitySnapshot.NBT_KEY, Tag.TAG_COMPOUND)) {
-            if (coreId != null) failDormant("实体 NBT 缺少装配体快照");
-            return;
-        }
-        try {
-            ArmsEntitySnapshot snapshot = ArmsEntitySnapshot.fromDiskTag(tag.getCompound(ArmsEntitySnapshot.NBT_KEY));
-            if (coreId == null) coreId = snapshot.assemblyId();
-            if (!coreId.equals(snapshot.assemblyId())) {
-                throw new IllegalArgumentException("实体核心 UUID 与存档快照不一致");
-            }
-            savedSnapshot = snapshot;
-        } catch (RuntimeException failure) {
-            failDormant("读取装配体快照失败：" + failure.getMessage());
-        }
-    }
-
+    /** 服务端主线程等待入场条件，装配失败时保留附件供下次加载。 */
     private void ensureServerRuntime() {
-        if (level().isClientSide() || hydrationFailed || isRemoved() || isDeadOrDying()
-                || controlledCore != null || coreId == null) return;
-        if (!(level() instanceof ServerLevel)) return;
-        ArmsEntitySnapshot snapshot = savedSnapshot;
-        if (snapshot == null) {
-            failDormant("没有可恢复的装配体快照");
-            return;
-        }
-        // 物理级别在维度加载阶段建立；尚未就绪时保持惰性，下一 tick 再试。
-        if (SparkLevel.getPhysicsLevelOrNull(level()) == null) return;
-        ArmsCore restored = null;
+        if (controlledCore != null || serverRestoreFailed) return;
         try {
-            ArmsBodyData data = snapshot.decodeBody(false);
-            if (!coreId.equals(data.assemblyId())) throw new IllegalArgumentException("身体快照 UUID 与实体核心身份不一致");
-            Vector3f center = new Vector3f((float) getX(),
-                    MechaBodyPreset.controllerCenterYFromFeet(getY()), (float) getZ());
-            restored = new ArmsCore(level(), data);
-            restored.initializePlacementState(center, getYRot());
-            setControlledArmsCore(restored);
-            if (!MechaCoreRegistry.addServer(restored, getId())) {
-                throw new IllegalStateException("服务端已有同 UUID 装配体");
-            }
-            savedSnapshot = ArmsEntitySnapshot.capture(restored);
-            MechaCoreRegistry.enterPhysicsSpace(restored, center);
-        } catch (RuntimeException | Error failure) {
-            ArmsCore failed = restored;
-            if (failed != null) {
-                if (controlledCore == failed) {
-                    if (!MechaCoreRegistry.detachOwnedServerCore(failed)) {
-                        setControlledArmsCore(null);
-                        failed.disposeBody();
-                    }
-                } else {
-                    failed.disposeBody();
-                }
-            }
-            failDormant("恢复装配体失败：" + failure.getMessage());
-            ARMS.LOGGER.error("[ARMS-Core] ArmsEntity {} 恢复装配体 {} 失败", getId(), coreId, failure);
+            restoreArmsBody();
+        } catch (RuntimeException failure) {
+            serverRestoreFailed = true;
+            ARMS.LOGGER.error("[ARMS-Core] ArmsEntity {} 恢复装配体 {} 失败", getId(), getCoreId(), failure);
         }
     }
 
-    private void failDormant(String reason) {
-        if (dormantReason != null) return;
-        hydrationFailed = true;
-        dormantReason = reason;
-        ARMS.LOGGER.error("[ARMS-Core] ArmsEntity {} 进入惰性态，装配体 {}：{}", getId(), coreId, reason);
-    }
-
-    private void releaseRuntimeCore() {
-        ArmsCore owned = controlledCore;
-        if (owned == null) return;
-        if (level().isClientSide()) {
-            releaseClientMirror();
-            return;
-        }
-        if (!MechaCoreRegistry.detachOwnedServerCore(owned)) {
-            setControlledArmsCore(null);
-            owned.disposeBody();
-        }
+    /**
+     * 主线程释放本端实例，死亡和主动销毁的实体不能携带可复活的机体。
+     * @param keepBody 是否为存活的离场实体保留数据
+     */
+    private void releaseRuntimeCore(boolean keepBody) {
+        if (level().isClientSide()) releaseClientMirror(controlledCore);
+        else releaseArmsBody(keepBody && !isDeadOrDying());
     }
 
     // ==========================================
-    // 客户端：生成快照、镜像与呈现
+    // 客户端镜像与呈现
     // ==========================================
 
+    /** 客户端主线程在定义就绪后消费生成数据，装配失败时释放镜像并停止接收增量。 */
     private void ensureClientMirror() {
-        if (controlledCore != null || savedSnapshot == null || hydrationFailed) return;
-        if (!PartDefinitions.isReady(true)) return;
+        if (pendingBody == null || pendingSync == null || !PartDefinitions.isReady(true)) return;
         ArmsCore mirror = null;
         try {
-            ArmsBodyData data = savedSnapshot.decodeBody(true);
-            if (coreId == null) coreId = data.assemblyId();
-            if (!coreId.equals(data.assemblyId())) throw new IllegalArgumentException("生成数据身份与身体快照不一致");
-            mirror = ArmsCore.newClientInstance(level(), data);
+            ArmsBodyData data = ArmsBodyData.codec(true).parse(NbtOps.INSTANCE, pendingBody).getOrThrow();
+            mirror = ArmsCore.newClientInstance(level(), getAssemblyId(), data);
             MechaCoreRegistry.addClientEntityMirror(this, mirror);
-            try {
-                if (pendingSync == null) pendingSync = new ArmsAssemblySyncPayload.Pending();
-                pendingSync.apply(mirror, savedSnapshot.initial());
-                pendingSync = null;
-            } catch (RuntimeException failure) {
-                MechaCoreRegistry.removeClientEntityMirror(level(), mirror.getAssemblyId(), mirror);
-                throw failure;
-            }
+            pendingSync.apply(mirror);
+            pendingBody = null;
+            pendingSync = null;
             setControlledArmsCore(mirror);
             PacketDistributor.sendToServer(new ArmsEntityMirrorReadyPayload(mirror.getAssemblyId()));
         } catch (RuntimeException | Error failure) {
-            hydrationFailed = true;
-            dormantReason = "客户端建立镜像失败：" + failure.getMessage();
-            pendingSync = null;
             ARMS.LOGGER.error("[ARMS-Core] ArmsEntity {} 客户端建立装配体 {} 镜像失败",
-                    getId(), coreId, failure);
-            if (mirror != null) {
-                if (controlledCore == mirror) releaseClientMirror();
-                else mirror.disposeBody();
-            }
+                    getId(), clientCoreId, failure);
+            releaseClientMirror(mirror);
         }
     }
 
@@ -448,10 +378,16 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
         applySprinting(core.isSprintGait());
     }
 
-    private void releaseClientMirror() {
-        ArmsCore owned = controlledCore;
+    /**
+     * 客户端主线程丢弃尚未消费的生成数据，按实例释放镜像。
+     * @param owned 正在构造或已绑定的镜像，尚未构造时为空
+     */
+    private void releaseClientMirror(@Nullable ArmsCore owned) {
+        pendingBody = null;
+        pendingSync = null;
+        clientCoreId = null;
         if (owned == null) return;
-        setControlledArmsCore(null);
+        if (controlledCore == owned) setControlledArmsCore(null);
         if (!MechaCoreRegistry.removeClientEntityMirror(level(), owned.getAssemblyId(), owned)) {
             owned.disposeBody();
         }
@@ -473,43 +409,51 @@ public final class ArmsEntity extends LivingEntity implements IArmsHost, IEntity
     // 复杂生成数据
     // ==========================================
 
+    /**
+     * 服务端主线程在追踪开始时采集机体和同步初值。网络裁剪只操作本次发送的副本。
+     * @param buffer 实体生成缓冲区
+     */
     @Override
     public void writeSpawnData(@NotNull RegistryFriendlyByteBuf buffer) {
-        UUID id = coreId;
-        if (id == null) throw new IllegalStateException("ArmsEntity 缺少装配体 UUID");
-        ArmsEntitySnapshot snapshot = savedSnapshot;
-        ArmsCore core = controlledCore;
-        if (!level().isClientSide() && core != null && (snapshot == null || snapshot.initial().isEmpty())) {
-            snapshot = ArmsEntitySnapshot.capture(core);
-        }
-        buffer.writeVarInt(ArmsEntitySnapshot.SPAWN_DATA_VERSION);
-        buffer.writeUUID(id);
-        boolean present = snapshot != null && id.equals(snapshot.assemblyId());
+        ArmsBodyData data = getExistingDataOrNull(ArmsEntities.ARMS_BODY);
+        buffer.writeVarInt(SPAWN_DATA_VERSION);
+        buffer.writeUUID(data == null ? Util.NIL_UUID : data.assemblyId());
+        boolean present = data != null && !serverRestoreFailed;
         buffer.writeBoolean(present);
         if (!present) return;
-        ArmsEntitySnapshot effective = snapshot.initial().isEmpty()
-                ? snapshot.withPlacementSeed(position(), getYRot()) : snapshot;
-        buffer.writeNbt(ArmsCore.networkBody(effective.body().copy()));
-        AssemblySync.writeValues(buffer, effective.initial());
+
+        ArmsCore core = controlledCore;
+        if (core != null) {
+            buffer.writeNbt(ArmsCore.networkBody(core.saveBodyTag()));
+            AssemblySync.writeValues(buffer, core.withPoseHeartbeat(core.getSyncedData().getNonDefaultValues()));
+            return;
+        }
+        // 追踪可能早于部件定义发布。此时用附件中的组成和宿主脚底位置构造初值。
+        var body = (CompoundTag) ArmsBodyData.DISK_CODEC.encodeStart(NbtOps.INSTANCE, data).getOrThrow();
+        buffer.writeNbt(ArmsCore.networkBody(body));
+        var center = new org.joml.Vector3f((float) getX(), MechaBodyPreset.controllerCenterYFromFeet(getY()), (float) getZ());
+        AssemblySync.writeValues(buffer, List.of(
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_POS, center),
+                SynchedEntityData.DataValue.create(ArmsCore.DATA_YAW, new Rotations(0f, getYRot(), 0f))));
     }
 
+    /**
+     * 客户端主线程接收实体生成字段，身体标签等部件定义就绪后解码。
+     * @param buffer 实体生成缓冲区，版本不匹配或缺少声明的身体数据时拒绝解码
+     */
     @Override
     public void readSpawnData(@NotNull RegistryFriendlyByteBuf buffer) {
         int version = buffer.readVarInt();
-        if (version != ArmsEntitySnapshot.SPAWN_DATA_VERSION) {
+        if (version != SPAWN_DATA_VERSION) {
             throw new IllegalArgumentException("不支持的 ArmsEntity 生成数据版本：" + version);
         }
         UUID id = buffer.readUUID();
-        coreId = id;
-        boolean present = buffer.readBoolean();
-        if (!present) {
-            failDormant("生成数据不包含装配体快照");
-            return;
-        }
+        if (!buffer.readBoolean()) return;
         CompoundTag body = buffer.readNbt();
-        if (body == null) throw new IllegalArgumentException("ArmsEntity 生成数据缺少身体快照");
-        List<SynchedEntityData.DataValue<?>> initial = AssemblySync.readValues(buffer);
-        savedSnapshot = new ArmsEntitySnapshot(ArmsEntitySnapshot.SCHEMA_VERSION, id, initial, body);
+        if (body == null) throw new IllegalArgumentException("ArmsEntity 生成数据缺少身体组成");
+        pendingSync = new ArmsAssemblySyncPayload.Pending(AssemblySync.readValues(buffer));
+        pendingBody = body;
+        clientCoreId = id;
     }
 
     @Override

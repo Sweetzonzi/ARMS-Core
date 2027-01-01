@@ -112,7 +112,11 @@ public record ArmsCoreCreatePayload(
         MechaCoreRegistry.flushClientSnapshots(level);
     }
 
-    /** 定义就绪后构造客户端机体，或更新同一核心的状态与普通成员。 */
+    /**
+     * 客户端主线程在定义就绪后创建或更新镜像。
+     * @param player 接收创建包的本地玩家
+     * @param pending 创建初值与随后收到的增量
+     */
     public void applyClientSnapshot(Player player, ArmsAssemblySyncPayload.Pending pending) {
         Level level = player.level();
         ArmsBodyData data = ArmsBodyData.codec(true).parse(NbtOps.INSTANCE, body).getOrThrow();
@@ -127,7 +131,7 @@ public record ArmsCoreCreatePayload(
             core.applyBodySnapshot(data);
         }
         try {
-            pending.apply(core, initial);
+            pending.apply(core);
         } catch (RuntimeException failure) {
             if (created) MechaCoreRegistry.removeClient(level, coreId);
             throw failure;

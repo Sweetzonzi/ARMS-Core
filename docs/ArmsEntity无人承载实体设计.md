@@ -14,7 +14,7 @@
 | 不建默认物理体 | `ArmsEntity#shouldCreateDefaultPhysicsBody` 返回 `false`；自身 `noPhysics = true`、`setNoGravity(true)`，`move` 忽略所有位移，绑定后的 `lerpTo` 清插值步数。真实接触由 `ArmsCore` 的控制器与 SubPart 刚体承担。 |
 | 位置与朝向回写 | 核心主线程采样经 `ArmsEntity#applyPose` 写成 `实体脚底 = 探针中心 − MechaBodyPreset.HALF_TOTAL`，同时写身体偏航与头部目标偏航；`applyVelocity` 把 m/s 换算成每 tick 位移镜像。快照、存档与渲染都以这份回写为准。 |
 | 生命值与受击 | 真正原版 `LivingEntity` 生命值，默认与最大生命值均为 500，便于累计伤害测试。带命中几何的 incoming 伤害先由零件装甲结算，再汇总投递回壳的原版 `hurt`；无源位置伤害（虚空、饥饿等）没有可复检几何，仍直接走壳的原版流程。死亡、掉落禁用与移除规则见下文。 |
-| 玩家宿主 | `mixin/PlayerHostMixin.java#PlayerHostMixin` 与玩家路径保持原职责，用全局核心通道，不参与本实体的 NBT 持久化。带命中几何的 incoming 伤害同样先由零件装甲结算，再经共享账本投递回玩家自己的原版 `hurt`。 |
+| 玩家宿主 | `mixin/PlayerHostMixin.java#PlayerHostMixin` 实现运行期绑定。玩家和无人壳共用身体附件与伤害账本，玩家初值使用全局核心通道。 |
 
 ### 1.2 伤害路由与生命值落地
 
@@ -29,7 +29,7 @@
 
 ### 1.3 宿主是显式能力，不是所有生物的状态
 
-`common/IArmsHost.java#IArmsHost` 只规定宿主实体必须是 `LivingEntity`，并给出绑定、位姿、速度、冲刺的落地口。只有准备放入机体的实体类才实现它：当前是玩家（经玩家 Mixin）和 `ArmsEntity`。普通生物不获得宿主字段、无人策略、默认物理体改写或存档字段。未来的专用宿主自行实现接口与生命周期。接口定义“谁承载这台机体”，不提出“谁有权驾驶”；无人阶段没有玩家上行，服务端脚本、命令或 AI 继续经核心的快照/事件入口驱动。
+`common/IArmsHost.java#IArmsHost` 定义绑定、机体交接、位姿、速度和冲刺。玩家和无人壳实现此接口，普通生物没有默认机体。运行期的控制权由绑定关系决定，附件只决定重载时需要恢复哪台机体。
 
 ### 1.4 特性载体按实体类型选择
 
@@ -41,9 +41,9 @@
 
 对 `ArmsEntity` 拥有的核心，实体生成包是唯一创建边界：
 
-1. 服务端在 `common/entity/ArmsEntity.java#spawn` 先建立 `ArmsBodyData` 的完整初值快照与 `ArmsCore`，绑定壳后再把实体加入世界。
-2. 生成数据包含生成数据版本、`coreId`、带 `schema_version` 的身体 NBT，以及原版 `SynchedEntityData` 的非默认初值（强制包含位置与偏航）。字段表用 MM 的 `AssemblySync.writeValues` 与 `AssemblySync.readValues` 编解码。磁盘格式由 `ArmsEntitySnapshot#toDiskTag` 定义。
-3. 客户端 `ArmsEntity#readSpawnData` 只暂存数据；在 `ArmsEntity#ensureClientMirror` 中等待部件定义就绪后解码 `ArmsBodyData`，用 `ArmsCore.newClientInstance` 建立只读镜像，写入实体字段并登记到 `MechaCoreRegistry` 的实体镜像表。镜像不参加本地玩家绑定、输入采集、`sendAllTo` 或全局创建/移除包。镜像入世之前不绘制原版替代模型。
+1. 服务端在 `common/entity/ArmsEntity.java#spawn` 建立机体，绑定壳并登记到维度，再把实体加入世界。
+2. `common/entity/ArmsEntity.java#writeSpawnData` 在每次开始追踪时取得当前机体数据和同步初值。生成包包含协议版本、机体身份、身体 NBT 和非默认同步字段，位置与偏航必传。若机体等待入场，则用宿主的脚底和偏航补齐初值。
+3. 客户端 `common/entity/ArmsEntity.java#readSpawnData` 暂存身体 NBT，将生成初值交给 `network/payload/ArmsAssemblySyncPayload.java#Pending`。`common/entity/ArmsEntity.java#ensureClientMirror` 等待部件定义就绪后解码 `ArmsBodyData`，用 `ArmsCore.newClientInstance` 建立只读镜像，写入实体字段并登记到 `MechaCoreRegistry` 的实体镜像表。镜像不参加本地玩家绑定、输入采集、`sendAllTo` 或全局创建/移除包。镜像入世之前不绘制原版替代模型。
 4. 部件定义未就绪时，`ArmsEntity#queueClientDelta` 按字段暂存核心与子件末值。镜像物化后一次性应用，首次呈现只恢复持续状态。后续动作按批次播放。若物化失败，壳保持惰性并拒收增量。
 
 ### 2.2 增量、位姿与子系统
@@ -60,11 +60,11 @@
 
 ### 3.1 根与落盘格式
 
-**存档根是 `ArmsEntity` 的实体 NBT。** 选择直接写实体 NBT，不注册 `AttachmentType<ArmsCore>`：后者要求 `ArmsCore` 长期支持一种尚未装配的半成品形态，并把惰性构造拆散到所有核心方法；实体 NBT 把“未入世数据”留在实体自身，入世时构造真正的 `ArmsCore`，不制造占位核心。实体附件与玩家附件仍是未来玩家持久化可评估的路线，不参与本阶段。
+**玩家和无人壳共用 `common/entity/ArmsEntities.java#ARMS_BODY`。** NeoForge 将 `arms_core:arms_body` 保存到实体的 `neoforge:attachments`。附件类型是 `ArmsBodyData`。运行核心由宿主字段持有，宿主没有机体时不创建附件。
 
-`ArmsEntity#addAdditionalSaveData` 写入 `ArmsCoreId` 与 `ArmsCoreSnapshot`；后者包含 `schema_version`、`assembly_id` 和 `body`。`body` 复用服务端 `ArmsBodyData.codec(false)`。实体自身的 `Pos`、`Rotation`、`Health` 等由原版保存。客户端镜像永不落盘。
+`common/part/ArmsBodyData.java#DISK_CODEC` 沿用身体字段布局，按安装序写入部件列表。各成员的 `kind` 指定身体或普通部件的解码器，读取数据时无需世界和内容定义。恢复时校验实际定义、变体、核心身份和连接。原版实体负责位置、旋转与生命值。客户端镜像不写入附件。
 
-### 3.2 检查点包含什么
+### 3.2 保存范围
 
 | 内容 | 处理 |
 | --- | --- |
@@ -76,24 +76,24 @@
 
 ### 3.3 主线程稳定采样与读档
 
-- **采样时机。** `ArmsCoreServerEvents#syncToClients` 每 tick 先完成服务端同步字段与宿主位姿写入，再调用 `ArmsEntity#updateServerCheckpoint` 捕获不可变快照。`addAdditionalSaveData` 只写这份主线程缓存，不遍历物理线程对象；一次捕获失败保留上一份完整快照。新生成实体在加入世界前已建立初值检查点。
-- **解码不启动运行。** `ArmsEntity#readAdditionalSaveData` 只校验版本、身份并暂存原始快照。核心、Bullet 刚体与注册表项在 `ArmsEntity#onAddedToLevel` / `ensureServerRuntime` 中，等实体进入服务端世界且 `SparkLevel.getPhysicsLevelOrNull(level)` 可用后才重建。认证是在主线程完成的；尚未就绪的物理级别不会触发半成品核心。
-- **重建同一台机体。** 解码 `ArmsBodyData` 并核对装配体 UUID 后，通过 `ArmsCore(Level, ArmsBodyData)` 构造运行核心，以保存的部件位姿恢复约束，按上表的静止初值布放，登记一次、进入物理空间。运行时对象和 Java 零件对象都是新的，但 `coreId`、成员/零件 UUID、保存的组成/状态与 `coreId` 对应的档案连续。失败时记录原因并让壳保持惰性（不退回默认机体、不生成新 UUID），同时保留原始快照供再次保存。
+- **写盘。** `common/part/ArmsBodyData.java#forDisk` 在服务端主线程从绑定核心采集当前成员、连接及子系统数据。存盘前发生的换件、做旧、库存变化和改名都会写入本次存档。未完成恢复的附件保留输入标签，避免重复解码改变四元数或丢弃未知字段。逐刻同步只处理运行状态。
+- **读档。** `common/IArmsHost.java#restoreArmsBody` 等待部件定义与物理世界就绪，按附件的安装序构造机体并申请入场。服务端直接从附件取得机体身份。没有附件的宿主没有待恢复的机体。
+- **玩家交接。** `common/IArmsHost.java#releaseArmsBody` 在离线或跨维度时先采集独立数据，再注销运行实例。登录和目标维度入场使用同一装配体 UUID 重建。死亡时按物品保留规则交接，末地返回使用 NeoForge 的附件复制。显式解除绑定清除附件。
 - **卸载与死亡。** 区块卸载保存后，`onRemovedFromLevel` 解绑并注销运行期物理核心；重载时从同一 NBT 重建。显式 `/arms remove` 会注销核心并移除壳。致命伤害在 `die` 时立即注销核心，死亡动画结束后壳按原版移除，重载不会复活。客户端实体离开时只释放自己的只读镜像。
-- **无人时的激活语义。** 激活只在实体所载入的服务端区块中被 tick/进入物理空间后发生；无人在线的已卸载机体不自行模拟。若将来要求全服常驻，应改为维度级中心存档与主动区块票据，不能只把 NBT 留在实体上。
+- **无人时的激活语义。** 服务端仅在实体所在区块加载且机体进入物理空间后推进模拟。
 
-## 四、操作入口与保持不变的路径
+## 四、操作入口与同步通道
 
-- 新增 `/arms entity spawn [frame]`：在命令源位置生成并绑定一台无人壳；默认素体取 `ArmsCore.DEFAULT_FRAME_ID`。`/arms move`、`stop`、`jump`、`event` 等既有服务端输入仍可驱动该核心。`/arms control` 拒绝把实体拥有的核心改绑给玩家；`/arms remove` 对无人核一并移除其壳。
-- `/arms spawn` 仍是原有的玩家宿主调试路径；`PlayerHostMixin`、`ClientHostPoseEvents`、`MechaPlayerRenderer` 的玩家绑定与镜头路径保留。普通生物不具备宿主行为；玩家登录补发 `sendAllTo` 跳过实体拥有的核心。
-- 当 `ArmsCore` 由 `ArmsEntity` 拥有时，`ArmsCore#tickBody` 不再向维度广播创建包或直接给全部玩家补子系统快照；它仍在首次 tick 把全部 SubPart 加入 `ObjectManager`，使主线程位姿刷新、子系统收尾与客户端呈现照常运行。
+- `/arms entity spawn [frame]`：在命令源位置生成并绑定一台无人壳；默认素体取 `ArmsCore.DEFAULT_FRAME_ID`。`/arms move`、`stop`、`jump`、`event` 等既有服务端输入仍可驱动该核心。`/arms control` 拒绝把实体拥有的核心改绑给玩家；`/arms remove` 对无人核一并移除其壳。
+- `/arms spawn` 为玩家创建机体。玩家登录补发跳过实体拥有的核心。
+- 当 `ArmsCore` 由 `ArmsEntity` 拥有时，`ArmsCore#tickBody` 在首个活动刻登记所有子零件。实体生成数据与镜像就绪回执负责同步初值。
 
 ## 五、验收与验证
 
 | 车道 | 内容 |
 | --- | --- |
-| 纯逻辑测试 | `ArmsBodyDataTest` 固定 `assembly_id` 必填与核对；`ArmsEntitySnapshotTest` 固定磁盘版本、身份、原始数据不被外部改写及拒绝非法版本；`ARMSNetworkCodecTest` 固定实体范围增量、生成初值与镜像就绪包的线上字段。 |
-| GameTest（服务端真物理与实体生命周期） | `ArmsEntityGameTest` 覆盖：真实生命值受击、绑定与非默认物理体关闭、带几何的 incoming 伤害经 `BFHitResolver` 命中真实 `ChestHitBox` 并先扣 SubPart 耐久再等额投递壳生命值、NBT 保存后以同 UUID 重建核心（旧核心销毁、新核心入世、成员 UUID 与生命值保留）、致命伤立即注销核心并最终清壳、`/arms entity spawn` 入口、自建地板上的无人壳由服务端输入驱动前进并回写实体位置。 |
+| 纯逻辑测试 | `ArmsBodyDataTest` 检查缺少内容定义时的有序读写与成员身份。`ARMSNetworkCodecTest` 检查增量及镜像就绪包。 |
+| 服务端 GameTest | `common/gametest/ArmsEntityGameTest.java#shellOwnsCorePersistsAndDies` 验证同刻修改、入场前写盘、追踪初值、身份与安装序、生命值及死亡清理。`common/gametest/ArmsEntityGameTest.java#playerBodySurvivesLogoutAndRebind` 验证玩家自动保存、离线和重连。`common/gametest/ArmsEntityGameTest.java#playerBodyFollowsWorldAndClone` 验证跨维度、末地返回和死亡重生。`common/gametest/ArmsEntityGameTest.java#entityRestoresFromAttachmentOnly` 验证无附件的壳、直接挂载附件、入场前的生成位姿和恢复顺序。`common/gametest/ArmsEntityGameTest.java#entitySpawnQueuesOnlyMatchingDeltas` 验证生成协议版本与增量入队的身份校验。 |
 | 运行中的隔离客户端 | 使用独立游戏目录启动开发客户端，验证模型绘制、名称/生命条、生成数据建镜像、位姿增量同步到实体位置与呈现缓冲，以及核心注销时镜像清理。 |
 
 ## 六、已确认的玩法语义与后续
@@ -101,5 +101,5 @@
 1. **存档即停步。** 服务器重启后，机体保持休眠直到所在区块加载；不承诺无人离线期间继续模拟。未来真需要常驻激活时再采用维度级存储、区块票据和独立恢复策略。
 2. **读档为布置式恢复。** 身份、组成与已有 DTO 状态保留，位置与朝向按壳 NBT 复位；速度清零、输入为空、核心逻辑变量默认，醒来后从静止收敛稳定。不把高速飞行或翻倒瞬间当作第一版的续接目标。
 3. **原版死亡语义。** 真实生命值、致命伤永久销毁核心与壳，不提供读档复活或自动重置；测试靶重置是独立的后续玩法模式。
-4. **旧玩家调试路径不变。** 无人入口为单独子命令，不改变 `/arms spawn` 的绑定与相机行为。
+4. **玩家调试入口。** `/arms spawn` 绑定玩家，`/arms entity spawn` 生成无人壳。
 5. **伤害先落零件。** 命中零件后壳扣的是零件结算汇总后的同一笔量；零件装甲未击穿时不会凭原版实体生命值绕过 SubPart 结算。没有命中几何的伤害不伪造零件命中。

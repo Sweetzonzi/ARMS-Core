@@ -115,6 +115,16 @@ public record ArmsAssemblySyncPayload(
         private final Map<Integer, DataValue<?>> host = new LinkedHashMap<>();
         private final Map<Integer, PendingMember> members = new LinkedHashMap<>();
 
+        /**
+         * 客户端主线程接收玩家或实体的初值，后续增量按字段覆盖。
+         * @param initial 非默认同步字段，空值表示全部采用默认值
+         */
+        public Pending(@Nullable List<DataValue<?>> initial) {
+            if (initial != null) {
+                for (var value : initial) host.putIfAbsent(value.id(), value);
+            }
+        }
+
         /** 定义加载期间，子件、各连接点和部件字段可以在不同 tick 到达。 */
         private static final class PendingMember {
             private final Map<Integer, DataValue<?>> fields = new LinkedHashMap<>();
@@ -147,10 +157,11 @@ public record ArmsAssemblySyncPayload(
             }
         }
 
-        public void apply(ArmsCore core, @Nullable List<DataValue<?>> initial) {
-            if (initial != null) {
-                for (var value : initial) host.putIfAbsent(value.id(), value);
-            }
+        /**
+         * 客户端主线程在机体完成装配后一次写入初值和等待期间收到的增量。
+         * @param core 已登记的镜像，成员身份不匹配时拒绝应用
+         */
+        public void apply(ArmsCore core) {
             List<AssemblySync.Entry> entries = new ArrayList<>(members.size());
             members.forEach((id, member) -> entries.add(member.entry(id)));
             var sync = new AssemblySync(core.getAssemblyId(), entries);

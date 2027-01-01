@@ -108,7 +108,7 @@ ARMS-Core 已经处理了一批：飞行许可（`CREATIVE_FLIGHT` 修饰符）�
 ### G. 框架 / 内容分层、可选集成、存档演进
 
 - **纯框架 + 内容包**：Exosuit 自己几乎不带成品机体，机体由下游模组提供；用 `LoadFolders.xml` 按游戏版本与「某模组是否启用」条件加载目录，把 Combat Extended / HAR 兼容做成**独立程序集**，主代码里不散落 `if (modLoaded)`。ARMS-Core 目前只有一个 `arms_core.builtin`（内含 parts / connectors / arms_frames），而 MachineMax 已有 builtin → 型谱包 → 整车包三层。建议明确：框架仓库只留机制 + 一个最小验证包，成品素体/机娘拆成独立内容包。
-- **存档后向兼容**：Exosuit 把 `BackCompat_Exosuit_1_6` 挂进 `BackCompatibility.conversionChain` 处理旧存档。ARMS-Core 目前「登录不做正反序列化，重启后人类形态」（`宿主接入与伤害管线设计.md §3.1.3`），但 `ArmsFrame` / `BodyPartType` 的 Codec 已经承担定义校验 —— 现在就给素体定义留 `version` + 转换链，未来素体 ID 变更、部件变体重命名、连接结构升级会省很多事。
+- **存档兼容**。Exosuit 把 `BackCompat_Exosuit_1_6` 挂进 `BackCompatibility.conversionChain` 处理存档迁移。ARMS-Core 开发期只读取 `common/entity/ArmsEntities.java#ARMS_BODY` 附件，数据格式由 `common/part/ArmsBodyData.java#DISK_CODEC` 定义。
 
 ### H. 敌人生成阶段的注入与资源循环
 

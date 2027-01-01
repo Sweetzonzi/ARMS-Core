@@ -374,6 +374,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     @Getter
     private final @NotNull BodyPart corePart;
     /** 身体组成引用的素体 ID；直接构造的身体可以没有素体。 */
+    @Getter
     private final Optional<ResourceLocation> frameId;
     @Getter
     private final ArmsFrame.Camera cameraSettings;
@@ -1545,21 +1546,23 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         point.setAppliedImpulseLateral2(0f);
     }
 
-    /** 保存身体组成；核心通过 UUID 引用集合中的唯一实例。 */
+    /**
+     * 主线程保存身体组成。
+     * @return 按安装序采集的独立数据，核心已释放时抛出异常
+     */
     public ArmsBodyData saveBody() {
         if (isRemoved) throw new IllegalStateException("已释放的装配体不能保存");
-        return new ArmsBodyData(assemblyId, assemblyName, corePart.uuid,
-                topology.nodes().stream().map(AbstractPart::save).toList(),
-                bodyLinks.stream().map(ArmsBodyAssembly.Link::save).toList(), frameId);
+        return new ArmsBodyData(this);
     }
 
     /**
-     * 去掉独立创建包中的运行库存。磁盘快照作为生成来源时，调用者先复制标签。
+     * 服务端主线程移去网络包中的存档种类标记与发射器库存。客户端从部件定义解析种类。
      * @param body 本次发送独占的身体标签
      * @return 已清理的同一标签
      */
     public static CompoundTag networkBody(CompoundTag body) {
         for (var part : body.getList("parts", net.minecraft.nbt.Tag.TAG_COMPOUND)) {
+            ((CompoundTag) part).remove("kind");
             var subs = ((CompoundTag) part).getCompound("sub_parts");
             for (var name : subs.getAllKeys()) {
                 var data = subs.getCompound(name).getCompound("subsystem_data");
@@ -1571,7 +1574,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         return body;
     }
 
-    /** 生成完整的持久化标签。 */
+    /**
+     * 主线程按本端内容定义编码身体组成。
+     * @return 本次采集的独立标签，包含完整的发射器库存
+     */
     public CompoundTag saveBodyTag() {
         return (CompoundTag) ArmsBodyData.codec(level.isClientSide()).encodeStart(NbtOps.INSTANCE, saveBody()).getOrThrow();
     }

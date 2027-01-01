@@ -220,13 +220,20 @@ public final class MechaCoreRegistry {
     }
 
     /**
-     * 宿主 {@link ArmsEntity} 自己正在移除时注销运行期核心；外壳的移除由原版回调负责，
-     * 这里不再反向丢弃实体。
+     * 服务端主线程由宿主注销装配体，实体自身的生命周期由调用方管理。
+     * @param core 需注销的运行实例
+     * @return 该实例占有登记项时返回真，身份冲突时不触碰其他实例
      */
     public static boolean detachOwnedServerCore(ArmsCore core) {
         return removeServerInternal(core, true);
     }
 
+    /**
+     * 服务端主线程按实例解绑，覆盖跨维度和重生时已离开玩家列表的宿主。
+     * @param core 待注销实例
+     * @param shellAlreadyRemoving 为真时由宿主决定外壳的去留
+     * @return 登记项与实例匹配且已注销时为真
+     */
     private static boolean removeServerInternal(ArmsCore core, boolean shellAlreadyRemoving) {
         Level level = core.getLevel();
         if (!(level instanceof ServerLevel serverLevel)) {
@@ -238,11 +245,7 @@ public final class MechaCoreRegistry {
         }
         IArmsHost bound = core.getHost();
         ArmsEntity shell = bound instanceof ArmsEntity entity ? entity : null;
-        if (shell != null) {
-            shell.setControlledArmsCore(null);
-        } else {
-            unbindHosts(serverLevel, core);
-        }
+        if (bound != null) bound.setControlledArmsCore(null);
         RETIRING_CORES.computeIfAbsent(serverLevel, ignored -> new HashSet<>()).add(core);
         core.disposeBody().thenRun(() -> {
             var retiring = RETIRING_CORES.get(serverLevel);
@@ -257,15 +260,6 @@ public final class MechaCoreRegistry {
         }
         ARMS.LOGGER.info("[ARMS-Core][unregister] 装配体 {} 于 {}", core.getAssemblyId(), level.dimension().location());
         return true;
-    }
-
-    /** 解绑该维度内所有承载着 {@code core} 的玩家。 */
-    private static void unbindHosts(ServerLevel level, ArmsCore core) {
-        for (ServerPlayer player : level.players()) {
-            if (player instanceof IArmsHost host && host.getControlledArmsCore() == core) {
-                host.setControlledArmsCore(null);
-            }
-        }
     }
 
     /** 解绑该维度内承载着任一 {@code cores} 的玩家，用于维度卸载路径。 */
@@ -394,10 +388,14 @@ public final class MechaCoreRegistry {
         return true;
     }
 
-    /** 暂存最新完整快照，核心与成员均就绪后才允许创建客户端装配体。 */
+    /**
+     * 客户端主线程暂存创建请求，以当前初值开始合并等待期间的增量。
+     * @param payload 创建包，包含装配体身份和初值
+     * @param player 接收创建包的本地玩家
+     */
     public static void queueClientSnapshot(ArmsCoreCreatePayload payload, Player player) {
         PENDING_CLIENT_CORES.put(payload.coreId(), new PendingClientCore(player.level(), player, payload,
-                new ArmsAssemblySyncPayload.Pending()));
+                new ArmsAssemblySyncPayload.Pending(payload.initial())));
     }
 
     /** 将延迟创建期间的增量合并到待应用初值，返回是否已接收该增量。 */

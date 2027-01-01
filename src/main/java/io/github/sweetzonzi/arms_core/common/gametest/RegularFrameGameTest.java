@@ -59,6 +59,7 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.syncher.SynchedEntityData.DataValue;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
@@ -78,6 +79,10 @@ import java.util.concurrent.CompletableFuture;
 @GameTestHolder(ARMS.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class RegularFrameGameTest {
+    /**
+     * 服务端主线程验证混装机体的初值与多批增量按字段合并。
+     * @param helper 当前测试场景
+     */
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
     public static void assemblySyncIncludesMixedPartsAndPendingChanges(GameTestHelper helper) {
         var level = helper.getLevel();
@@ -103,7 +108,10 @@ public final class RegularFrameGameTest {
             helper.assertTrue(decoded.equals(packet) && !buffer.isReadable(), "机体、子件与跳跃事件应在同一个包中完整往返");
             helper.assertTrue(common.entries().size() == members.size() && members.stream().allMatch(member ->
                     common.entries().stream().anyMatch(entry -> entry.id() == member.getId())), "机体包必须覆盖全部子件");
-            var pending = new ArmsAssemblySyncPayload.Pending();
+            var initialHead = new net.minecraft.core.Rotations(0f, 30f, 0f);
+            var pending = new ArmsAssemblySyncPayload.Pending(List.of(
+                    DataValue.create(ArmsCore.DATA_HEAD, initialHead),
+                    DataValue.create(ArmsCore.DATA_ENERGY, 2f)));
             pending.merge(decoded);
             point.changeIntegrity(-integrity);
             var connector = ArmsAssemblySyncPayload.collectChanges(core, packet.entityId(), List.of(), false);
@@ -125,7 +133,9 @@ public final class RegularFrameGameTest {
             root.setDurability(initial);
             point.changeIntegrity(integrity);
             root.part.setStaleness(0f);
-            pending.apply(core, List.of());
+            pending.apply(core);
+            helper.assertTrue(core.getSyncedData().get(ArmsCore.DATA_HEAD).equals(initialHead),
+                    "等待期间未收到增量的头部朝向应保留生成初值");
             helper.assertTrue(initial > 0 && root.getDurability() == initial * 0.5f
                             && root.part.getStaleness() == 0.5f && point.getIntegrity() == 0f
                             && core.getSyncedData().get(ArmsCore.DATA_ENERGY) == 17f && repeat.applyTo(core),

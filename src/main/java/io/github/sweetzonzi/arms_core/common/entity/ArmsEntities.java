@@ -2,6 +2,9 @@ package io.github.sweetzonzi.arms_core.common.entity;
 
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
+import io.github.sweetzonzi.arms_core.common.part.ArmsBodyData;
+import net.neoforged.neoforge.attachment.AttachmentType;
+import net.neoforged.neoforge.registries.NeoForgeRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
@@ -28,11 +31,25 @@ public final class ArmsEntities {
                     .setShouldReceiveVelocityUpdates(false)
                     .build("arms_entity"));
 
+    private static final DeferredRegister<AttachmentType<?>> ATTACHMENTS =
+            DeferredRegister.create(NeoForgeRegistries.Keys.ATTACHMENT_TYPES, ARMS.MOD_ID);
+
+    /** 两类宿主共用的服务端附件。无机体时附件缺席，查询使用 getExistingDataOrNull。 */
+    public static final DeferredHolder<AttachmentType<?>, AttachmentType<ArmsBodyData>> ARMS_BODY =
+            ATTACHMENTS.register("arms_body", () -> AttachmentType.<ArmsBodyData>builder(() -> {
+                throw new IllegalStateException("机体附件须由宿主绑定或存档提供");
+            }).serialize(ArmsBodyData.DISK_CODEC).build());
+
     private ArmsEntities() {
     }
 
+    /**
+     * 模组加载线程注册宿主实体及其身体附件。
+     * @param bus 模组事件总线
+     */
     public static void register(IEventBus bus) {
         ENTITY_TYPES.register(bus);
+        ATTACHMENTS.register(bus);
     }
 
     public static AttributeSupplier.Builder createAttributes() {

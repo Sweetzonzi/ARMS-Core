@@ -80,7 +80,7 @@ public interface IArmsHost {
 
 `net.minecraft.world.entity.Entity#position` 的语义是**包围盒底面中心（脚底）**，而控制器碰撞体中心比碰撞体底面高 `HALF_TOTAL`。写位置时必须明确是哪一个：把控制器碰撞体中心直接写进 `net.minecraft.world.entity.Entity#setPos` 会把宿主整体抬高 `HALF_TOTAL`（当前素体取值下为 `1.2 m`），这是本项目已经登记过一次的"差一个身高的经典错误"（`docs/ArmsCore双端权威与网络同步实现计划.md` §3.14）。
 
-**`controllerCenter` 这一行的时效。** `docs/宿主位置权威与位移摄入设计.md` §九 第 4 步会删掉服务端每 tick 的位置回写，届时 `applyPose` 失去调用方（当前唯一调用点是 `common/ArmsCoreServerEvents.java#applyPoseToHost`），位置基准随之下沉到「客户端按 `DATA_POS` 摆放实体」那一条路径（换算见 `client/ClientHostPoseEvents.java#applySyncedPose`）。接口是否保留一个位置落地入口供非玩家宿主使用，在该设计的实现阶段一并定；本行在此之前仍然成立。
+**位置基准。** `common/ArmsCoreServerEvents.java#applyPoseToHost` 使用控制器中心。宿主将中心换算为实体脚底位置。恢复时 `common/IArmsHost.java#restoreArmsBody` 按相反方向换算，避免重复读档造成高度偏移。
 
 基准由原版的两处实现共同确定：`setPos` 把分量存进 `position` 后以它为原点重建包围盒，重建由 `net.minecraft.world.entity.EntityDimensions#makeBoundingBox` 完成，形状是 `AABB(x − 宽/2, y, z − 宽/2, x + 宽/2, y + 高, z + 宽/2)`；交叉验证是 `net.minecraft.world.entity.player.Player#DEFAULT_EYE_HEIGHT` 为 `1.62`，只有在"`position.y` 是脚底"的语义下才等于"脚上 1.62 m"。
 
@@ -124,7 +124,7 @@ public interface IArmsHost {
 | `void applyDamage(float amount, DamageSource source)` | 不纳入 | 伤害落地走 `BallisticsFramework` 的 `api/BFDamageApi.java#deliverTo`：它把承载者压为协议上下文栈顶后调用**原版 `hurt`**，因此无敌帧、原版护甲、附魔、荆棘反伤与伤害事件全部保留。另开一个"直接施加伤害"的入口必然要自己走一遍生命值写入，绕过上述语义，而这正是 `docs/宿主接入与伤害管线设计.md` §4.4 反对的做法 |
 | `AttributeModifierManager getAttributeModifierManager()` | 不纳入 | `AttributeModifierManager` 在 NeoForge 中不存在。原版属性修饰是 `net.minecraft.world.entity.LivingEntity#getAttribute` 返回的 `net.minecraft.world.entity.ai.attributes.AttributeInstance` 上的 `addTransientModifier` / `addPermanentModifier`，或 `net.minecraft.world.entity.ai.attributes.AttributeMap`。需要时直接取原版 API，不必经宿主接口包一层 |
 | `MoveInputSignal consumeMoveInput()` / `RegularInputSignal consumeRegularInput()` | 不纳入 | 这两个类型属兄弟仓库 `Machine-Max` 的信号总线体系（`common/mech/signal/MoveInputSignal.java`、`RegularInputSignal.java`），服务"可驾驶机甲"产品线。玩家机娘的输入路径只有一条：客户端载荷上行 → 服务端合并环境 → 写入条件快照（`common/MechaInputHandler.java#apply`、`#merge`）。再开一个宿主级输入拉取入口会造成同一份输入有两个消费者 |
-| `CompoundTag save()` / `void load(CompoundTag)` | 不纳入 | 绑定关系的持久化形态未定（`docs/宿主接入与伤害管线设计.md` §八 第 10 项）。在形态定下之前不设签名 |
+| `CompoundTag save()` / `void load(CompoundTag)` | 不纳入 | `common/entity/ArmsEntities.java#ARMS_BODY` 由 NeoForge 读写。宿主只负责交接和恢复。 |
 
 **一条判断原则**：接口只承载"换一种宿主形态就需要另一份实现"的成员。凡是原版已经提供、或由别的通道唯一承担的，纳入接口只会多一层转发并让"谁负责"变模糊。
 
@@ -154,7 +154,7 @@ public interface IArmsHost {
 - **`yRot` / `yHeadRot` 不写。** 朝向的权威在客户端：视野偏航由客户端上行，服务端 `MechaControl#applyFacing` 把它绝对赋值给 KCC 的 `currentYaw`，`common/ArmsCore.java#DATA_YAW` 只是这个值的下行回显（消费者是渲染路径）。若把它写回宿主实体的 `yRot`，而客户端下一次上行读的又正是这个字段（`client/ARMSClient.java#collectAndSend`），两点之间就构成「本机视角 → 上行 → 服务端 → 下行 → 本机视角」的滞后反馈环，表现为**视角持续抖动**。位置没有这个问题：客户端上行的位置被服务端采纳后立即被本轮 KCC 的产物覆盖，是单向下行。
 - `applyVelocity(velocity)` 写 `deltaMovement`，**必须先做 m/s → 每 tick 位移的换算（三轴统一 `÷ 20`）**：1 tick = 1/20 s，因此 1 m/s 就是每 tick 走 1/20 格，与物理步频无关。`noPhysics` 为真时该值不产生实际位移，作用只是让外部查询（动画、其它模组、调试）看到 KCC 的真实速度。
 - **位置回写是过渡态。** `docs/宿主位置权威与位移摄入设计.md` §九 第 4 步会删掉服务端每 tick 的位置回写，只留速度那一笔：位置由客户端上报与 §5 的位移摄入通道维护。理由是每 tick 的位置回写会覆盖同一 tick 的外部位移，使控制器不知道 `/tp` 一类的写入发生过。
-- 位置回写后调用 `net.minecraft.world.entity.Entity#resetFallDistance`——实体被外部搬动时原版会按位置差累计坠落距离，不重置会让玩家持续受到坠落伤害。位置回写移除之后，这一职责要重新指派：当前它是服务端唯一的坠距重置点（`common/PlayerHostEvents.java#onPlayerTickPost` 走的是 `Player#tick` 末尾的玩家 tick 事件，服务端玩家不在该路径上），可选落点是对账用的 `net.minecraft.server.network.ServerGamePacketListenerImpl#handleMovePlayer` 采纳分支。
+- `mixin/PlayerHostMixin.java#applyPose` 写入玩家位置后调用 `net.minecraft.world.entity.Entity#resetFallDistance`，避免原版按回写产生的位置差累计坠落距离。
 - `applySprinting(sprinting)` 写冲刺旗标，**两端每 tick 各调用一次，幂等由实现负责**。调用方不能按「旗标是否已经一致」决定要不要调用：旗标有两个写入者——本模组，以及 `SynchedEntityData` 的同步（客户端），而同步那条只写共享位、不碰 `Attributes#MOVEMENT_SPEED` 上的冲刺修饰符，因此「共享位已经对了、修饰符没跟上」是一个可达状态，只比较共享位会永久跳过那份修正，表现为冲刺的视野效果时有时无。默认实现同时比较这两处：只比共享位会永久跳过那份修正，而每次都写会重建修饰符——修饰符增删会标记属性脏，服务端每个脏属性每 tick 换一条属性同步包。判据里的修饰符 id 是原版那一个（`minecraft:sprinting`），接口只读它、不写它。写这个旗标的动因是原版对它的三处消费——视野缩放按 `Attributes#MOVEMENT_SPEED` 算，冲刺修饰符正是 `+30%`；攻击击退与暴击互斥；疾跑速度加成。
 - 绑定字段的每一次变化都要重置输入状态，否则状态机会卡在上一帧（例如 `jumpPressed` 永久为真，`docs/ArmsCore双端权威与网络同步实现计划.md` R11）。`common/MechaInputHandler.java#resetInput` 已提供该动作，绑定实现调用它即可。
 - `setControlledArmsCore` 是绑定关系的**唯一入口**，两个方向的一致性由它负责，三条换绑路径都要覆盖：写入新值前解除本宿主此前承载的装配体；新装配体此前承载于别的宿主时，先解除那一侧的绑定；同一装配体重复绑定直接返回，连输入都不重置——重置会让正在进行的跳跃助推窗口凭空终止。单宿主唯一性与「同一装配体换宿主」都收敛在这一处，调用方只需回答「这个宿主现在承载谁」。
@@ -168,9 +168,9 @@ public interface IArmsHost {
 
 `ArmsCore` 侧的宿主引用（§6.1）共用同一条纪律：只在主线程读写。宿主实体的全部已知用途——位姿回写、伤害解析的包围盒、环境字段来源——都在主线程相位，物理线程不需要它。
 
-### 5.4 两端都有这个字段，但只有服务端会写位姿
+### 5.4 玩家与无人壳的客户端绑定
 
-`net.minecraft.world.entity.player.Player` 在客户端同样存在，因此客户端玩家也实现 `IArmsHost`，其绑定字段填的是客户端实例。区别在于：**客户端不持有 KCC**（`common/ArmsCore.java#newClientInstance` 构造的实例不创建 KCC），因此 `applyPose` / `applyVelocity` 在客户端永远不会被调用；宿主实现的这两个方法体在客户端不会执行。
+客户端玩家通过 `IArmsHost` 持有本地机体。客户端机体由 `common/ArmsCore.java#newClientInstance` 创建，不持有物理控制器。玩家按同步位姿渲染，无人壳通过 `common/entity/ArmsEntity.java#applyClientPresentation` 将镜像位姿写回实体。两者的持久化附件均由服务端维护。
 
 客户端字段的填法：创建包 `network/payload/ArmsCoreCreatePayload.java` 携带 `hostEntityId`，客户端在**它与本地玩家实体 id 相等时**才把客户端 `ArmsCore` 实例填进该字段。这个比对不可省——创建包按维度广播，同一个 `hostEntityId` 会被维度里每个客户端收到，漏掉比对会让每个玩家都把自己绑定到同一个装配体。
 
@@ -192,24 +192,24 @@ public interface IArmsHost {
 | 类型 | `IArmsHost`，可空（`null` 表示未绑定） |
 | 读取入口 | `common/ArmsCore.java#host`（Lombok 生成 `getHost()`） |
 | 写入入口 | 同一字段 `common/ArmsCore.java#host`（Lombok 生成 `setHost(...)`），只由 `IArmsHost#setControlledArmsCore` 的实现调用；直接调它会让宿主一侧仍指着旧装配体 |
-| 写入点 | 绑定建立时运行时注入；另有同维度重生时的一次重设（§6.2 的表）。注入不能在构造器里做：`common/ArmsCore.java` 的构造签名是 `ArmsCore(Level, UUID)`，而创建流程（`common/command/ArmsCoreDebugCommand.java#spawn`）先构造装配体、再投递入世任务 |
+| 写入点 | `common/IArmsHost.java#rebind` 在绑定或解绑时更新引用。重生由 `common/ArmsCoreServerEvents.java#onPlayerClone` 交接数据，目标世界按保留规则恢复并绑定新的实例 |
 | 线程 | 只在主线程读写，与绑定字段同一纪律（§5.3） |
 
-**可空是常态，`null` 不是错误状态。** 装配体在"已注册、尚未绑定宿主"这段区间里合法存在，客户端实例则永远没有宿主。三条使用路径的空值行为各自定义在 `docs/宿主接入与伤害管线设计.md` §3.1.2 的规则表里（位姿回写跳过两步但照常写包、伤害解析返回 `null`、环境字段与控制权校验的调用方本身持有判据所以拿不到 `null`），实现时应逐条对齐该表。反向兜底——引用为 `null` 时去查"哪个玩家在控制这个装配体"——是禁止的：那个方向的信息正是 §6.3 要删除的临时表。
+**未绑定时宿主引用为 `null`。** 服务端跳过宿主位姿回写，照常发送装配体同步数据。伤害解析返回 `null`。控制权校验直接读取宿主绑定字段，见 §6.3 和 `docs/宿主接入与伤害管线设计.md` §3.1.2。
 
-**为什么是引用而不是 `UUID`。** 一个自然的替代是存 `UUID`、用时经 `net.minecraft.server.players.PlayerList#getPlayer` 解析，好处是重生会 `new ServerPlayer` 而新实体登记在同一个 `UUID` 下，索引不需要维护。但那条优势只有在"装配体跨断线存活"的前提下才值钱——而在本设计里断线就注销装配体（§6.2），跨维度也是重建，因此装配体的存活区间与宿主实体对象的存活区间几乎重合：
+**直接引用的有效期。** 宿主离场时注销装配体。登录、重生或跨维度时通过附件交接机体数据，装配体引用只在所属世界内有效。
 
 | 事件 | 宿主实体对象 | 装配体 | 引用要不要动 |
 | --- | --- | --- | --- |
-| 登录 | 新建 | 无 | — |
-| 断线 | 退场 | 注销 | — |
-| 换维度 | 不变 | 注销后在新维度新建 | — |
-| 跨维度重生 | 新建 | 注销后新建 | — |
-| 同维度重生 | 新建 | 保留 | **要重设一次** |
+| 登录 | 新建 | 按附件恢复 | 恢复时绑定 |
+| 断线 | 退场 | 留下独立数据并注销 | 解绑 |
+| 换维度 | 不变 | 目标世界重新构造 | 重新绑定 |
+| 跨维度重生 | 新建 | 按保留规则恢复 | 恢复时绑定 |
+| 同维度重生 | 新建 | 按保留规则恢复 | 恢复时绑定 |
 
-真正需要重设的只有最后一行，而那一行本来就要在 `net.neoforged.neoforge.event.entity.player.PlayerEvent#Clone` 里做"残骸 / 重建 / 保留"的判定，顺手就把引用改指新实体。维护点既然只有这一处，引用比 `UUID` 少一次查表、少一处"解析失败"分支，也更贴 `IArmsHost` 的语义（`applyPose` 直接经接口调用，`ArmsCore` 里不出现宿主类型分支）。
+`common/ArmsCoreServerEvents.java#onPlayerClone` 在实体替换时交接数据，运行期核心与任何物理资源都留在所属世界完成清理。
 
-**一处要留意的是静默失效**：同维度重生那一格若漏了重设，引用会指向已被移出世界的旧实体，`applyPose` 照写不报错。在 `PlayerEvent#Clone` 的处理里设完之后补一条断言或日志即可，不需要结构上的防御。
+`common/IArmsHost.java#restoreArmsBody` 在宿主进入目标世界后重建双向绑定，保证核心只向当前实体回写。
 
 ### 6.2 不能用"宿主被销毁就自毁"替代
 
@@ -225,37 +225,37 @@ public interface IArmsHost {
 
 `net.minecraft.world.entity.Entity#isRemoved` 与 `net.minecraft.world.entity.Entity#setRemoved` 都是 `final`，无法在实体层把判据解释得更聪明；而且自查必须落在主线程相位——`common/MechaCoreRegistry.java#removeServer` 会广播移除包，物理线程发包是硬违规——所以 `common/ArmsCore.java#prePhysicsTick` 这个唯一的每步心跳不能用来做这件事。
 
-**结论是用事件而不是轮询**：`net.neoforged.neoforge.event.entity.player.PlayerEvent#Clone`（重生）、`net.neoforged.neoforge.event.entity.player.PlayerEvent#PlayerChangedDimensionEvent`（跨维度搬迁）、`net.neoforged.neoforge.event.entity.player.PlayerEvent#PlayerLoggedOutEvent`（断线）。事件给的是**原因**，而 `isRemoved()` 只给**现象**。完整规则表见 `docs/宿主接入与伤害管线设计.md` §3.1.3。
+**事件按宿主生命周期分工。** `common/ArmsCoreServerEvents.java#onPlayerLoggedOut` 处理断线，`common/ArmsCoreServerEvents.java#onPlayerJoinLevel` 处理入场和跨维度，重生由克隆事件交接。规则见 `docs/宿主接入与伤害管线设计.md` §3.1.3。
 
-### 6.3 控制权表已由绑定字段取代
+### 6.3 从绑定字段判断控制权
 
-控制权校验曾经由 `common/MechaInputHandler.java` 里一张「装配体 UUID → 控制者玩家 UUID」的内存表承担，方向与 §六 的宿主 → 装配体相反。该表已删除，三处用途全部由绑定字段承担：
+`common/IArmsHost.java#getControlledArmsCore` 直接给出实体当前承载的机体，三处操作共用这个判断。
 
 | 用途 | 入口 | 现在的判据 |
 | --- | --- | --- |
 | 控制权校验 | `common/MechaInputHandler.java#isController` | 发起者实体的绑定字段是不是这个装配体 |
 | 取控制者实体查环境字段 | `common/MechaInputHandler.java#merge` | 按发起者 UUID 经 `net.minecraft.server.players.PlayerList#getPlayer` 解析服务端玩家实体；环境值仍由服务端查询，不采信客户端上行 |
-| 断线 / 换维度释放控制权 | `common/ArmsCoreServerEvents.java#releaseCoresControlledBy` | 直接读该实体自己的绑定字段，不再遍历注册表 |
+| 断线 / 换维度释放控制权 | `common/IArmsHost.java#releaseArmsBody` | 直接读宿主的绑定字段 |
 
-删表的同时移除了两个只服务于它的成员：按装配体查控制者的访问器，以及按装配体写入、移除控制者的设置器——控制权不再是独立的一份状态，而是绑定关系的派生读法。
+控制权由绑定关系派生。附件在脱离世界时保存组成，不能作为当前控制权的判据。
 
 ## 七、实施顺序
 
 1. 新建 `common/IArmsHost.java`（§二 的方法集）。
 2. 新建 `mixin/PlayerHostMixin.java`：`@Mixin(Player.class) implements IArmsHost`，注入 `armsCore$controlledCore` 字段与五个方法体（§5.2）。同步把该类写入 `src/main/resources/arms_core.mixins.json` 的 `mixins` 数组；该文件的 `package` 已声明为 `io.github.sweetzonzi.arms_core.mixin`，数组本身为空。
-3. `common/MechaInputHandler.java` 的控制权表并入绑定字段（§6.3 的表）。
-4. `ArmsCore` 持有 §6.1 的宿主引用：绑定建立时运行时注入，另在同维度重生的处置点上重设（§6.1 的表）。
-5. 创建包开始携带真实 `hostEntityId`；客户端**仅在 `hostEntityId` 等于本地玩家 id 时**填自己的字段（§5.4、`docs/宿主接入与伤害管线设计.md` §3.1）。`network/payload/ArmsCoreCreatePayload.java` 当前由调用点传入 `ArmsCoreCreatePayload.NO_HOST_ENTITY`（`common/command/ArmsCoreDebugCommand.java` 是唯一创建路径），这一步同时把该常量从默认值降为"无实体宿主"的显式选项。
+3. `common/MechaInputHandler.java#isController` 依据绑定字段判定控制权。
+4. `common/IArmsHost.java#rebind` 管理双向引用和宿主附件。`common/ArmsCoreServerEvents.java#onPlayerClone` 负责重生时的数据交接。
+5. `network/payload/ArmsCoreCreatePayload.java#hostEntityId` 标识宿主。客户端仅在该值等于本地玩家 id 时建立本地绑定。
 6. 位置与朝向回写接入 `common/ArmsCoreServerEvents.java#syncToClients`（与该函数的同步写包同相位），位置按 §5.2 换算到包围盒底面；`noPhysics` 与坠距重置另见 `docs/宿主接入与伤害管线设计.md` §5.2 规定的相位。
 
 第 1 至 5 步不依赖零件装配，也不依赖 `BallisticsFramework` 的投递入口，可独立编译验收。
 
-## 八、待决
+## 八、宿主策略与边界
 
 | # | 项 | 说明 |
 | --- | --- | --- |
-| 1 | 持久化 | 本次落地不做正反序列化：断线只注销装配体并解绑，重启与重连后宿主回到人类形态。将来接入持久化路径时，形态与 `docs/总体设计文档.md` §2.1 的"宿主 NBT + Capability 序列化"对齐 |
-| 2 | 装配体生命周期 | **规则表见 `docs/宿主接入与伤害管线设计.md` §3.1.3。** 三档：死亡且掉落物品 → 残骸；死亡但未掉落物品且同维度重生 → 保留机体；其余（跨维度重生、跨维度搬迁、断线、登录）→ 注销，按需在新维度新建。判定集中在 `net.neoforged.neoforge.event.entity.player.PlayerEvent#Clone` 一处；为什么不能用轮询见 §6.2 |
+| 1 | 持久化 | `common/part/ArmsBodyData.java#DISK_CODEC` 在附件编码时读取最新状态。 |
+| 2 | 装配体生命周期 | 断线保存、跨维度恢复和死亡保留规则见 `docs/宿主接入与伤害管线设计.md` §3.1.3。 |
 | 3 | 非玩家宿主的落地 | Doll 实体在其类定义中直接实现本接口（不经 Mixin）；AI 敌人同理。它们的 `applyPose` 实现与玩家不同（无客户端预测、无 `noPhysics` 需求），但接口契约相同 |
 | 4 | `IArmsHost` 是否并入 `BFHitResolver` | 可以合并成"实现一个接口同时获得两种身份"，但 `resolveHit` 是协议的伤害解析契约、只对与伤害相关的宿主有意义，与"承载机娘素体"是两件事。当前分开实现，代价只是 Mixin 声明上多写一个接口名 |
-| 5 | 非玩家宿主的生命周期 | §6.2 的规则表是按玩家实体的事件写的。Doll / AI 敌人没有重生与换维度，退场即销毁，因此它们的分支只有"创建 / 销毁"两条，`ArmsCore` 的宿主引用在同一处注入与清空即可 |
+| 5 | 非玩家宿主的生命周期 | 无人壳随区块读写附件，死亡销毁机体。其他宿主可在各自的入场与退场回调中交接数据。 |
