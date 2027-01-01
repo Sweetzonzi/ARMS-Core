@@ -500,6 +500,43 @@ public final class BodyPartGameTest {
         return (float) Math.toDegrees(Math.atan2(-rotation.get(0, 2), rotation.get(2, 2)));
     }
 
+    /**
+     * 服务端主线程用未入场的装配模拟镜像连续接收完整快照，检查核心和肢体间的配对与关节引用数。
+     * @param helper 机体装配测试场景
+     */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
+    public static void snapshotRebindsJointsToRetainedCore(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var source = ArmsCore.fromFrame(level, UUID.randomUUID(),
+                ResourceLocation.fromNamespaceAndPath(ARMS.MOD_ID, "allbody_joint_test"), new Transform());
+        ArmsBodyAssembly first = null;
+        ArmsBodyAssembly next = null;
+        try {
+            var data = source.saveBody();
+            first = ArmsBodyAssembly.restore(level, data, true);
+            var retained = first.core();
+            var count = retained.rootSubPart.body.countJoints();
+            next = ArmsBodyAssembly.restore(level, data, false);
+            var links = next.rebindSnapshot(retained, first.links());
+            helper.assertTrue(count > 0 && retained.rootSubPart.body.countJoints() == count
+                            && next.core().rootSubPart.body.countJoints() == 0,
+                    "核心刚体只持有当前快照的关节，临时核心不能占用挂点");
+            helper.assertTrue(links.size() == first.links().size() && links.stream().allMatch(link ->
+                            link.advanced().joint != null && link.advanced().joint == link.simple().joint
+                                    && link.advanced().joint.getPhysicsSpace() == null
+                                    && link.advanced().attachedConnector == link.simple()
+                                    && link.simple().attachedConnector == link.advanced()),
+                    "完整快照须恢复全部髋、膝关节且保持离场");
+            helper.assertTrue(first.links().stream().allMatch(link -> link.simple().joint == null),
+                    "被替换的肢体必须释放对核心与相邻肢体的关节引用");
+        } finally {
+            if (next != null) next.parts().forEach(AbstractPart::discardUnattached);
+            if (first != null) first.parts().forEach(AbstractPart::discardUnattached);
+            source.disposeBody();
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
     public static void bodyCompositionRoundTripsWithoutEnteringPhysics(GameTestHelper helper) {
         BodyPart first = BodyParts.createDefault(helper.getLevel());

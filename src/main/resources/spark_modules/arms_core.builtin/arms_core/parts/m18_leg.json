@@ -29,6 +29,11 @@
           }
         },
         "walk": {
+          "sounds": {
+            "step": "arms_core:footstep.m18.walk",
+            "land": "arms_core:footstep.m18.land",
+            "heavy_land": "arms_core:footstep.m18.heavy_land"
+          },
           "supports": [
             "sole"
           ],
@@ -197,6 +202,11 @@
           }
         },
         "walk": {
+          "sounds": {
+            "step": "arms_core:footstep.m18.walk",
+            "land": "arms_core:footstep.m18.land",
+            "heavy_land": "arms_core:footstep.m18.heavy_land"
+          },
           "supports": [
             "sole"
           ],

@@ -8,6 +8,7 @@ import cn.solarmoon.spark_core.animation.model.origin.OUVUnion;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import net.minecraft.resources.ResourceLocation;
@@ -98,6 +99,34 @@ class BodyPartLocomotionTest {
 
         leg.add("locomotion_modes", JsonParser.parseString("[]"));
         assertTrue(BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).error().isPresent(), "locomotion 与 locomotion_modes 互斥");
+    }
+
+    /** 单测线程验证各腿变体独立配置足音，未配置的动作保持静音，非法资源名拒绝加载。 */
+    @Test
+    void walkSoundsBelongToTheirLegVariant() {
+        var part = new JsonObject();
+        var variants = new JsonObject();
+        part.add("variants", variants);
+        var left = variant();
+        left.add("locomotion", JsonParser.parseString("""
+                {"walk":{"walk_speed":2,"sounds":{"step":"test:sole","land":"test:touch","heavy_land":"test:drop"}}}
+                """));
+        var right = variant();
+        right.add("locomotion", JsonParser.parseString("{\"walk\":{\"walk_speed\":2}}"));
+        variants.add("left", left);
+        variants.add("right", right);
+        var decoded = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow();
+        var encoded = BodyPartType.CODEC.encodeStart(JsonOps.INSTANCE, decoded).getOrThrow();
+        var roundTrip = BodyPartType.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow();
+        var sounds = roundTrip.locomotion("left").walk().orElseThrow().sounds();
+        assertEquals("test:sole", sounds.sound(MotionEvent.Kind.STEP).orElseThrow().getLocation().toString());
+        assertEquals("test:touch", sounds.land().orElseThrow().getLocation().toString());
+        assertEquals("test:drop", sounds.heavyLand().orElseThrow().getLocation().toString());
+        assertTrue(sounds.sound(MotionEvent.Kind.JUMP).isEmpty());
+        assertTrue(roundTrip.locomotion("right").walk().orElseThrow().sounds().step().isEmpty());
+        left.getAsJsonObject("locomotion").getAsJsonObject("walk").getAsJsonObject("sounds")
+                .addProperty("step", "test:invalid name");
+        assertTrue(BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).error().isPresent());
     }
 
     @Test

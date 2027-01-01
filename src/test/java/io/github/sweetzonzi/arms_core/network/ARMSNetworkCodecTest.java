@@ -188,6 +188,46 @@ class ARMSNetworkCodecTest {
         }
     }
 
+    /** 单测线程验证足端与动作共用变长整数，常用双足事件各占一字节。 */
+    @Test
+    void indexedFootSoundsRideTheOrderedMotionBatch() {
+        var buffer = newBuffer();
+        try {
+            var events = List.of(new MotionEvent(MotionEvent.Kind.STEP, 0),
+                    new MotionEvent(MotionEvent.Kind.STEP, 1), MotionEvent.JUMP,
+                    new MotionEvent(MotionEvent.Kind.LAND, 1), MotionEvent.HIP_FIRE,
+                    new MotionEvent(MotionEvent.Kind.HEAVY_LAND, 0), MotionEvent.LAND);
+            SyncedDataCodec.writeMotionBatch(buffer, events, false, ByteImmutableList.of());
+            assertEquals(2 + events.size(), buffer.readableBytes(), "事件头、事件数与逐个动作");
+            assertEquals(events, SyncedDataCodec.readMotionBatch(buffer).events());
+            var packet = new ArmsAssemblySyncPayload(ArmsCoreCreatePayload.NO_HOST_ENTITY,
+                    new AssemblySync(UUID.randomUUID(), true, List.of()), List.of(),
+                    List.of(new MotionEvent(MotionEvent.Kind.STEP, 32), MotionEvent.AIM_FIRE), false);
+            ArmsAssemblySyncPayload.STREAM_CODEC.encode(buffer, packet);
+            assertEquals(packet, ArmsAssemblySyncPayload.STREAM_CODEC.decode(buffer));
+            assertFalse(buffer.isReadable());
+        } finally {
+            buffer.release();
+        }
+    }
+
+    /** 单测线程确认收包拒绝负值、未知动作、无足端脚步及附带足端的起跳。 */
+    @Test
+    void invalidFootEventEncodingsFailAtDecode() {
+        var buffer = newBuffer();
+        try {
+            for (int code : new int[]{-1, 7, MotionEvent.Kind.STEP.ordinal(), 8 | MotionEvent.Kind.JUMP.ordinal()}) {
+                buffer.writeVarInt(2);
+                buffer.writeVarInt(1);
+                buffer.writeVarInt(code);
+                assertThrows(IllegalArgumentException.class, () -> SyncedDataCodec.readMotionBatch(buffer));
+                assertFalse(buffer.isReadable());
+            }
+        } finally {
+            buffer.release();
+        }
+    }
+
     @Test
     void directionChangesAndReleaseCanRideARepeatedPose() {
         var sync = new AssemblySync(UUID.randomUUID(), true, List.of());

@@ -764,7 +764,7 @@ public class MechaCharacter extends PhysicsRigidBody {
     }
 
     /**
-     * 消费本步动画、移动请求和地面样本。所有刚体读写必须位于物理线程。
+     * 物理线程消费本步动画、移动请求和地面样本，按施加蹬地冲量前的支撑选择落地声源。
      * <p>失能时仍采样支撑以维持探针位置与同步，停止全部主动出力与动作事件，并放开根约束。
      *
      * @param dt 正物理步长，s
@@ -852,6 +852,10 @@ public class MechaCharacter extends PhysicsRigidBody {
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
         boolean beforeJump = grounded;
+        var walking = active && mode == LocomotionMode.WALK && supported && walkSupport.count > 0
+                ? groundAssembly : null;
+        var landing = walking == null ? MotionEvent.LAND
+                : walking.landing(walkSupport, landingSpeed, controlAttr.locomotion().heavyLandSpeed());
         if (thrusters != null) departureDeck.set(deckVelocity);
         boolean legDodge = active && dodgeRequest.present() && (thrusters == null || canDodge());
         if (legDodge) updateDodge(motion);
@@ -872,6 +876,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (handleJump && isBoosting()) jumpBoostRemainingS -= dt;
         dodgeRequest = WorldDirection.NONE;
         if (riding != null) resetFlight();
+        else if (walking != null) flight.advance(dt, beforeJump, landingSpeed, launched, landing, walking.stepSounds());
         else if (active) flight.advance(dt, beforeJump, landingSpeed, launched);
         tractionLegCount = 0;
         lastAppliedForce.zero();

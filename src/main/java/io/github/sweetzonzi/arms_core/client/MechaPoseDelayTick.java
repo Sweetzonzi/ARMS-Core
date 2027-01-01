@@ -3,8 +3,10 @@ package io.github.sweetzonzi.arms_core.client;
 import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.ArmsCore;
 import io.github.sweetzonzi.arms_core.common.MechaCoreRegistry;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.machine_max.client.render.AssemblyEffects;
 import net.minecraft.client.Minecraft;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.api.distmarker.OnlyIn;
@@ -12,6 +14,8 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+
+import java.util.List;
 
 /**
  * 客户端呈现位姿的推进点：每客户端 tick 一次，把全部 {@link ArmsCore} 的呈现样对沿时间轴推进一步。
@@ -42,7 +46,7 @@ public final class MechaPoseDelayTick {
     }
 
     /**
-     * 客户端主线程在子部件推进后、实体更新前推进机体游标并提交整体效果。
+     * 客户端主线程在子部件推进后、实体更新前推进机体游标。足音和整体效果读取同一呈现帧。
      * @param event 客户端刻初事件，暂停期间跳过
      */
     @SubscribeEvent(priority = EventPriority.HIGH)
@@ -50,12 +54,33 @@ public final class MechaPoseDelayTick {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null || minecraft.isPaused()) return;
         for (ArmsCore core : MechaCoreRegistry.clientPresentationCores(minecraft.level)) {
-            core.advancePresentationPose();
+            var events = core.advancePresentationPose();
             var motion = core.getPresentedMotion();
             if (motion != null) {
+                if (!events.isEmpty()) playFootsteps(core, events);
                 AssemblyEffects.submit(core, new Vec3(motion.centerX(), motion.centerY(), motion.centerZ()),
                         new Vec3(motion.x(), motion.y(), motion.z()));
             }
+        }
+    }
+
+    /**
+     * 客户端主线程按呈现足端的位置播放本地声音。同一同步帧含整机着地时跳过逐腿脚步。
+     * @param core 玩家或镜像机体
+     * @param events 与呈现位姿对齐的有序动作
+     */
+    private static void playFootsteps(ArmsCore core, List<MotionEvent> events) {
+        boolean landed = events.size() > 1 && events.stream().anyMatch(MotionEvent::isLanding);
+        var assembly = core.getMechaControl().getLocomotion();
+        for (var event : events) {
+            if (event.foot() < 0 || landed && event.kind() == MotionEvent.Kind.STEP) continue;
+            var source = assembly.walkSoundSource(event.foot());
+            if (source == null) continue;
+            var sound = source.sounds().sound(event.kind()).orElse(null);
+            if (sound == null) continue;
+            var pos = source.sole().getPresentationPosition();
+            core.getLevel().playLocalSound(pos.x, pos.y, pos.z, sound, SoundSource.PLAYERS,
+                    event.isLanding() ? 1f : .8f, 1f, false);
         }
     }
 }

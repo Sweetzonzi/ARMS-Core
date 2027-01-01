@@ -217,4 +217,28 @@ class PoseMotionBufferTest {
         tick(GROUND);
         tick(GROUND);
     }
+
+    /** 单测线程模拟客户端首次跟踪、停帧、追帧和传送，足音仅在对应样本呈现时交付一次。 */
+    @Test
+    void footSoundsFollowPresentationWithoutReplay() {
+        var step = new MotionEvent(Kind.STEP, 0);
+        var landing = new MotionEvent(Kind.HEAVY_LAND, 1);
+        push(GROUND, step);
+        pose.advance();
+        assertTrue(motion.advance(pose, control).isEmpty());
+        push(GROUND, step);
+        pose.advance();
+        assertEquals(List.of(step), motion.advance(pose, control));
+        pose.advance();
+        assertTrue(motion.advance(pose, control).isEmpty());
+        push(GROUND, landing);
+        for (int i = 0; i < 20; i++) push(GROUND);
+        pose.advance();
+        assertTrue(motion.advance(pose, control).isEmpty());
+        push(GROUND, step);
+        pose.push(new Vector3f(25, 0, 0), new Quaternion());
+        motion.push(pose, new Frame(GROUND, List.of(landing), true), control, REST);
+        pose.advance();
+        assertTrue(motion.advance(pose, control).isEmpty());
+    }
 }

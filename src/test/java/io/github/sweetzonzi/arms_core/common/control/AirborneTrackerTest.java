@@ -16,6 +16,37 @@ class AirborneTrackerTest {
         for (int i = 0; i < steps; i++) motion.advance(.01f, false, 0f, false);
     }
 
+    /** 单测线程在冲击门槛与自定义重落地速度两侧检查音效分档。 */
+    @Test
+    void impactUsesRelativeSpeedAndAnInclusiveHeavyThreshold() {
+        float heavy = 6f;
+        assertNull(AirborneTracker.impactKind(0f, heavy));
+        assertNull(AirborneTracker.impactKind(Math.nextDown(1.5f), heavy));
+        assertEquals(Kind.LAND, AirborneTracker.impactKind(1.5f, heavy));
+        assertEquals(Kind.LAND, AirborneTracker.impactKind(Math.nextDown(heavy), heavy));
+        assertEquals(Kind.HEAVY_LAND, AirborneTracker.impactKind(heavy, heavy));
+    }
+
+    /** 单测线程验证触地覆盖脚步、回弹静音与落地后即刻起跳的动作顺序。 */
+    @Test
+    void footContactsOnlyPlayOnGroundAndYieldToLanding() {
+        var steps = List.of(new MotionEvent(Kind.STEP, 1));
+        var heavy = new MotionEvent(Kind.HEAVY_LAND, 0);
+        motion.advance(.01f, true, 0f, false, LAND, steps);
+        assertEquals(steps, motion.takeEvents());
+        motion.advance(.01f, false, 0f, false, LAND, steps);
+        assertTrue(motion.takeEvents().isEmpty());
+        motion.advance(.01f, true, 10f, false, heavy, steps);
+        assertEquals(List.of(heavy), motion.takeEvents());
+        unsupported(1);
+        motion.advance(.01f, true, 10f, false, heavy, List.of());
+        assertTrue(motion.takeEvents().isEmpty());
+        unsupported(15);
+        var landing = new MotionEvent(Kind.LAND, 1);
+        motion.advance(.01f, true, 3f, true, landing, steps);
+        assertEquals(List.of(landing, JUMP), motion.takeEvents());
+    }
+
     @Test
     void repeatedShortLossesNeverStartAirOrRecovery() {
         for (int i = 0; i < 40; i++) {

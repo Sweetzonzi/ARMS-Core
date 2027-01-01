@@ -171,11 +171,14 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
     /**
      * 按模式组织行动控制参数和可选出边。配置转移不会授予部件能力。
      * @param descentAssistSpeed 喷口缓降的目标落速，单位 m/s，正数
+     * @param heavyLandSpeed 触发重落地音效的最小相对法向速度（m/s），只影响音效
      */
     public record Locomotion(Mode walk, DriveMode drive, Mode slide,
                              List<StateTransition> skim, List<StateTransition> hover,
-                             float hoverDeploymentTime, Optional<Flight> flight, float descentAssistSpeed) {
+                             float hoverDeploymentTime, Optional<Flight> flight, float descentAssistSpeed,
+                             float heavyLandSpeed) {
         private static final float DEFAULT_DESCENT_SPEED = 4f;
+        private static final float DEFAULT_HEAVY_LAND_SPEED = 8f;
         public static final Locomotion DEFAULT = new Locomotion(Mode.DEFAULT, DriveMode.DEFAULT);
         public static final Codec<Locomotion> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 Mode.CODEC.optionalFieldOf("walk", Mode.DEFAULT).forGetter(Locomotion::walk),
@@ -187,12 +190,24 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
                         .forGetter(Locomotion::hoverDeploymentTime),
                 Flight.CODEC.optionalFieldOf("flight").forGetter(Locomotion::flight),
                 Codec.floatRange(Float.MIN_VALUE, Float.MAX_VALUE).optionalFieldOf("descent_assist_speed", DEFAULT_DESCENT_SPEED)
-                        .forGetter(Locomotion::descentAssistSpeed)
+                        .forGetter(Locomotion::descentAssistSpeed),
+                Codec.floatRange(Float.MIN_VALUE, Float.MAX_VALUE).optionalFieldOf("heavy_land_speed", DEFAULT_HEAVY_LAND_SPEED)
+                        .forGetter(Locomotion::heavyLandSpeed)
         ).apply(instance, Locomotion::new));
 
+        /**
+         * 主线程按默认缓降速度和重落地门槛创建运动配置。
+         * @param walk 步行模式配置
+         * @param drive 轮驱模式配置
+         * @param slide 滑行模式配置
+         * @param skim 地效滑行的可用转移
+         * @param hover 悬浮的可用转移
+         * @param hoverDeploymentTime 悬浮展开时间（秒）
+         */
         public Locomotion(Mode walk, DriveMode drive, Mode slide, List<StateTransition> skim,
                           List<StateTransition> hover, float hoverDeploymentTime) {
-            this(walk, drive, slide, skim, hover, hoverDeploymentTime, Optional.empty(), DEFAULT_DESCENT_SPEED);
+            this(walk, drive, slide, skim, hover, hoverDeploymentTime, Optional.empty(), DEFAULT_DESCENT_SPEED,
+                    DEFAULT_HEAVY_LAND_SPEED);
         }
 
         public Locomotion(Mode walk, DriveMode drive, List<StateTransition> skim, List<StateTransition> hover) {

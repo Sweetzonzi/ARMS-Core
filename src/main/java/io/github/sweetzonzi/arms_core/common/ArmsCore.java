@@ -383,7 +383,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     private final @Nullable ArmAim armAim;
     @Getter
     private final MechaControlAttr controlAttr;
-    /** 身体的实际外部连接；客户端只持有端点和参考系。 */
+    /** 身体的外部连接。双端都持有关节对象，客户端仅用于解析装配和动画链。 */
     @Getter
     private List<ArmsBodyAssembly.Link> bodyLinks;
     @Getter
@@ -552,7 +552,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
     }
 
     /**
-     * 客户端构造：不创建控制器刚体与逻辑状态树，只承载同步数据。
+     * 客户端主线程恢复刚体与关节，关节只供动画链绑定，不加入物理空间。
      * <p>
      * 客户端不运行物理模拟（D1），因此这里不读物理空间，也就不受服务端那条
      * 「物理空间必须已初始化」的构造前置约束。表现层编排器同时建立（见 {@link #mechaControl}），
@@ -565,7 +565,7 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      */
     public static ArmsCore newClientInstance(Level level, UUID assemblyId, ArmsBodyData data) {
         return new ArmsCore(level, requireSameAssembly(assemblyId, data), BodySource.CLIENT, data.frameId(), null,
-                ArmsBodyAssembly.restore(level, data, false));
+                ArmsBodyAssembly.restore(level, data, true));
     }
 
     public static ArmsCore newClientInstance(Level level, ArmsBodyData data) {
@@ -700,14 +700,13 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
      * 把宿主实体摆到右端（机体模型画在宿主实体的渲染原点上），渲染期按 {@code partialTick} 在两端之间
      * 插值。放到本 tick 更晚的相位（例如 {@code LevelTickEvent.Post}），宿主实体那一步读到的就是上一
      * tick 推进出来的右端，模型的样对整体比子零件调试框落后一份样本，行走时相差 0.3 m 上下。
-     * <p>
-     * 服务端是 no-op。
+     * @return 随本次呈现交付的一次性动作，服务端和停帧时返回空列表
      */
-    public void advancePresentationPose() {
+    public List<MotionEvent> advancePresentationPose() {
         PoseDelayBuffer buffer = this.presentationPose;
-        if (buffer == null) return;
+        if (buffer == null) return List.of();
         buffer.advance();
-        presentationMotion.advance(buffer, mechaControl);
+        return presentationMotion.advance(buffer, mechaControl);
     }
 
     /**
@@ -1577,7 +1576,10 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         return (CompoundTag) ArmsBodyData.codec(level.isClientSide()).encodeStart(NbtOps.INSTANCE, saveBody()).getOrThrow();
     }
 
-    /** 应用同一具机体的组成快照，保持核心实例及成员容器的身份稳定。 */
+    /**
+     * 主线程应用同一具机体的组成快照，保持核心实例及成员容器的身份稳定。
+     * @param data 身体组成，必须与当前机体、核心和素体的身份一致
+     */
     public synchronized void applyBodySnapshot(ArmsBodyData data) {
         if (isRemoved) throw new IllegalStateException("装配体已释放");
         if (!assemblyId.equals(data.assemblyId())) {
@@ -1594,8 +1596,15 @@ public class ArmsCore implements IPartAssembly, SyncedDataHolder {
         }
         ArmsBodyAssembly prepared = ArmsBodyAssembly.restore(level, data, false);
         // 临时核心只用于验证恢复，发布的核心仍使用原实例。
-        corePart.applySavedState(prepared.core().save());
-        var nextLinks = prepared.links().stream().map(link -> link.withCore(corePart)).toList();
+        List<ArmsBodyAssembly.Link> nextLinks;
+        try {
+            corePart.applySavedState(prepared.core().save());
+            nextLinks = prepared.rebindSnapshot(corePart, bodyLinks);
+        } catch (RuntimeException | Error failure) {
+            prepared.parts().forEach(AbstractPart::discardUnattached);
+            throw failure;
+        }
+        prepared.core().discardUnattached();
         Map<UUID, AbstractPart<?>> next = new LinkedHashMap<>();
         prepared.parts().forEach(part -> next.put(part.uuid, part == prepared.core() ? corePart : part));
         var previous = new ArrayList<>(partMap.values());

@@ -1,0 +1,60 @@
+{
+  "footstep.m18.walk": {
+    "sounds": [
+      "arms_core:footstep/m18_walk_01",
+      "arms_core:footstep/m18_walk_02",
+      "arms_core:footstep/m18_walk_03",
+      "arms_core:footstep/m18_walk_04",
+      "arms_core:footstep/m18_walk_05",
+      "arms_core:footstep/m18_walk_06"
+    ],
+    "subtitle": "subtitles.arms_core.footstep.m18.walk"
+  },
+  "footstep.m18.land": {
+    "sounds": [
+      "arms_core:footstep/m18_land_01",
+      "arms_core:footstep/m18_land_02",
+      "arms_core:footstep/m18_land_03"
+    ],
+    "subtitle": "subtitles.arms_core.footstep.m18.land"
+  },
+  "footstep.m18.heavy_land": {
+    "sounds": [
+      "arms_core:footstep/m18_heavy_land_01",
+      "arms_core:footstep/m18_heavy_land_02",
+      "arms_core:footstep/m18_heavy_land_03"
+    ],
+    "subtitle": "subtitles.arms_core.footstep.m18.heavy_land"
+  },
+  "footstep.humanoid.walk": {
+    "sounds": [
+      "arms_core:footstep/humanoid_walk_01",
+      "arms_core:footstep/humanoid_walk_02",
+      "arms_core:footstep/humanoid_walk_03",
+      "arms_core:footstep/humanoid_walk_04",
+      "arms_core:footstep/humanoid_walk_05",
+      "arms_core:footstep/humanoid_walk_06",
+      "arms_core:footstep/humanoid_walk_07",
+      "arms_core:footstep/humanoid_walk_08"
+    ],
+    "subtitle": "subtitles.arms_core.footstep.humanoid.walk"
+  },
+  "footstep.humanoid.land": {
+    "sounds": [
+      "arms_core:footstep/humanoid_land_01",
+      "arms_core:footstep/humanoid_land_02",
+      "arms_core:footstep/humanoid_land_03",
+      "arms_core:footstep/humanoid_land_04"
+    ],
+    "subtitle": "subtitles.arms_core.footstep.humanoid.land"
+  },
+  "footstep.humanoid.heavy_land": {
+    "sounds": [
+      "arms_core:footstep/humanoid_heavy_land_01",
+      "arms_core:footstep/humanoid_heavy_land_02",
+      "arms_core:footstep/humanoid_heavy_land_03",
+      "arms_core:footstep/humanoid_heavy_land_04"
+    ],
+    "subtitle": "subtitles.arms_core.footstep.humanoid.heavy_land"
+  }
+}

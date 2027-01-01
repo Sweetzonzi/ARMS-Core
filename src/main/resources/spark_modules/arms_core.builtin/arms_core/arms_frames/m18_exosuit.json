@@ -6,6 +6,7 @@
     "eye": { "sub_part": "core", "locator": "viewpoint", "hide_sub_part": false }
   },
   "locomotion": {
+    "heavy_land_speed": 8.0,
     "walk": {
       "steering_torque": 700.0,
       "steering_speed": 60.0,

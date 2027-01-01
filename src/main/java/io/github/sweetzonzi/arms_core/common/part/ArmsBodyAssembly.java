@@ -28,13 +28,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** 在入世之前准备完整身体。负责新建布局和恢复参考系，装配归属由 ArmsCore 设置。 */
+/** 入世前准备完整身体。负责新建布局和恢复参考系，装配归属由 ArmsCore 设置。 */
 public record ArmsBodyAssembly(BodyPart core, List<AbstractPart<?>> parts, List<Link> links, String name) {
     private static final Comparator<ArmsFrame.Endpoint> ENDPOINT_ORDER = Comparator
             .comparing(ArmsFrame.Endpoint::member).thenComparing(ArmsFrame.Endpoint::subPart)
             .thenComparing(ArmsFrame.Endpoint::connector);
 
-    /** 真实外部边及其安装时参考系。客户端保留端点与参考系供展示使用。 */
+    /** 跨部件连接及其安装参考系。双端创建同构的关节对象，只有服务端把约束加入物理世界。 */
     public record Link(AbstractConnector advanced, SimpleConnector simple, Transform frameA, Transform frameS) {
         public ConnectionData save() {
             return new ConnectionData(advanced.subPart.part.uuid, advanced.subPart.name, advanced.name,
@@ -42,11 +42,19 @@ public record ArmsBodyAssembly(BodyPart core, List<AbstractPart<?>> parts, List<
                     simple.name, new PosRot(frameS.clone()));
         }
 
-        /** 构造服务器的约束，刚体及约束此时均留在物理空间之外。 */
+        /** 主线程按安装参考系构造关节。客户端仅用它解析动画链。 */
         private void attach() {
             advanced.actualTransform = frameA.clone();
             simple.actualTransform = frameS.clone();
             if (!advanced.attach(simple)) throw new IllegalArgumentException("无法建立身体连接：" + save());
+        }
+
+        /** 主线程解开未入场的外部关节，释放两端刚体对关节的引用，供核心复用挂点。 */
+        private void detachUnpublished() {
+            if (advanced.attachedConnector != simple) return;
+            var joint = advanced.joint;
+            advanced.detach(true);
+            if (joint != null) joint.destroy();
         }
 
         /** 快照复用现有核心时，将边的核心端重新指向正式实例。 */
@@ -93,7 +101,13 @@ public record ArmsBodyAssembly(BodyPart core, List<AbstractPart<?>> parts, List<
         }
     }
 
-    /** 先验证存档结构，随后按保存位姿和参考系恢复约束。 */
+    /**
+     * 主线程验证身体结构，按保存的参考系恢复外部连接。
+     * @param level 装配所属维度
+     * @param data 身体的完整组成快照
+     * @param attachJoints 新建双端实例时直接构造关节。复用核心时待挂点重映射后统一构造
+     * @return 尚未入场的成员与外部边，结构不合法时释放临时成员并抛出异常
+     */
     public static ArmsBodyAssembly restore(Level level, ArmsBodyData data, boolean attachJoints) {
         data.validate().getOrThrow();
         for (var saved : data.parts()) {
@@ -124,6 +138,25 @@ public record ArmsBodyAssembly(BodyPart core, List<AbstractPart<?>> parts, List<
             return new ArmsBodyAssembly(core, List.copyOf(members.values()), List.copyOf(links), data.name());
         } catch (RuntimeException | Error failure) {
             members.values().forEach(AbstractPart::discardUnattached);
+            throw failure;
+        }
+    }
+
+    /**
+     * 主线程将快照的外部边接到保留的核心上。镜像关节不参与物理求解，可在换件时直接释放。
+     * @param retained 身份保持不变的核心部件
+     * @param previous 已发布的外部边，所有关节均在物理空间之外
+     * @return 指向实际成员的新连接。安装失败时恢复先前配对并抛出异常
+     */
+    public List<Link> rebindSnapshot(BodyPart retained, List<Link> previous) {
+        var next = links.stream().map(link -> link.withCore(retained)).toList();
+        previous.forEach(Link::detachUnpublished);
+        try {
+            next.forEach(Link::attach);
+            return next;
+        } catch (RuntimeException | Error failure) {
+            next.forEach(Link::detachUnpublished);
+            previous.forEach(Link::attach);
             throw failure;
         }
     }
@@ -180,7 +213,7 @@ public record ArmsBodyAssembly(BodyPart core, List<AbstractPart<?>> parts, List<
                 pending.addLast(next);
             }
         }
-        // 树外边也保留；闭合检查不再挪动成员，也不改写模型枢轴。
+        // 保留树外边，按成员已就位的姿态检查闭合，保持成员位置与模型枢轴不变。
         for (var edge : edges) {
             var link = links.get(edge);
             var a = worldFrame(link.advanced, link.frameA);

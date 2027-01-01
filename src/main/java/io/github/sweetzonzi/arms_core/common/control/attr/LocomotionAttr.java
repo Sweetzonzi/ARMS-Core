@@ -6,9 +6,12 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.machine_max.common.mech.part.attr.VariantAttr;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.sounds.SoundEvent;
 
 import java.util.List;
 import java.util.Map;
@@ -127,11 +130,38 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
                         brake.orElse(force), lift, speeds.mask())));
     }
 
-    public record Walk(List<String> supports, LegDriveAttr leg) {
+    /** 步行腿的足音。各项独立选填，声音变体和字幕由客户端声音资源表决定。 */
+    public record WalkSounds(Optional<SoundEvent> step, Optional<SoundEvent> land, Optional<SoundEvent> heavyLand) {
+        static final WalkSounds NONE = new WalkSounds(Optional.empty(), Optional.empty(), Optional.empty());
+        private static final Codec<SoundEvent> SOUND = ResourceLocation.CODEC.xmap(
+                SoundEvent::createVariableRangeEvent, SoundEvent::getLocation);
+        static final Codec<WalkSounds> CODEC = RecordCodecBuilder.create(i -> i.group(
+                SOUND.optionalFieldOf("step").forGetter(WalkSounds::step),
+                SOUND.optionalFieldOf("land").forGetter(WalkSounds::land),
+                SOUND.optionalFieldOf("heavy_land").forGetter(WalkSounds::heavyLand)
+        ).apply(i, WalkSounds::new));
+
+        /**
+         * 服务端物理线程筛选发声腿，客户端主线程按同一规则取声。
+         * @param kind 本次动作类型
+         * @return 对应的声音事件，缺省或无关动作返回空
+         */
+        public Optional<SoundEvent> sound(MotionEvent.Kind kind) {
+            return switch (kind) {
+                case STEP -> step;
+                case LAND -> land;
+                case HEAVY_LAND -> heavyLand;
+                default -> Optional.empty();
+            };
+        }
+    }
+
+    public record Walk(List<String> supports, LegDriveAttr leg, WalkSounds sounds) {
         static final Codec<Walk> CODEC = RecordCodecBuilder.create(i -> i.group(
                 NAME.listOf().optionalFieldOf("supports", List.of()).forGetter(Walk::supports),
                 legFields(DEFAULT_LEG, Codec.floatRange(0f, Float.MAX_VALUE)
-                        .optionalFieldOf("lift_power", DEFAULT_LEG.liftPower())).forGetter(Walk::leg)
+                        .optionalFieldOf("lift_power", DEFAULT_LEG.liftPower())).forGetter(Walk::leg),
+                WalkSounds.CODEC.optionalFieldOf("sounds", WalkSounds.NONE).forGetter(Walk::sounds)
         ).apply(i, Walk::new));
     }
 
@@ -292,7 +322,7 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
             return DataResult.error(() -> "locomotion_modes 只支持 walk 和 drive");
         }
         return DataResult.success(new LocomotionAttr(Map.of(),
-                new Mode<>(legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG)), ThrusterRules.NONE),
+                new Mode<>(legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG, WalkSounds.NONE)), ThrusterRules.NONE),
                 new Mode<>(legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of(), Drive.DEFAULT)), ThrusterRules.NONE),
                 Mode.empty(), Mode.empty(), Mode.empty(), Optional.empty(), PushOff.NONE, ThrusterRules.NONE));
     }, attr -> DataResult.success(Pair.of(attr.isEmpty() ? Optional.empty() : Optional.of(attr), Optional.empty())));

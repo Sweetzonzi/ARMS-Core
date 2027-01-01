@@ -25,6 +25,11 @@
           }
         },
         "walk": {
+          "sounds": {
+            "step": "arms_core:footstep.humanoid.walk",
+            "land": "arms_core:footstep.humanoid.land",
+            "heavy_land": "arms_core:footstep.humanoid.heavy_land"
+          },
           "supports": [
             "sole"
           ],
@@ -216,6 +221,11 @@
           }
         },
         "walk": {
+          "sounds": {
+            "step": "arms_core:footstep.humanoid.walk",
+            "land": "arms_core:footstep.humanoid.land",
+            "heavy_land": "arms_core:footstep.humanoid.heavy_land"
+          },
           "supports": [
             "sole"
           ],

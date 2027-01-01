@@ -93,7 +93,11 @@ public final class MechaStateTrace {
         }
     }
 
-    /** 记录输入与逻辑值的变化，按变化采样可看见没有引发图转移的输入松开。 */
+    /**
+     * 服务端物理线程记录输入、动作与逻辑值的变化，足音动作附带落脚序号。
+     * @param core 当前调试会话的机体
+     * @param control 发布本步状态的控制器
+     */
     public static void recordSnapshotChanges(ArmsCore core, MechaControl control) {
         StepContext step = CURRENT_STEP.get();
         if (step == null || step.core != core || serverSession != step.session) return;
@@ -120,7 +124,8 @@ public final class MechaStateTrace {
                         nextState.format(), previousState == null ? "initial" : "changed", control);
             }
             for (var event : control.motionEvents()) {
-                writeRow(step, "motion", "", event.name(), "applied", control);
+                writeRow(step, "motion", "", event.kind().name(),
+                        event.foot() < 0 ? "applied" : "foot=" + event.foot(), control);
             }
             InputSnapshot previousInput = step.session.inputs.put(core.getAssemblyId(), nextInput);
             if (!nextInput.equals(previousInput)) {

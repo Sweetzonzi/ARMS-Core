@@ -16,6 +16,12 @@ final class WeaponAnimations {
     private final Map<IAnimatable<?>, AnimInstance> shots = new IdentityHashMap<>();
     private boolean deployed;
 
+    /**
+     * 双端物理线程选取本步最后一次实际开火的姿态。
+     * @param hold 持枪状态机
+     * @param events 本步交付的有序动作
+     * @param reset 是否清空播放历史
+     */
     void advance(MultiAnimStateMachine hold, List<MotionEvent> events, boolean reset) {
         boolean active = !hold.getCurrentNode().getName().equals(MechaPresentationGraphs.INACTIVE);
         if (reset || !active) {
@@ -36,9 +42,9 @@ final class WeaponAnimations {
         if (!active) return;
         // 若同一呈现帧已越过多发，只表现最近一次，避免多个后坐实例互相平均。
         for (int i = events.size() - 1; i >= 0; i--) {
-            var event = events.get(i);
-            if (event != MotionEvent.HIP_FIRE && event != MotionEvent.AIM_FIRE) continue;
-            String name = event == MotionEvent.AIM_FIRE ? MechaAnimPreset.AIM_FIRE : MechaAnimPreset.HIP_FIRE;
+            var kind = events.get(i).kind();
+            if (kind != MotionEvent.Kind.HIP_FIRE && kind != MotionEvent.Kind.AIM_FIRE) continue;
+            String name = kind == MotionEvent.Kind.AIM_FIRE ? MechaAnimPreset.AIM_FIRE : MechaAnimPreset.HIP_FIRE;
             stop(shots);
             for (var target : hold.getAnimTargets()) {
                 var clip = hold.findAnimation(target, name);

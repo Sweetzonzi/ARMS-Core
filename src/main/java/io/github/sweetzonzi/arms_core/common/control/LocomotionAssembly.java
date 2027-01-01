@@ -237,9 +237,16 @@ public final class LocomotionAssembly {
     // 仅保留已发布素体的共享数据，值中没有部件、世界或物理对象。
     private static final Map<ArmsFrame, FrameGaitData> FRAME_GAIT_DATA =
             Collections.synchronizedMap(new IdentityHashMap<>());
-    // 同一素体共享曲线和接触事件，成员 UUID 与轨道归属只在本装配有效。
-    private record WalkBinding(FrameGaitData gait, Map<UUID, Map<String, Integer>> groups, List<String> hips) {
-        static final WalkBinding EMPTY = new WalkBinding(FrameGaitData.EMPTY, Map.of(), List.of());
+    /**
+     * 装配绑定时按步行相位的安装序冻结声源。
+     * @param sole 步行支撑末端，客户端主线程只读取呈现位姿
+     * @param sounds 所属腿变体的足音配置
+     */
+    public record WalkSoundSource(SubPart sole, LocomotionAttr.WalkSounds sounds) {}
+    // 同一素体共享曲线和接触事件，成员 UUID、轨道归属与脚掌声源只在本装配有效。
+    private record WalkBinding(FrameGaitData gait, Map<UUID, Map<String, Integer>> groups, List<String> hips,
+                               List<WalkSoundSource> sources) {
+        static final WalkBinding EMPTY = new WalkBinding(FrameGaitData.EMPTY, Map.of(), List.of(), List.of());
     }
     private volatile WalkBinding walkBinding = WalkBinding.EMPTY;
 
@@ -256,26 +263,86 @@ public final class LocomotionAssembly {
     /** 同一份装配快照中的腿部挂点，顺序与网络字节、轨道表一致。 */
     public List<String> walkHips() { return walkBinding.hips; }
 
+    /**
+     * 客户端主线程从当前装配快照定位声音，服务端物理线程按相同下标筛选发声腿。
+     * @param index 步行末端安装序号，从零起算
+     * @return 下标越界或装配未就绪时返回空
+     */
+    public @Nullable WalkSoundSource walkSoundSource(int index) {
+        var sources = walkBinding.sources;
+        return index >= 0 && index < sources.size() ? sources.get(index) : null;
+    }
+
+    /**
+     * 装配创建时由主线程绑定，在场重绑由物理线程执行。
+     * @param data 当前素体的共享步态数据
+     * @return 同序的骨骼轨道、髋部名称与声源，缺少步行足端时为空绑定
+     */
     private WalkBinding bindWalkTracks(FrameGaitData data) {
         if (root == null || walkFeet.isEmpty()) return WalkBinding.EMPTY;
         var groups = new HashMap<UUID, Map<String, Integer>>();
         var parent = new HashMap<String, String>();
         var hips = new HashMap<Integer, String>();
+        var sources = new ArrayList<WalkSoundSource>(walkFeet.size());
         var model = root.subPart.part.modelController.getModel().getOrigin();
         for (var bone : model.getBones().values()) parent.put(bone.getName(), bone.getParentName());
         for (int i = 0; i < walkFeet.size(); i++) {
             var foot = walkFeet.get(i);
             var locator = model.getLocators().get(foot.ik.hipName());
             if (locator != null) hips.put(i, locator.getBone().getName());
-            // 同一腿部件上的踝、收起的轮子和附属装甲都跟随这条腿的步行时钟。
-            var leg = foot.support.node.subPart.part;
+            var sole = foot.support.node.subPart;
+            var leg = (BodyPart) sole.part;
+            var walk = leg.type.locomotion(leg.variantName).walk().orElseThrow();
+            sources.add(new WalkSoundSource(sole, walk.sounds()));
             if (leg == root.subPart.part) continue;
+            // 同一腿部件上的踝、收起的轮子和附属装甲都跟随这条腿的步行时钟。
             var indices = new HashMap<String, Integer>();
             for (var name : leg.getBones().keySet()) indices.put(name, i);
             groups.put(leg.uuid, Map.copyOf(indices));
         }
         groups.put(root.subPart.part.uuid, WalkCycleLoader.exclusiveBranches(parent, hips));
-        return new WalkBinding(data, Map.copyOf(groups), walkFeet.stream().map(foot -> foot.ik.hipName()).toList());
+        return new WalkBinding(data, Map.copyOf(groups), walkFeet.stream().map(foot -> foot.ik.hipName()).toList(),
+                List.copyOf(sources));
+    }
+
+    /**
+     * 物理线程在蹬地释放足印前选一个参与本次承重的声源。双脚落地录音只播放一次。
+     * @param support 整机已确认的支撑面
+     * @param speed 接触前的法向接近速度（m/s）
+     * @param heavySpeed 重落地阈值（m/s）
+     * @return 带足端索引的落地动作，无匹配项时保留无声着地
+     */
+    MotionEvent landing(WalkSupport support, float speed, float heavySpeed) {
+        var kind = AirborneTracker.impactKind(speed, heavySpeed);
+        if (kind == null) return MotionEvent.LAND;
+        for (int i = 0; i < walkFeet.size(); i++) {
+            var foot = walkFeet.get(i);
+            var sole = foot.ik.sole;
+            if (sole.deck != support.deck || (!sole.fixed && !Float.isFinite(sole.tread))
+                    || !foot.support.node.powered || !foot.support.hitBox.isActive()) continue;
+            var source = walkSoundSource(i);
+            if (source != null && source.sounds.sound(kind).isPresent()) return new MotionEvent(kind, i);
+        }
+        return MotionEvent.LAND;
+    }
+
+    /**
+     * 物理线程在步态推进后采集本步落脚。只计已完成的摆动，忽略静立时不足腿长 5% 的微调。
+     * @return 依安装序排列的落脚动作，无声步不分配列表
+     */
+    List<MotionEvent> stepSounds() {
+        List<MotionEvent> steps = null;
+        for (int i = 0; i < walkFeet.size(); i++) {
+            var st = footGait.state(i);
+            if (st.contact == 0) continue;
+            var source = walkSoundSource(i);
+            if (source == null || source.sounds.step().isEmpty()) continue;
+            if (!st.travel && Math.hypot(st.targetX - st.startX, st.targetZ - st.startZ)
+                    < .05 * walkInputs.get(i).chainLength) continue;
+            if (steps == null) steps = new ArrayList<>();
+            steps.add(new MotionEvent(MotionEvent.Kind.STEP, i));
+        }
+        return steps == null ? List.of() : List.copyOf(steps);
     }
 
     /**
@@ -329,7 +396,7 @@ public final class LocomotionAssembly {
     /** 装配加载完成时调用，已入场的身体仅在物理线程重载。一次发布整份结果。 */
     public void loadWalkCycles(@Nullable ArmsFrame template) {
         try {
-            // 客户端只需要骨骼归属。结构边已有两端挂点，无需物理关节或原片步态分析。
+            // 客户端利用未入场的关节绑定足端和动画轨道，步态采样由服务端负责。
             if (root != null && root.subPart.part.getLevel().isClientSide()) {
                 walkBinding = bindWalkTracks(FrameGaitData.EMPTY);
                 return;

@@ -44,6 +44,10 @@ public final class WalkCycleGameTest {
         helper.succeed();
     }
 
+    /**
+     * 服务端主线程在机体入场前检验每条腿的相位、受控关节和声源绑定。
+     * @param helper 机体装配测试场景
+     */
     @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
     public static void m18FootAndWheelShareOneWalkPhasePerLeg(GameTestHelper helper) {
         var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
@@ -73,6 +77,11 @@ public final class WalkCycleGameTest {
                 var hipBone = root.part.modelController.getModel().getOrigin().getLocators().get(hip).getBone();
                 var ankleBone = leg.modelController.getModel().getOrigin().getLocators().get(ankle).getBone();
                 var sampled = walk.feet().get(i);
+                var source = assembly.walkSoundSource(i);
+                helper.assertTrue(source != null && source.sole() == leg.subParts.get("foot")
+                                && source.sounds().step().isPresent() && source.sounds().land().isPresent()
+                                && source.sounds().heavyLand().isPresent(),
+                        "步行相位和三类足音必须指向同一条腿的脚掌 " + hip);
                 helper.assertTrue(hip.equals(hips.get(i)) && hip.equals(feet.get(i).name())
                                 && hip.equals(sampled.hip()) && !sampled.samples().isEmpty()
                                 && assembly.walkTrackGroups(root.part.uuid).getOrDefault(hipBone.getName(), -1) == i
@@ -88,6 +97,43 @@ public final class WalkCycleGameTest {
                             && assembly.gaitMask(LocomotionMode.DRIVE) == Gait.ALL_GEARS,
                     "双脚损坏应单独撤销步行动力，轮子仍可驱动");
         } finally {
+            core.disposeBody();
+        }
+        helper.succeed();
+    }
+
+    /**
+     * 服务端主线程用客户端恢复入口重建未入场的镜像，检查外部关节、轨道和脚掌声源。
+     * @param helper 机体装配测试场景
+     */
+    @GameTest(template = "empty_platform", batch = "armsBody", timeoutTicks = 100)
+    public static void m18MirrorBindsBothFeetWithoutAddingConstraints(GameTestHelper helper) {
+        var core = ArmsCore.fromFrame(helper.getLevel(), UUID.randomUUID(),
+                ResourceLocation.parse("arms_core:m18_exosuit"), new Transform());
+        ArmsCore mirror = null;
+        try {
+            mirror = ArmsCore.newClientInstance(helper.getLevel(), core.saveBody());
+            var server = core.getMechaControl().getLocomotion();
+            var client = mirror.getMechaControl().getLocomotion();
+            helper.assertTrue(!server.walkHips().isEmpty() && client.walkHips().equals(server.walkHips()),
+                    "镜像的髋部安装序必须与服务端一致");
+            for (var link : mirror.getBodyLinks()) {
+                var joint = link.advanced().joint;
+                helper.assertTrue(joint != null && joint == link.simple().joint && joint.getPhysicsSpace() == null,
+                        "镜像的外部关节必须成对创建且不参与物理求解");
+            }
+            for (int i = 0; i < server.walkHips().size(); i++) {
+                var expected = server.walkSoundSource(i);
+                var actual = client.walkSoundSource(i);
+                helper.assertTrue(expected != null && actual != null && actual.sole() != expected.sole()
+                                && actual.sole().part.uuid.equals(expected.sole().part.uuid)
+                                && actual.sole().name.equals(expected.sole().name)
+                                && actual.sounds().step().isPresent() && actual.sounds().land().isPresent()
+                                && actual.sounds().heavyLand().isPresent(),
+                        "两端同一足端索引必须解析到各自的脚掌和三类声音");
+            }
+        } finally {
+            if (mirror != null) mirror.disposeBody();
             core.disposeBody();
         }
         helper.succeed();
