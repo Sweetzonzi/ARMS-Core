@@ -88,7 +88,7 @@ public final class MechaMotionInputs {
     private double smoothAy;
     private double smoothAz;
     private final IdentityHashMap<BodyPart, HoverDrive.PartState> hoverTiltStates = new IdentityHashMap<>();
-    private final List<HoverDrive.PresentationSpec> hoverSpecScratch = new ArrayList<>();
+    private final List<HoverDriveAttr> hoverSpecScratch = new ArrayList<>();
     private final List<HoverDrive.PartState> hoverPrevScratch = new ArrayList<>();
     private final List<BodyPart> hoverPartScratch = new ArrayList<>();
     private final BlockPos.MutableBlockPos probePos = new BlockPos.MutableBlockPos();
@@ -191,7 +191,7 @@ public final class MechaMotionInputs {
     }
 
     /**
-     * 双端同源的悬浮表现推算（零新增网络同步带宽）：由世界速度差分滤波后的净加速度、
+     * 双端依据本地数据推算悬浮表现。由世界速度差分滤波后的净加速度、
      * 当前运动模式／步态、本地离地高度及各完好部件属性推算整机 {@code arms.hover_*} 与逐件 {@code local.hover_*}。
      */
     public void updateHoverPresentation(ArmsCore core, float vx, float vy, float vz, float yawDegrees,
@@ -208,9 +208,7 @@ public final class MechaMotionInputs {
                                          LocomotionMode mode, boolean inWater, Gait gait) {
         if (!(dt > 0f) || !Float.isFinite(dt)) return;
         updateSmoothedAcceleration(vx, vy, vz, dt);
-        boolean skim = mode == LocomotionMode.SKIM;
-        boolean hover = mode == LocomotionMode.HOVER;
-        if (!skim && !hover) {
+        if (mode != LocomotionMode.HOVER) {
             hoverTiltStates.clear();
             molangContext.setHoverTelemetry(0f, 0f, 0f, 0f, Float.NaN);
             clearPartHover(core);
@@ -239,15 +237,9 @@ public final class MechaMotionInputs {
             if (!(abstractPart instanceof BodyPart body)) continue;
             if (body.isDisposed() || body.rootSubPart.isDestroyed()) continue;
             var loc = body.type.locomotion(body.variantName);
-            if (skim && loc.skim().isPresent()) {
-                var spec = HoverDrive.PresentationSpec.fromSkim(loc.skim().get().skim());
-                if (!inWater || spec.underwaterEfficiency() > 0.0) anyActivePart = true;
-                hoverSpecScratch.add(spec);
-                hoverPrevScratch.add(hoverTiltStates.getOrDefault(body, HoverDrive.PartState.ZERO));
-                hoverPartScratch.add(body);
-            } else if (hover && loc.hover().isPresent()) {
-                var spec = HoverDrive.PresentationSpec.fromHover(loc.hover().get().hover());
-                if (!inWater || spec.underwaterEfficiency() > 0.0) anyActivePart = true;
+            if (loc.hover().isPresent()) {
+                var spec = loc.hover().get().hover();
+                if (spec.efficiency(inWater) > 0.0) anyActivePart = true;
                 hoverSpecScratch.add(spec);
                 hoverPrevScratch.add(hoverTiltStates.getOrDefault(body, HoverDrive.PartState.ZERO));
                 hoverPartScratch.add(body);
@@ -259,20 +251,15 @@ public final class MechaMotionInputs {
         clearPartHover(core);
         if (!anyActivePart) {
             hoverTiltStates.clear();
-            if (hover) {
-                // 创造悬浮且当前介质无有效部件悬浮源：按合加速度给出平滑整机倾角与出力，无部件局部读数。
-                double upAccel = Math.max(0.5, smoothAy + gravity);
-                double pitch = Math.clamp(-Math.toDegrees(Math.atan2(accelFwd, upAccel)),
-                        -CREATIVE_MAX_TILT_DEGREES, CREATIVE_MAX_TILT_DEGREES);
-                double roll = Math.clamp(Math.toDegrees(Math.atan2(accelRight, upAccel)),
-                        -CREATIVE_MAX_TILT_DEGREES, CREATIVE_MAX_TILT_DEGREES);
-                double thrust = Math.clamp(Math.hypot(Math.hypot(accelFwd, accelRight), upAccel) / (2.0 * gravity), 0.0, 1.0);
-                molangContext.setHoverTelemetry((float) thrust, (float) pitch, (float) roll, 0f,
-                        Double.isFinite(clearance) ? (float) clearance : Float.NaN);
-            } else {
-                molangContext.setHoverTelemetry(0f, 0f, 0f, 0f,
-                        Double.isFinite(clearance) ? (float) clearance : Float.NaN);
-            }
+            // 创造悬浮且当前介质无有效部件悬浮源：按合加速度给出平滑整机倾角与出力，无部件局部读数。
+            double upAccel = Math.max(0.5, smoothAy + gravity);
+            double pitch = Math.clamp(-Math.toDegrees(Math.atan2(accelFwd, upAccel)),
+                    -CREATIVE_MAX_TILT_DEGREES, CREATIVE_MAX_TILT_DEGREES);
+            double roll = Math.clamp(Math.toDegrees(Math.atan2(accelRight, upAccel)),
+                    -CREATIVE_MAX_TILT_DEGREES, CREATIVE_MAX_TILT_DEGREES);
+            double thrust = Math.clamp(Math.hypot(Math.hypot(accelFwd, accelRight), upAccel) / (2.0 * gravity), 0.0, 1.0);
+            molangContext.setHoverTelemetry((float) thrust, (float) pitch, (float) roll, 0f,
+                    Double.isFinite(clearance) ? (float) clearance : Float.NaN);
             return;
         }
 
@@ -317,12 +304,12 @@ public final class MechaMotionInputs {
         double clearance = Double.NaN;
         boolean onWater = false;
         boolean inWater = state != null && state.posture() == Posture.WATER;
-        if (mode == LocomotionMode.SKIM || mode == LocomotionMode.HOVER) {
-            float probeRange = clientHoverProbeRange(core, mode);
+        if (mode == LocomotionMode.HOVER) {
+            float probeRange = clientHoverProbeRange(core);
             if (probeRange > 0f && core.getLevel() != null) {
                 float soleY = pos.y - core.getControlAttr().height() * 0.5f;
                 var probed = probeClientSurface(core.getLevel(), pos.x, soleY, pos.z, probeRange,
-                        !inWater && (mode == LocomotionMode.HOVER || hasClientSkimOverWater(core)));
+                        !inWater);
                 clearance = probed.clearance();
                 onWater = probed.water();
             }
@@ -361,34 +348,19 @@ public final class MechaMotionInputs {
         }
     }
 
-    private static float clientHoverProbeRange(ArmsCore core, LocomotionMode mode) {
+    /**
+     * 客户端主线程计算悬浮表现的测高范围。
+     * @param core 当前机体
+     * @return 完好部件所需的最大探测距离（m），无需测高时返回零
+     */
+    private static float clientHoverProbeRange(ArmsCore core) {
         float max = 0f;
         for (var abstractPart : core.getPartMap().values()) {
             if (!(abstractPart instanceof BodyPart body) || body.isDisposed() || body.rootSubPart.isDestroyed()) continue;
             var loc = body.type.locomotion(body.variantName);
-            if (mode == LocomotionMode.SKIM && loc.skim().isPresent()) {
-                var s = loc.skim().get().skim();
-                if (s.providesLift()) max = Math.max(max, s.maxHeight());
-            } else if (mode == LocomotionMode.HOVER && loc.hover().isPresent()) {
-                var h = loc.hover().get().hover();
-                if (h.groundEffectForce() > 0f) max = Math.max(max, h.groundEffectHeight());
-                if (h.ceilingMode() == HoverDriveAttr.CeilingMode.AGL && h.hasCeiling()) {
-                    max = Math.max(max, h.ceiling());
-                }
-            }
+            if (loc.hover().isPresent()) max = Math.max(max, loc.hover().get().hover().probeRange());
         }
         return max;
-    }
-
-    private static boolean hasClientSkimOverWater(ArmsCore core) {
-        for (var abstractPart : core.getPartMap().values()) {
-            if (!(abstractPart instanceof BodyPart body) || body.isDisposed() || body.rootSubPart.isDestroyed()) continue;
-            var loc = body.type.locomotion(body.variantName);
-            if (loc.skim().isPresent() && loc.skim().get().skim().providesLift() && loc.skim().get().skim().overWater()) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private record ClientSurface(double clearance, boolean water) {}

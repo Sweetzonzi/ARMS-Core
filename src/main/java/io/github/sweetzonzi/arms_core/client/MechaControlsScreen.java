@@ -20,7 +20,7 @@ import java.util.Map;
 /** 模组列表中的操控设置。切页和缩放保留草稿，只有按下完成才写入配置。 */
 final class MechaControlsScreen extends Screen {
     private static final List<LocomotionMode> MODES = List.of(
-            LocomotionMode.WALK, LocomotionMode.DRIVE, LocomotionMode.SLIDE, LocomotionMode.SKIM, LocomotionMode.HOVER, LocomotionMode.FLIGHT);
+            LocomotionMode.WALK, LocomotionMode.DRIVE, LocomotionMode.SLIDE, LocomotionMode.HOVER, LocomotionMode.FLIGHT);
     private static final List<CombatPose> POSES = List.of(CombatPose.values());
     private static final int GAP = 4;
     private final Screen parent;

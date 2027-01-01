@@ -106,7 +106,6 @@ public final class MechaPresentationGraphs {
         var states = new LinkedHashMap<String, StateCondition>();
         StateCondition walk = new SimpleVariableCondition(v -> v.get(LOCOMOTION_MODE) == LocomotionMode.WALK
                 || v.get(LOCOMOTION_MODE) == LocomotionMode.SLIDE || v.get(LOCOMOTION_MODE) == LocomotionMode.HOVER);
-        // SKIM 与 DRIVE 共用行驶闪避，悬浮与双足共用机体闪避。
         for (String prefix : List.of("", "drive_")) {
             var mode = prefix.isEmpty() ? walk : walk.not();
             states.put(prefix + "dash_F", all(mode, dodging(DodgeDirection.FORWARD)));

@@ -94,7 +94,7 @@ class HoverControllerTest {
                 new HoverHorizontalAttr(500f, 0f, 4f, 12f, 24f, Float.NaN, 0.5f, 0f));
 
         var underwater = HoverDrive.evaluateHover(List.of(airOnly, creative), List.of(), JOG,
-                true, 1, 0, 0, 0, 0, 0, 64, Double.NaN, true, 0, 0, 1, mass, g, 0.01);
+                true, 1, 0, 0, 0, 0, 0, 64, Double.NaN, false, true, 0, 0, 1, mass, g, 0.01);
         assertEquals(mass * g, underwater.forceUp(), 1e-4);
         assertEquals(mass * 40.0, underwater.forceFwd(), 1e-3, "水下应仅由创造虚拟源出力，空气件自动退出");
         assertEquals(0.0, underwater.parts().get(0).thrustRatio(), 1e-9);

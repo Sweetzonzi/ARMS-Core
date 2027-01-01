@@ -42,7 +42,7 @@ record ControlProfile(Movement movement, @Nullable Facing facing) {
      * @param mode 同步的运动模式，尚未同步时为空
      * @param firstPerson 是否第一人称
      * @param aiming 本刻是否精瞄
-     * @return 步行或自由悬浮且采用镜头移动、视线朝向时允许按步向偏转
+     * @return 步行或悬浮且采用镜头移动、视线朝向时允许按步向偏转
      */
     boolean usesAimFacing(@Nullable LocomotionMode mode, boolean firstPerson, boolean aiming) {
         return aiming && !firstPerson && movement == Movement.CAMERA && facing == Facing.VIEW

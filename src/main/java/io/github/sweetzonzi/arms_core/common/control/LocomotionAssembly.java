@@ -15,7 +15,6 @@ import io.github.sweetzonzi.arms_core.ARMS;
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LegDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
-import io.github.sweetzonzi.arms_core.common.control.attr.SkimDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import io.github.sweetzonzi.arms_core.common.part.ArmsFrame;
@@ -472,23 +471,14 @@ public final class LocomotionAssembly {
     private final Map<SubPart, Node> members = new IdentityHashMap<>();
     private final ArrayDeque<Node> pending = new ArrayDeque<>();
     private final List<Support> supports = new ArrayList<>();
-    /** 完好连通的地效悬浮部件及其配置。 */
-    public record SkimPart(BodyPart part, SkimDriveAttr attr) {}
-
-    /** 完好连通的自由悬浮部件及其配置。 */
+    /** 完好连通的悬浮部件及其配置。 */
     public record HoverPart(BodyPart part, HoverDriveAttr attr) {}
 
     private final List<LegDriveAttr> legs = new ArrayList<>();
     private final List<LegDriveAttr> drives = new ArrayList<>();
     private final List<LegDriveAttr> view = Collections.unmodifiableList(legs);
-    private final List<SkimPart> skimParts = new ArrayList<>();
-    private final List<SkimPart> skimView = Collections.unmodifiableList(skimParts);
     private final List<HoverPart> hoverParts = new ArrayList<>();
     private final List<HoverPart> hoverView = Collections.unmodifiableList(hoverParts);
-    private final List<SkimDriveAttr> skimAttrs = new ArrayList<>();
-    private final List<SkimDriveAttr> skimAttrView = Collections.unmodifiableList(skimAttrs);
-    private final List<HoverDriveAttr> hoverAttrs = new ArrayList<>();
-    private final List<HoverDriveAttr> hoverAttrView = Collections.unmodifiableList(hoverAttrs);
     private JointGraph graph;
     private Node[] order = new Node[0];
     /** 树形装配直接复用 order，闭环装配按当前物理连通路径填充。 */
@@ -551,7 +541,6 @@ public final class LocomotionAssembly {
                 if (attr.walk().isPresent() && attr.walk().get().supports().contains(name)) mask |= LocomotionMode.WALK.bit();
                 if (attr.drive().isPresent() && attr.drive().get().supports().contains(name)) mask |= LocomotionMode.DRIVE.bit();
                 if (attr.slide().isPresent() && attr.slide().get().supports().contains(name)) mask |= LocomotionMode.SLIDE.bit();
-                if (attr.skim().isPresent() && attr.skim().get().supports().contains(name)) mask |= LocomotionMode.SKIM.bit();
                 if (mask != 0) bindSupport(body, support, mask, soles, wheels, skids);
             });
             var legRoot = members.get(body.rootSubPart);
@@ -805,10 +794,7 @@ public final class LocomotionAssembly {
         walkGaits = driveGaits = 0;
         legs.clear();
         drives.clear();
-        skimParts.clear();
         hoverParts.clear();
-        skimAttrs.clear();
-        hoverAttrs.clear();
         if (root == null) return 0;
         if (cyclic) refreshLoop();
         for (var node : order) {
@@ -824,15 +810,9 @@ public final class LocomotionAssembly {
             if (child.part instanceof BodyPart body && child == body.rootSubPart) {
                 var attr = body.type.locomotion(body.variantName);
                 modes |= attr.mask();
-                if (attr.skim().isPresent()) {
-                    var skim = attr.skim().get().skim();
-                    skimParts.add(new SkimPart(body, skim));
-                    skimAttrs.add(skim);
-                }
                 if (attr.hover().isPresent()) {
                     var hover = attr.hover().get().hover();
                     hoverParts.add(new HoverPart(body, hover));
-                    hoverAttrs.add(hover);
                 }
             }
         }
@@ -966,7 +946,7 @@ public final class LocomotionAssembly {
         return switch (mode) {
             case WALK -> walkGaits;
             case DRIVE -> driveGaits;
-            case SLIDE, SKIM, HOVER, FLIGHT -> Gait.ALL_GEARS;
+            case SLIDE, HOVER, FLIGHT -> Gait.ALL_GEARS;
         };
     }
 
@@ -1107,60 +1087,28 @@ public final class LocomotionAssembly {
     /** 只读视图，有效至下一次刷新。 */
     public List<LegDriveAttr> walkingLegs() { return view; }
 
-    /** 本步完好连通的地效悬浮部件视图（含纯水平挂件），有效至下一次刷新。 */
-    public List<SkimPart> skimParts() { return skimView; }
-
-    /** 本步完好连通的地效悬浮物理参数视图，与 {@link #skimParts()} 一一对应。 */
-    public List<SkimDriveAttr> skimAttrs() { return skimAttrView; }
-
-    /** 本步完好连通的自由悬浮部件视图（含纯水平挂件），有效至下一次刷新。 */
+    /** 本步完好连通的悬浮部件视图（含纯水平挂件），有效至下一次刷新。 */
     public List<HoverPart> hoverParts() { return hoverView; }
 
-    /** 本步完好连通的自由悬浮物理参数视图，与 {@link #hoverParts()} 一一对应。 */
-    public List<HoverDriveAttr> hoverAttrs() { return hoverAttrView; }
-
-    /** 是否存在可过水的有效 {@code skim} 升力源。 */
-    public boolean hasSkimOverWater() {
-        for (var attr : skimAttrs) {
-            if (attr.providesLift() && attr.overWater()) return true;
-        }
-        return false;
-    }
-
-    /** 是否存在可在浸没水中工作的有效 {@code skim} 升力源。 */
-    public boolean hasUnderwaterSkimLift() {
-        for (var attr : skimAttrs) {
-            if (attr.providesLift() && attr.worksUnderwater()) return true;
-        }
-        return false;
-    }
-
-    /** 是否存在可在浸没水中工作的有效 {@code hover} 升力源。 */
+    /**
+     * 物理线程检查水下悬浮能力。
+     * @return 完好连通部件中至少有一个水下升力源时为真
+     */
     public boolean hasUnderwaterHoverLift() {
-        for (var attr : hoverAttrs) {
+        for (var part : hoverParts) {
+            var attr = part.attr();
             if (attr.providesLift() && attr.worksUnderwater()) return true;
         }
         return false;
     }
 
-    /** 本步有效 {@code skim} 升力源中的最大地效作用高度（m），无升力源时返回 0。 */
-    public float maxSkimHeight() {
-        float max = 0f;
-        for (var attr : skimAttrs) {
-            if (attr.providesLift()) max = Math.max(max, attr.maxHeight());
-        }
-        return max;
-    }
-
-    /** 本步有效 {@code hover} 部件中需要探测离地高度的最大距离（覆盖 IGE 与 AGL 升限），无需探测时返回 0。 */
+    /**
+     * 物理线程按本步连通部件确定悬浮测高范围。
+     * @return 地效与离地升限需要的最大探测距离（m），无需测高时返回零
+     */
     public float maxHoverProbeRange() {
         float max = 0f;
-        for (var attr : hoverAttrs) {
-            if (attr.groundEffectForce() > 0f) max = Math.max(max, attr.groundEffectHeight());
-            if (attr.ceilingMode() == HoverDriveAttr.CeilingMode.AGL && attr.hasCeiling()) {
-                max = Math.max(max, attr.ceiling());
-            }
-        }
+        for (var part : hoverParts) max = Math.max(max, part.attr().probeRange());
         return max;
     }
 

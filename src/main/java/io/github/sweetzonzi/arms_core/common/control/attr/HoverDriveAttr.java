@@ -4,11 +4,9 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 
 /**
- * 单个部件的自由悬浮（{@code hover} / VTOL）物理参数。
+ * 单个部件的悬浮物理参数。
  *
- * <p>{@code liftForce > 0} 时提供自由升力并参与解锁整机 {@code hover} 模式；
- * {@code liftForce == 0} 且 {@code horizontal.maxForce() > 0} 表示纯水平推进挂件，
- * 不单独解锁 {@code hover}，但在整机具备自由升力时叠加水平推力。
+ * <p>自由升力或地效升力为正的部件均可解锁悬浮。纯水平推进挂件只在整机具备悬浮能力时提供推力。
  *
  * @param liftForce          最大持续向上自由推力（N），非负
  * @param downForce          主动向下反推力（N），非负，0 表示仅靠重力下降
@@ -16,8 +14,9 @@ import com.mojang.serialization.DataResult;
  * @param descentSpeed       受控最大下降速度（m/s），正数
  * @param ceiling            实用升限（m）；{@link Float#POSITIVE_INFINITY} 表示不限高度
  * @param ceilingMode        升限参照方式：世界海拔 Y 或相对地面高度 AGL
- * @param groundEffectForce    可选贴地额外增升（N），非负
- * @param groundEffectHeight   可选贴地增升作用斜距上限（m），非负；有增升时须为正
+ * @param groundEffectForce    贴近承载面时的最大地效升力（N），非负
+ * @param groundEffectHeight   地效作用斜距上限（m），有地效升力时须为正
+ * @param overWater           水面能否提供地效升力，浸水时仅水底实体表面有效
  * @param underwaterEfficiency 浸没水中时的推力效率倍率 {@code [0, 1]}，默认 {@code 0}（水下停用）
  * @param horizontal           水平驱动与推力偏转参数
  */
@@ -30,6 +29,7 @@ public record HoverDriveAttr(
         CeilingMode ceilingMode,
         float groundEffectForce,
         float groundEffectHeight,
+        boolean overWater,
         float underwaterEfficiency,
         HoverHorizontalAttr horizontal
 ) {
@@ -55,6 +55,14 @@ public record HoverDriveAttr(
         public String serializedName() {
             return serializedName;
         }
+    }
+
+    /** 加载期或物理线程构造允许水面地效的悬浮源，单位与主构造器一致。 */
+    public HoverDriveAttr(float liftForce, float downForce, float climbSpeed, float descentSpeed,
+                          float ceiling, CeilingMode ceilingMode, float groundEffectForce, float groundEffectHeight,
+                          float underwaterEfficiency, HoverHorizontalAttr horizontal) {
+        this(liftForce, downForce, climbSpeed, descentSpeed, ceiling, ceilingMode, groundEffectForce,
+                groundEffectHeight, true, underwaterEfficiency, horizontal);
     }
 
     public HoverDriveAttr {
@@ -83,14 +91,36 @@ public record HoverDriveAttr(
             throw new IllegalArgumentException("underwaterEfficiency 必须在 [0,1] 内且有限，实际为 "
                     + underwaterEfficiency);
         }
-        if (liftForce <= 0f && horizontal.maxForce() <= 0f) {
-            throw new IllegalArgumentException("hover 的 lift_force 与 max_force 不能同时为 0");
+        if (liftForce <= 0f && groundEffectForce <= 0f && horizontal.maxForce() <= 0f) {
+            throw new IllegalArgumentException("hover 的 lift_force、ground_effect_force 和 max_force 至少有一项为正");
         }
     }
 
-    /** 是否具备独立解锁 {@code hover} 所需的垂向自由升力。 */
+    /**
+     * 物理线程与表现更新线程按部件求竖直探测范围。
+     * @return 地效斜距上限与有限离地升限中的较大值（m），两者都不用时返回零
+     */
+    public float probeRange() {
+        float range = groundEffectForce > 0f ? groundEffectHeight : 0f;
+        return ceilingMode == CeilingMode.AGL && hasCeiling() ? Math.max(range, ceiling) : range;
+    }
+
+    /**
+     * 物理线程与表现更新线程判断表面能否提供地效，距离衰减由求解器计算。
+     * @param onWater 探测面是否为水面
+     * @param inWater 机体是否浸水
+     * @return 配有地效升力且介质、表面均允许时为真
+     */
+    public boolean allowsGroundEffect(boolean onWater, boolean inWater) {
+        return groundEffectForce > 0f && efficiency(inWater) > 0.0 && (!onWater || !inWater && overWater);
+    }
+
+    /**
+     * 加载期与物理线程判断部件能否提供悬浮能力。
+     * @return 自由升力或地效升力为正时为真，实际出力受距离和介质影响
+     */
     public boolean providesLift() {
-        return liftForce > 0f;
+        return liftForce > 0f || groundEffectForce > 0f;
     }
 
     /** 当前介质下的有效出力效率倍率（空气中恒为 1，水中取 {@link #underwaterEfficiency()}）。 */

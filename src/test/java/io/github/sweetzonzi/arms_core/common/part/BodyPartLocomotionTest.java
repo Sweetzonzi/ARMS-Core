@@ -11,6 +11,7 @@ import com.mojang.serialization.JsonOps;
 import io.github.sweetzonzi.arms_core.common.control.MotionEvent;
 import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
+import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
@@ -22,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BodyPartLocomotionTest {
@@ -153,7 +155,7 @@ class BodyPartLocomotionTest {
         }
         modes.remove("walk");
         modes.remove("drive");
-        modes.add("skim", JsonParser.parseString("{\"lift_force\":300}"));
+        modes.add("hover", JsonParser.parseString("{\"ground_effect_force\":300,\"ground_effect_height\":2}"));
         modes.add("push_off", JsonParser.parseString("{\"vertical_impulse\":5}"));
         assertTrue(codec.parse(JsonOps.INSTANCE, config).isError());
     }
@@ -221,8 +223,7 @@ class BodyPartLocomotionTest {
                     "probe":{"sub_part":"shin","hit_box":"base"}},
                   "walk":{"supports":["step"],"jog_speed":3},
                   "drive":{"supports":["tire"],"jog_speed":5},
-                  "slide":{"supports":["skid"]},
-                  "skim":{"supports":["probe"],"lift_force":600}}}
+                  "slide":{"supports":["skid","probe"]}}}
                 """).getAsJsonObject();
         var attr = codec.parse(JsonOps.INSTANCE, input).getOrThrow();
         assertEquals(2.5f, attr.supports().get("step").frictionScale());
@@ -247,11 +248,11 @@ class BodyPartLocomotionTest {
         for (var invalid : List.of("""
                 {"drive":{"supports":["missing"],"jog_speed":10}}
                 """, """
-                {"skim":{"lift_force":800,"supports":["missing"]}}
+                {"slide":{"supports":["missing"]}}
                 """, """
-                {"skim":{"lift_force":0,"max_force":0}}
+                {"hover":{"ground_effect_force":300,"ground_effect_height":0}}
                 """, """
-                {"skim":{"lift_force":800,"hover_height":1.0,"max_height":0.5}}
+                {"hover":{"ground_effect_force":300,"ground_effect_height":2,"over_water":2}}
                 """, """
                 {"hover":{"lift_force":0,"max_force":0}}
                 """, """
@@ -273,19 +274,16 @@ class BodyPartLocomotionTest {
     }
 
     @Test
-    void skimAndHoverCodecRoundTripAndHorizontalBoosterDoesNotUnlockModeAlone() {
+    void pureGroundEffectUnlocksHoverAndKeepsItsSurfaceAndDriveSettings() {
         var part = new JsonObject();
         var variant = variant();
         part.add("variants", variant);
         variant.add("locomotion", JsonParser.parseString("""
                 {
-                  "supports":{"sole":{"sub_part":"body","hit_box":"body"}},
-                  "skim":{
-                    "supports":["sole"],
-                    "lift_force":900,
-                    "hover_height":0.45,
-                    "max_height":1.4,
-                    "over_water":true,
+                  "hover":{
+                    "ground_effect_force":900,
+                    "ground_effect_height":1.4,
+                    "over_water":false,
                     "max_force":420,
                     "jog_speed":12.0,
                     "sprint_speed":22.0,
@@ -293,7 +291,39 @@ class BodyPartLocomotionTest {
                     "brake_assist":0.2,
                     "max_tilt_angle":12,
                     "underwater_efficiency":0.35
-                  },
+                  }
+                }
+                """));
+        var parsed = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow();
+        var encoded = BodyPartType.CODEC.encodeStart(JsonOps.INSTANCE, parsed).getOrThrow();
+        var decoded = BodyPartType.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow();
+        var attr = decoded.locomotion("default");
+        assertEquals(LocomotionMode.HOVER.bit(), attr.mask());
+        var cushion = attr.hover().orElseThrow().hover();
+        assertEquals(0f, cushion.liftForce());
+        assertEquals(900f, cushion.groundEffectForce());
+        assertEquals(1.4f, cushion.groundEffectHeight());
+        assertFalse(cushion.overWater());
+        assertEquals(0.35f, cushion.underwaterEfficiency());
+        assertEquals(0f, cushion.horizontal().dragLimit());
+        assertEquals(160f, cushion.horizontal().brakeForce());
+        assertEquals(12f, cushion.horizontal().maxTiltAngle());
+
+        variant.add("locomotion", JsonParser.parseString("""
+                {"hover":{"ground_effect_force":900,"ground_effect_height":1.4}}
+                """));
+        var verticalOnly = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow().locomotion("default");
+        assertEquals(LocomotionMode.HOVER.bit(), verticalOnly.mask());
+        assertTrue(verticalOnly.hover().orElseThrow().hover().overWater());
+    }
+
+    @Test
+    void mixedHoverCodecRoundTripsAndHorizontalBoosterDoesNotUnlockModeAlone() {
+        var part = new JsonObject();
+        var variant = variant();
+        part.add("variants", variant);
+        variant.add("locomotion", JsonParser.parseString("""
+                {
                   "hover":{
                     "lift_force":1250,
                     "climb_speed":6.0,
@@ -313,16 +343,7 @@ class BodyPartLocomotionTest {
         var encoded = BodyPartType.CODEC.encodeStart(JsonOps.INSTANCE, parsed).getOrThrow();
         var decoded = BodyPartType.CODEC.parse(JsonOps.INSTANCE, encoded).getOrThrow();
         var attr = decoded.locomotion("default");
-        assertEquals(io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.SKIM.bit()
-                | io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode.HOVER.bit(), attr.mask());
-        var skim = attr.skim().orElseThrow().skim();
-        assertEquals(900f, skim.liftForce());
-        assertEquals(0.45f, skim.hoverHeight());
-        assertEquals(1.4f, skim.maxHeight());
-        assertEquals(0.35f, skim.underwaterEfficiency());
-        assertEquals(0f, skim.horizontal().dragLimit());
-        assertEquals(160f, skim.horizontal().brakeForce());
-        assertEquals(12f, skim.horizontal().maxTiltAngle());
+        assertEquals(LocomotionMode.HOVER.bit(), attr.mask());
         var hover = attr.hover().orElseThrow().hover();
         assertEquals(1250f, hover.liftForce());
         assertEquals(8.0f, hover.descentSpeed());
@@ -333,13 +354,11 @@ class BodyPartLocomotionTest {
 
         // 纯水平推进挂件（lift_force = 0, max_force > 0）：合法但不单独授予悬浮能力位，且 underwater_efficiency 默认 0。
         variant.add("locomotion", JsonParser.parseString("""
-                {"skim":{"max_force":500,"sprint_speed":30},"hover":{"max_force":500,"sprint_speed":30}}
+                {"hover":{"max_force":500,"sprint_speed":30}}
                 """));
         var booster = BodyPartType.CODEC.parse(JsonOps.INSTANCE, part).getOrThrow().locomotion("default");
         assertEquals(0, booster.mask());
-        assertTrue(booster.skim().isPresent());
         assertTrue(booster.hover().isPresent());
-        assertEquals(0f, booster.skim().get().skim().underwaterEfficiency());
         assertEquals(0f, booster.hover().get().hover().underwaterEfficiency());
     }
 }

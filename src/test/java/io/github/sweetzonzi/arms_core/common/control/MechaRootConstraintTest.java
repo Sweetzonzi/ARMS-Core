@@ -369,7 +369,7 @@ class MechaRootConstraintTest {
         var walk = new ArmsFrame.Mode(0, 2);
         var drive = new ArmsFrame.DriveMode(40, 2, 1, .5f);
         var slide = new ArmsFrame.Mode(40, 0);
-        var modes = new ArmsFrame.Locomotion(walk, drive, slide, java.util.List.of(), java.util.List.of(), 0);
+        var modes = new ArmsFrame.Locomotion(walk, drive, slide, java.util.List.of(), 0);
         var constraint = new MechaRootConstraint(controller, root, modes);
         var motor = assertInstanceOf(New6Dof.class, root.listJoints()[0]).getRotationMotor(1);
         root.setPhysicsRotation(new Quaternion(0, 1, 0, 0));

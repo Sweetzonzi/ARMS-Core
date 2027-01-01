@@ -19,7 +19,6 @@ import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaJumpAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaWalkingAttr;
-import io.github.sweetzonzi.arms_core.common.control.attr.SkimDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.presentation.MechaAnimPresenter;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
@@ -87,14 +86,9 @@ public class MechaCharacter extends PhysicsRigidBody {
     private float walkTerrainDelta;
     private final java.util.IdentityHashMap<Object, HoverDrive.PartState> hoverPartStates = new java.util.IdentityHashMap<>();
     private final java.util.ArrayList<HoverDrive.PartState> hoverStateScratch = new java.util.ArrayList<>();
-    private final java.util.ArrayList<SkimDriveAttr> skimAttrScratch = new java.util.ArrayList<>();
     private final java.util.ArrayList<HoverDriveAttr> hoverAttrScratch = new java.util.ArrayList<>();
     @Nullable
-    private SkimInput skimInput;
-    @Nullable
     private HoverDriveInput hoverDriveInput;
-    @Nullable
-    private GroundProbe.HoverSurface lastSkimSurface;
     private float lastHoverClearance = Float.NaN;
     private boolean lastHoverOnWater;
 
@@ -247,32 +241,12 @@ public class MechaCharacter extends PhysicsRigidBody {
         wheelInput = new WheelInput(assembly, forward, throttle, enabled, weights);
     }
 
-    /** 地效悬浮（{@code skim}）单步输入快照。 */
-    private record SkimInput(List<LocomotionAssembly.SkimPart> parts, double[] weights,
-                             boolean crouching, float maxRange, boolean overWater,
-                             boolean inWater, boolean hasUnderwaterLift) {}
-
-    /** 自由悬浮（{@code hover}）单步输入快照；{@code creativeBoost} 为真时叠加创造虚拟悬浮源。 */
+    /** 悬浮（{@code hover}）单步输入快照；{@code creativeBoost} 为真时叠加创造虚拟悬浮源。 */
     private record HoverDriveInput(List<LocomotionAssembly.HoverPart> parts, double[] weights,
                                    float maxProbeRange, boolean creativeBoost, boolean inWater) {}
 
     private static final double[] FALLBACK_JOG_WEIGHTS = {0.0, 1.0, 0.0};
     private static final double[] FALLBACK_SPRINT_WEIGHTS = {0.0, 0.0, 1.0};
-
-    void setSkimInput(List<LocomotionAssembly.SkimPart> parts, double[] weights,
-                      boolean crouching, float maxRange, boolean overWater) {
-        setSkimInput(parts, weights, crouching, maxRange, overWater, false, false);
-    }
-
-    void setSkimInput(List<LocomotionAssembly.SkimPart> parts, double[] weights,
-                      boolean crouching, float maxRange, boolean overWater,
-                      boolean inWater, boolean hasUnderwaterLift) {
-        driveInput = null;
-        wheelInput = null;
-        hoverDriveInput = null;
-        skimInput = new SkimInput(List.copyOf(parts), weights.clone(), crouching, maxRange,
-                overWater, inWater, hasUnderwaterLift);
-    }
 
     void setHoverDriveInput(List<LocomotionAssembly.HoverPart> parts, double[] weights,
                             float maxProbeRange, boolean creativeOverride) {
@@ -283,7 +257,6 @@ public class MechaCharacter extends PhysicsRigidBody {
                             float maxProbeRange, boolean creativeOverride, boolean inWater) {
         driveInput = null;
         wheelInput = null;
-        skimInput = null;
         hoverDriveInput = new HoverDriveInput(List.copyOf(parts), weights.clone(), maxProbeRange,
                 creativeOverride, inWater);
     }
@@ -303,7 +276,6 @@ public class MechaCharacter extends PhysicsRigidBody {
      */
     public void setDriveInput(List<LegDriveAttr> attrs, double[] weights) {
         wheelInput = null;
-        skimInput = null;
         hoverDriveInput = null;
         this.driveInput = new DriveInput(attrs, weights);
     }
@@ -312,7 +284,6 @@ public class MechaCharacter extends PhysicsRigidBody {
     /** 清空本步的行走、轮履与悬浮请求。 */
     public void clearDriveInput() {
         wheelInput = null;
-        skimInput = null;
         hoverDriveInput = null;
         this.driveInput = null;
     }
@@ -335,9 +306,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         invulnerable = false;
         driveInput = null;
         wheelInput = null;
-        skimInput = null;
         hoverDriveInput = null;
-        lastSkimSurface = null;
         lastHoverClearance = Float.NaN;
         lastHoverOnWater = false;
         hoverPartStates.clear();
@@ -583,7 +552,7 @@ public class MechaCharacter extends PhysicsRigidBody {
 
     /** 闪避需要实际承重。逻辑接地的漏检容差和起跳宽限都不能提供水平蹬地冲量。 */
     boolean canDodge() {
-        return isSupported() && riding == null && lastSkimSurface == null && pushOff.dodgeImpulse > 0f;
+        return isSupported() && riding == null && pushOff.dodgeImpulse > 0f;
     }
 
     void requestDodgeImpulse(WorldDirection direction) {
@@ -627,7 +596,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         if (!bottomInitialized) {
             controllerBottomY = center.y - controllerHalfHeight;
             bottomInitialized = true;
-        } else if (supported && lastSkimSurface == null) {
+        } else if (supported) {
             controllerBottomY = groundY;
         } else if (hasMotionBaseline) {
             controllerBottomY += comNow.y - comStart.y;
@@ -725,7 +694,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         }
         boolean stepping = mode == LocomotionMode.WALK;
         boolean enabled = active && supported && deckSupport == null && Float.isFinite(smoothGroundY)
-                && mode.isGroundMode() && mode != LocomotionMode.SKIM
+                && mode.isGroundMode()
                 && gait != Gait.DODGE && !jumpHeld && !isBoosting();
         var intent = moveIntent;
         legFrame.driftWithoutSteps = stepping && assembly.driftWithoutSteps(gait, overspeed);
@@ -801,13 +770,11 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean active = state == ControllerState.ACTIVE;
         boolean driving = mode == LocomotionMode.DRIVE;
         sliding = mode == LocomotionMode.SLIDE;
-        boolean skimming = mode == LocomotionMode.SKIM;
         boolean hovering = mode == LocomotionMode.HOVER;
         boolean flying = mode == LocomotionMode.FLIGHT;
-        if (!skimming && !hovering && !hoverPartStates.isEmpty()) {
+        if (!hovering && !hoverPartStates.isEmpty()) {
             hoverPartStates.clear();
         }
-        lastSkimSurface = null;
         lastHoverClearance = Float.NaN;
         lastHoverOnWater = false;
         this.riding = riding;
@@ -840,7 +807,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                 && controllerBottomY >= rootY && initialRootHeight > GroundProbe.EPSILON;
         if (rebaseSole) controllerBottomY = rootY - initialRootHeight;
         center.y = controllerBottomY + controllerHalfHeight;
-        boolean adapt = active && riding == null && !hovering && !skimming && !flying;
+        boolean adapt = active && riding == null && !hovering && !flying;
         float stepHeight = controlAttr.stepHeight(mode);
         List<WheelDrive.Leg> wheels = active && driving && canDrive && wheelInput != null
                 ? wheelInput.assembly.poweredWheels(comStart, wheelInput.forward) : List.of();
@@ -853,16 +820,9 @@ public class MechaCharacter extends PhysicsRigidBody {
             stepRim = null;
             lowerTreadY = Float.NaN;
         }
-        boolean activeSkim = active && skimming && canDrive && riding == null
-                && skimInput != null && !skimInput.parts().isEmpty() && skimInput.maxRange() > 0f
-                && (!skimInput.inWater() || skimInput.hasUnderwaterLift());
-        if (activeSkim) {
-            updateSkimGround(motion, skimInput);
-        } else {
-            // 冲坡期间继续核实脚下几何，让下一阶能够接住轮子。几何命中不授予超行程的轮子牵引。
-            updateGround(dt, motion, canSupport, supported || trackingDriveStep(),
-                    adapt ? Math.min(rootY, center.y) : controllerBottomY, rebaseSole);
-        }
+        // 冲坡期间继续核实脚下几何，让下一阶能够接住轮子。几何命中不授予超行程的轮子牵引。
+        updateGround(dt, motion, canSupport, supported || trackingDriveStep(),
+                adapt ? Math.min(rootY, center.y) : controllerBottomY, rebaseSole);
         if (trackingDriveStep()) updateDriveContact(rootY);
         landingSpeed = !wasGrounded && supported
                 ? Math.max(0f, deckVelocity.dot(groundNormal) - velocity.dot(groundNormal)) : 0f;
@@ -875,7 +835,7 @@ public class MechaCharacter extends PhysicsRigidBody {
         boolean legDodge = active && dodgeRequest.present() && (thrusters == null || canDodge());
         if (legDodge) updateDodge(motion);
         boolean handleJump = active && !dodgeRequest.present() && !hovering && !flying;
-        boolean launched = handleJump && updateJump(dt, motion, !skimming && canDrive && riding == null);
+        boolean launched = handleJump && updateJump(dt, motion, canDrive && riding == null);
         if (thrusters != null && !flying) {
             var intent = moveIntent;
             if (driving && wheelInput != null) {
@@ -909,14 +869,11 @@ public class MechaCharacter extends PhysicsRigidBody {
                 case SLIDE -> {
                     if (supported && !isBoosting() && riding == null) updateSlide(dt, motion);
                 }
-                case SKIM -> {
-                    if (canDrive && riding == null) updateSkim(dt, motion, launched);
-                }
                 case HOVER -> {
                     if (canDrive && riding == null) updateHover(dt, motion);
                 }
             }
-            if (hovering || flying || skimming || !supported && !trackingDriveStep()) blockLowWall(motion, dt);
+            if (hovering || flying || !supported && !trackingDriveStep()) blockLowWall(motion, dt);
         }
 
         if (adapt && (supported || trackingDriveStep()) && deckSupport == null) {
@@ -947,8 +904,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                 || (!idleFeet && followingSteps) || trackingDriveStep()) {
             legFrame.height.begin();
         }
-        boolean skimFloating = skimming && lastSkimSurface != null && lastSkimSurface.clearance() > GroundProbe.EPSILON;
-        if (active && supported && !skimFloating) {
+        if (active && supported) {
             // 轮子伸出时可以继续伸腿。收腿动画须等重新压实后再降低承重站高，避免挤占行程。
             float actualRootHeight = root.getPhysicsLocation(tmp1).y - smoothGroundY;
             float natural = getPoseRootHeight();
@@ -1559,101 +1515,11 @@ public class MechaCharacter extends PhysicsRigidBody {
         motion.velocity(velocity);
     }
 
-    /** 地效悬浮期间的广义支撑探测：窗口放宽至最大地效高度；浸入水中时忽略水面、仅探测水底实体面。 */
-    private void updateSkimGround(AssemblyMotion motion, SkimInput input) {
-        boolean includeWater = !input.inWater() && input.overWater();
-        var surface = groundProbe.probeHoverSurface(space, physicsLevel, this, motion,
-                center, controllerBottomY, input.maxRange(), includeWater, riding);
-        lastSkimSurface = surface;
-        lastHoverClearance = surface != null ? surface.clearance() : Float.NaN;
-        lastHoverOnWater = surface != null && surface.water();
-        if (surface != null) {
-            supported = true;
-            grounded = true;
-            missedSteps = 0;
-            groundY = surface.surfaceY();
-            smoothGroundY = surface.surfaceY();
-            groundNormal.set(surface.normal());
-            deckSupport = surface.deck();
-            deckVelocity.set(surface.deckVelocity());
-            if (controllerBottomY < surface.surfaceY()) {
-                controllerBottomY = surface.surfaceY();
-            }
-        } else {
-            releaseSupport();
-        }
-    }
-
-    /** 地效悬浮（{@code skim}）物理步：逐件斜距地效托举 + 水平力速曲线与推力偏转。 */
-    private void updateSkim(float dt, AssemblyMotion motion, boolean launched) {
-        var input = skimInput;
-        if (input == null || input.parts().isEmpty()) return;
-        double fwdX = -Math.sin(bodyYaw);
-        double fwdZ = Math.cos(bodyYaw);
-        double rightX = -Math.cos(bodyYaw);
-        double rightZ = -Math.sin(bodyYaw);
-
-        double relVx = velocity.x - deckVelocity.x;
-        double relVz = velocity.z - deckVelocity.z;
-        double relVy = velocity.y - deckVelocity.y;
-        double velFwd = relVx * fwdX + relVz * fwdZ;
-        double velRight = relVx * rightX + relVz * rightZ;
-        var intent = moveIntent;
-        double dirFwd = intent.x() * fwdX + intent.z() * fwdZ;
-        double dirRight = intent.x() * rightX + intent.z() * rightZ;
-
-        var surface = lastSkimSurface;
-        boolean inWater = input.inWater();
-        double clearance = surface != null ? surface.clearance() : Double.NaN;
-        boolean onWater = surface != null && surface.water();
-        double normFwd = surface != null ? surface.normal().x * fwdX + surface.normal().z * fwdZ : 0.0;
-        double normRight = surface != null ? surface.normal().x * rightX + surface.normal().z * rightZ : 0.0;
-        double normUp = surface != null ? surface.normal().y : 1.0;
-
-        skimAttrScratch.clear();
-        hoverStateScratch.clear();
-        var parts = input.parts();
-        for (int i = 0; i < parts.size(); i++) {
-            var part = parts.get(i);
-            var attr = part.attr();
-            skimAttrScratch.add(attr);
-            Object key = part.part() != null ? part.part() : attr;
-            var prev = hoverPartStates.getOrDefault(key, HoverDrive.PartState.ZERO);
-            double measuredDist = Double.NaN;
-            if (surface != null && attr.providesLift() && attr.efficiency(inWater) > 0.0
-                    && attr.horizontal().maxTiltAngle() > 0f) {
-                double theta = Math.hypot(prev.tiltPitchDeg(), prev.tiltRollDeg());
-                if (theta > 0.5) {
-                    measuredDist = probePartPlumeDistance(prev.tiltPitchDeg(), prev.tiltRollDeg(),
-                            fwdX, fwdZ, rightX, rightZ, attr.maxHeight(), !inWater && attr.overWater(), motion);
-                }
-            }
-            hoverStateScratch.add(new HoverDrive.PartState(prev.tiltPitchDeg(), prev.tiltRollDeg(), measuredDist));
-        }
-
-        var result = HoverDrive.evaluateSkim(
-                skimAttrScratch, hoverStateScratch, input.weights(),
-                intent.present(), dirFwd, dirRight, input.crouching(),
-                velFwd, velRight, relVy,
-                clearance, onWater, inWater, normFwd, normRight, normUp,
-                mass, gravity, dt
-        );
-
-        double fy = (launched || isBoosting()) ? Math.max(0.0, result.forceUp()) : result.forceUp();
-        double fx = result.forceFwd() * fwdX + result.forceRight() * rightX;
-        double fz = result.forceFwd() * fwdZ + result.forceRight() * rightZ;
-        applyHoverForce(fx, fy, fz, dt, motion);
-
-        var outs = result.parts();
-        for (int i = 0; i < parts.size() && i < outs.size(); i++) {
-            var out = outs.get(i);
-            Object key = parts.get(i).part() != null ? parts.get(i).part() : parts.get(i).attr();
-            hoverPartStates.put(key,
-                    new HoverDrive.PartState(out.nextTiltPitchDeg(), out.nextTiltRollDeg()));
-        }
-    }
-
-    /** 整机连通成员共享速度增量，保留关节相对运动与角动量。创造与部件悬浮统一复用 {@link HoverDrive#evaluateHover}。 */
+    /**
+     * 物理线程按部件计算悬浮合力，连通成员共享速度增量，保留关节相对运动与角动量。
+     * @param dt 本步时长（s），正数
+     * @param motion 本步连通装配体的质量与运动状态
+     */
     private void updateHover(float dt, AssemblyMotion motion) {
         var input = hoverDriveInput;
         List<LocomotionAssembly.HoverPart> parts = input != null ? input.parts() : List.of();
@@ -1680,7 +1546,6 @@ public class MechaCharacter extends PhysicsRigidBody {
                 : null;
         lastHoverClearance = surface != null ? surface.clearance() : Float.NaN;
         lastHoverOnWater = surface != null && surface.water();
-        double clearance = surface != null ? surface.clearance() : Double.NaN;
         double normFwd = surface != null ? surface.normal().x * fwdX + surface.normal().z * fwdZ : 0.0;
         double normRight = surface != null ? surface.normal().x * rightX + surface.normal().z * rightZ : 0.0;
         double normUp = surface != null ? surface.normal().y : 1.0;
@@ -1694,12 +1559,12 @@ public class MechaCharacter extends PhysicsRigidBody {
             Object key = part.part() != null ? part.part() : attr;
             var prev = hoverPartStates.getOrDefault(key, HoverDrive.PartState.ZERO);
             double measuredDist = Double.NaN;
-            if (surface != null && attr.efficiency(inWater) > 0.0
-                    && attr.groundEffectForce() > 0f && attr.horizontal().maxTiltAngle() > 0f) {
+            if (surface != null && attr.allowsGroundEffect(lastHoverOnWater, inWater)
+                    && attr.horizontal().maxTiltAngle() > 0f) {
                 double theta = Math.hypot(prev.tiltPitchDeg(), prev.tiltRollDeg());
                 if (theta > 0.5) {
                     measuredDist = probePartPlumeDistance(prev.tiltPitchDeg(), prev.tiltRollDeg(),
-                            fwdX, fwdZ, rightX, rightZ, attr.groundEffectHeight(), !inWater, motion);
+                            fwdX, fwdZ, rightX, rightZ, attr.groundEffectHeight(), !inWater && attr.overWater(), motion);
                 }
             }
             hoverStateScratch.add(new HoverDrive.PartState(prev.tiltPitchDeg(), prev.tiltRollDeg(), measuredDist));
@@ -1713,7 +1578,7 @@ public class MechaCharacter extends PhysicsRigidBody {
                 hoverAttrScratch, hoverStateScratch, weights,
                 intent.present(), dirFwd, dirRight, hoverLift,
                 velFwd, velRight, velocity.y,
-                center.y, clearance, inWater, normFwd, normRight, normUp,
+                center.y, lastHoverClearance, lastHoverOnWater, inWater, normFwd, normRight, normUp,
                 mass, gravity, dt
         );
 

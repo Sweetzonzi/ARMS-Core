@@ -530,30 +530,25 @@ class MechaPresentationGraphsTest {
     // 图与映射表的一致性
     // ==========================================
 
-    /**
-     * 每个活跃态都必须有动画映射、且恰好一个进入动作；待命态必须没有进入动作。
-     * <p>
-     * 这条挡住的是「节点名与映射表的键写岔了」——那种错不会报任何异常，只是该姿态没有动画。
-     */
     @Test
-    void skimSelectsGroundStatesCoastAndAirborneFall() {
+    void slideSelectsGroundStatesCoastAndAirborneFall() {
         MultiAnimStateMachine stand = start(MechaPresentationGraphs.STAND);
         MultiAnimStateMachine air = newMachine(MechaPresentationGraphs.AIR);
-        variables.set(LOCOMOTION_MODE, LocomotionMode.SKIM);
+        variables.set(LOCOMOTION_MODE, LocomotionMode.SLIDE);
 
         setPosture(Posture.STAND);
         setGait(Gait.IDLE);
         stand.progress(DT);
-        assertEquals("skim_idle", nodeOf(stand));
+        assertEquals("slide_idle", nodeOf(stand));
 
         setGait(Gait.SPRINT);
         stand.progress(DT);
-        assertEquals("skim_sprint", nodeOf(stand));
+        assertEquals("slide_sprint", nodeOf(stand));
 
         setGait(Gait.DRIFT);
         stand.progress(DT);
-        assertEquals("skim_coast", nodeOf(stand));
-        assertEquals("skim_idle", MechaAnimPreset.animationOf(Posture.STAND, "skim_coast"));
+        assertEquals("slide_coast", nodeOf(stand));
+        assertEquals("slide_run", MechaAnimPreset.animationOf(Posture.STAND, "slide_coast"));
 
         setPosture(Posture.AIR);
         setVertical(Vertical.FALL);
@@ -563,6 +558,11 @@ class MechaPresentationGraphsTest {
         assertEquals("fall", nodeOf(air));
     }
 
+    /**
+     * 每个活跃态都必须有动画映射、且恰好一个进入动作；待命态必须没有进入动作。
+     * <p>
+     * 这条挡住的是「节点名与映射表的键写岔了」——那种错不会报任何异常，只是该姿态没有动画。
+     */
     @Test
     void everyActiveNodeHasAnAnimationMappingAndExactlyOneEntryAction() {
         assertAnimated(MechaPresentationGraphs.STAND, Posture.STAND);

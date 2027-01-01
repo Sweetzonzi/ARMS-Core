@@ -49,7 +49,7 @@ class ArmsFrameTest {
     void transitionsKeepRepeatedTargetsAndRejectUnusableEdges() {
         var json = JsonParser.parseString("""
                 {"walk":{"transitions":[{"drive":"event.sprint"},{"drive":"q.ground_speed > 2"}]},
-                 "skim":{"transitions":[{"hover":"event.launch"}]},
+                 "slide":{"transitions":[{"hover":"event.launch"}]},
                  "hover":{"transitions":[{"walk":"q.is_on_ground"}]}}
                 """);
         var codec = ArmsFrame.Locomotion.CODEC;
@@ -101,7 +101,7 @@ class ArmsFrameTest {
         var decoded = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
         assertEquals(4, decoded.connections().size());
 
-        // 旧字段剥离：解码忽略且重编码不再写出
+        // 解码忽略 core_height_offset，编码结果中也应没有该字段。
         json.addProperty("core_height_offset", -0.25f);
         var offsetFrame = ArmsFrame.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
         assertEquals(decoded, offsetFrame);

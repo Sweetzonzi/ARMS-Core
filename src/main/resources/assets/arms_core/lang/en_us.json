@@ -4,7 +4,6 @@
   "controls.arms_core.walk": "Walk",
   "controls.arms_core.drive": "Drive",
   "controls.arms_core.slide": "Slide",
-  "controls.arms_core.skim": "Skim",
   "controls.arms_core.flight": "Flight",
   "controls.arms_core.flight_hint": "Steer with the camera under thrust. View facing also steers while coasting.",
   "controls.arms_core.hover": "Hover",

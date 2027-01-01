@@ -86,7 +86,7 @@ class MechaViewInputTest {
 
     @Test
     void thirdPersonOnlyFollowsTheEyeRayWhileAimingByDefault() {
-        for (var mode : List.of(LocomotionMode.WALK, LocomotionMode.SKIM, LocomotionMode.HOVER)) {
+        for (var mode : List.of(LocomotionMode.WALK, LocomotionMode.SLIDE, LocomotionMode.HOVER)) {
             var normal = ControlProfile.defaults(mode, CombatPose.READY);
             assertEquals(normal, ControlProfile.defaults(mode, CombatPose.HIP));
             assertEquals(WorldDirection.NONE, normal.requestedFacing(false, CAMERA, BODY, LOOK));

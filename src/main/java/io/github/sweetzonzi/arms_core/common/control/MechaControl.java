@@ -691,9 +691,6 @@ public class MechaControl {
         float halfHeight = attr.height() * 0.5f;
         var supportMode = !mode.isGroundMode()
                 ? variables.get(RETURN_MODE).groundFallback(variables.get(LOCOMOTION_MODES)) : mode;
-        // skim 高度基准与倾转表现动画解耦，始终采用直立根旋转求底面参考偏移。
-        var supportRotation = supportMode == LocomotionMode.SKIM
-                ? com.jme3.math.Quaternion.IDENTITY : pose.getRotation();
         // WALK 直立由 FootGaitCoordinator 接管双腿时（含原地转身及淡出过渡），使用加载期 idle 站高基准，
         // 避免 turn_left/turn_right 自带的屈膝帧与 Root 蹲伏位移拖低骨盆；跨阶落差继续由 LegHeight 协调。
         boolean standingIk = body.isIdleFeet();
@@ -702,7 +699,7 @@ public class MechaControl {
             pose.getTranslation().zero();
         }
         if (!Float.isFinite(offset)) {
-            offset = locomotion.supportOffsetY(supportMode, supportRotation, halfHeight, basePose);
+            offset = locomotion.supportOffsetY(supportMode, pose.getRotation(), halfHeight, basePose);
         }
         boolean canSupport = Float.isFinite(offset) || !locomotion.requiresFootShape();
         float rawOffset;
@@ -1243,26 +1240,6 @@ public class MechaControl {
             driveWeights = GearResponse.step(driveWeights,
                     GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU), target);
             body.setHoverDriveInput(hoverParts, driveWeights, locomotion.maxHoverProbeRange(), creativeFlight, inWater);
-            return;
-        }
-        if (mode == LocomotionMode.SKIM) {
-            var skimParts = locomotion.skimParts();
-            if (skimParts.isEmpty()) {
-                driveWeights = null;
-                body.clearDriveInput();
-                return;
-            }
-            if (driveWeights == null) {
-                driveWeights = GearResponse.zeroWeights();
-            }
-            int target = GearResponse.GEARS.indexOf(getCurrentGait());
-            if (target >= 0) {
-                driveWeights = GearResponse.step(driveWeights,
-                        GearResponse.alpha(dt, MechaWalkingAttr.RESPONSE_TAU), target);
-            }
-            boolean crouching = variables.get(POSTURE) == Posture.CROUCH || body.isOnGround() && variables.get(TRY_CROUCH);
-            body.setSkimInput(skimParts, driveWeights, crouching, locomotion.maxSkimHeight(),
-                    locomotion.hasSkimOverWater(), inWater, locomotion.hasUnderwaterSkimLift());
             return;
         }
         boolean driving = mode == LocomotionMode.DRIVE;

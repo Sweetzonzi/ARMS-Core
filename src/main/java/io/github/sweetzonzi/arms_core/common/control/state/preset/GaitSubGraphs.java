@@ -81,7 +81,7 @@ public final class GaitSubGraphs {
         return switch (mode) {
             case WALK -> v.get(WALK_GEARS);
             case DRIVE -> v.get(DRIVE_GEARS);
-            case SLIDE, SKIM, HOVER, FLIGHT -> Gait.ALL_GEARS;
+            case SLIDE, HOVER, FLIGHT -> Gait.ALL_GEARS;
         };
     }
 

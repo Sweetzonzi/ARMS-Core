@@ -27,19 +27,19 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
     void automaticEdgesReadCurrentPhysicsStepAndCannotChainOrGrantCapabilities() {
         configureModes("""
                 {"walk":{"transitions":[{"drive":"event.test"},{"hover":"q.is_in_water"},
-                                        {"skim":"q.is_posture('water') && q.ground_speed > 1"}]},
-                 "skim":{"transitions":[{"drive":"event.test"},{"walk":"!q.is_in_water"}]}}
+                                        {"slide":"q.is_posture('water') && q.ground_speed > 1"}]},
+                 "slide":{"transitions":[{"drive":"event.test"},{"walk":"!q.is_in_water"}]}}
                 """);
-        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.SKIM.bit() | LocomotionMode.DRIVE.bit());
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.SLIDE.bit() | LocomotionMode.DRIVE.bit());
         setEnvironment(true, true, false);
         machine.progress(TEST_DT);
         assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
         setMovement(false, false, false, 2);
         machine.broadcastEvent("test");
         machine.progress(TEST_DT);
-        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
         machine.progress(TEST_DT);
-        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
         setEnvironment(true, false, false);
         machine.progress(TEST_DT);
         assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
@@ -48,11 +48,11 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
     @Test
     void manualChoiceAndForcedFallbackWinAndIgnoredDodgeCannotSwitch() {
         configureModes("""
-                {"walk":{"transitions":[{"skim":"event.sprint"}]},
-                 "drive":{"transitions":[{"skim":"event.dodge"}]}}
+                {"walk":{"transitions":[{"slide":"event.sprint"}]},
+                 "drive":{"transitions":[{"slide":"event.dodge"}]}}
                 """);
         int both = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
-        variables.set(LOCOMOTION_MODES, both | LocomotionMode.SKIM.bit());
+        variables.set(LOCOMOTION_MODES, both | LocomotionMode.SLIDE.bit());
         variables.set(EVENT_TOGGLE_DRIVE, true);
         machine.broadcastEvent("sprint");
         machine.progress(TEST_DT);
@@ -65,7 +65,7 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
         assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
         progress(20);
         assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
-        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.SKIM.bit());
+        variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.SLIDE.bit());
         machine.broadcastEvent("dodge");
         machine.progress(TEST_DT);
         assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
@@ -74,7 +74,7 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
     @Test
     void airborneSwitchUsesOnlyTheTargetModeGearSetAndPreservesJumpState() {
         variables.set(LOCOMOTION_MODES, LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit()
-                | LocomotionMode.SKIM.bit() | LocomotionMode.HOVER.bit());
+                | LocomotionMode.SLIDE.bit() | LocomotionMode.HOVER.bit());
         variables.set(WALK_GEARS, Gait.CREEP.bit());
         variables.set(DRIVE_GEARS, Gait.JOG.bit());
         enterPosture(Posture.AIR);
@@ -89,7 +89,7 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
         assertState(Posture.AIR, Gait.JOG, Vertical.JUMP_BOOST);
         machine.progress(TEST_DT);
         variables.set(EVENT_TOGGLE_DRIVE, false);
-        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
         assertState(Posture.AIR, Gait.SPRINT, Vertical.JUMP_BOOST);
 
         variables.set(EVENT_TOGGLE_FLY, true);
@@ -189,41 +189,41 @@ class MechaLogicStateMachineTest extends LogicStateMachineTestSupport {
     }
 
     @Test
-    void groundToggleCyclesWalkDriveAndSkimAndHoverReturnsToSkim() {
+    void groundToggleCyclesWalkDriveAndSlideAndHoverReturnsToSlide() {
         int all = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit()
-                | LocomotionMode.SKIM.bit() | LocomotionMode.HOVER.bit();
+                | LocomotionMode.SLIDE.bit() | LocomotionMode.HOVER.bit();
         variables.set(LOCOMOTION_MODES, all);
         assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
 
-        // WALK -> DRIVE -> SKIM -> WALK 循环
+        // WALK -> DRIVE -> SLIDE -> WALK 循环
         variables.set(EVENT_TOGGLE_DRIVE, true);
         machine.progress(TEST_DT);
         assertEquals(LocomotionMode.DRIVE, variables.get(LOCOMOTION_MODE));
         machine.progress(TEST_DT);
-        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
         variables.set(EVENT_TOGGLE_DRIVE, false);
 
-        // 从 SKIM 起飞进入 HOVER，降落后回到 SKIM
+        // 从 SLIDE 起飞进入 HOVER，降落后回到 SLIDE
         variables.set(EVENT_TOGGLE_FLY, true);
         machine.progress(TEST_DT);
         assertEquals(LocomotionMode.HOVER, variables.get(LOCOMOTION_MODE));
-        assertEquals(LocomotionMode.SKIM, variables.get(RETURN_MODE));
+        assertEquals(LocomotionMode.SLIDE, variables.get(RETURN_MODE));
         variables.set(EVENT_TOGGLE_FLY, false);
         variables.set(HOVER_LANDED, true);
         machine.progress(TEST_DT);
         variables.set(HOVER_LANDED, false);
-        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
 
-        // SKIM -> WALK
+        // SLIDE -> WALK
         variables.set(EVENT_TOGGLE_DRIVE, true);
         machine.progress(TEST_DT);
         assertEquals(LocomotionMode.WALK, variables.get(LOCOMOTION_MODE));
         variables.set(EVENT_TOGGLE_DRIVE, false);
 
-        // 仅剩 SKIM 时自动降级回 SKIM
-        variables.set(LOCOMOTION_MODES, LocomotionMode.SKIM.bit());
+        // 仅剩 SLIDE 时自动降级回 SLIDE
+        variables.set(LOCOMOTION_MODES, LocomotionMode.SLIDE.bit());
         machine.progress(TEST_DT);
-        assertEquals(LocomotionMode.SKIM, variables.get(LOCOMOTION_MODE));
+        assertEquals(LocomotionMode.SLIDE, variables.get(LOCOMOTION_MODE));
     }
 
     @Test

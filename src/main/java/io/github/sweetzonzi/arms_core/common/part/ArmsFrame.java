@@ -212,7 +212,7 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
      * @param heavyLandSpeed 触发重落地音效的最小相对法向速度（m/s），只影响音效
      */
     public record Locomotion(Mode walk, DriveMode drive, Mode slide,
-                             List<StateTransition> skim, List<StateTransition> hover,
+                             List<StateTransition> hover,
                              float hoverDeploymentTime, Optional<Flight> flight, float descentAssistSpeed,
                              float heavyLandSpeed) {
         private static final float DEFAULT_DESCENT_SPEED = 4f;
@@ -222,7 +222,6 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
                 Mode.CODEC.optionalFieldOf("walk", Mode.DEFAULT).forGetter(Locomotion::walk),
                 DriveMode.CODEC.optionalFieldOf("drive", DriveMode.DEFAULT).forGetter(Locomotion::drive),
                 Mode.codec(LocomotionMode.SLIDE).optionalFieldOf("slide", Mode.DEFAULT).forGetter(Locomotion::slide),
-                TransitionCodec.forMode(LocomotionMode.SKIM).codec().optionalFieldOf("skim", List.of()).forGetter(Locomotion::skim),
                 TransitionCodec.forMode(LocomotionMode.HOVER).codec().optionalFieldOf("hover", List.of()).forGetter(Locomotion::hover),
                 Codec.floatRange(0f, Float.MAX_VALUE).optionalFieldOf("hover_deployment_time", 0f)
                         .forGetter(Locomotion::hoverDeploymentTime),
@@ -238,22 +237,21 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
          * @param walk 步行模式配置
          * @param drive 轮驱模式配置
          * @param slide 滑行模式配置
-         * @param skim 地效滑行的可用转移
          * @param hover 悬浮的可用转移
          * @param hoverDeploymentTime 悬浮展开时间（秒）
          */
-        public Locomotion(Mode walk, DriveMode drive, Mode slide, List<StateTransition> skim,
+        public Locomotion(Mode walk, DriveMode drive, Mode slide,
                           List<StateTransition> hover, float hoverDeploymentTime) {
-            this(walk, drive, slide, skim, hover, hoverDeploymentTime, Optional.empty(), DEFAULT_DESCENT_SPEED,
+            this(walk, drive, slide, hover, hoverDeploymentTime, Optional.empty(), DEFAULT_DESCENT_SPEED,
                     DEFAULT_HEAVY_LAND_SPEED);
         }
 
-        public Locomotion(Mode walk, DriveMode drive, List<StateTransition> skim, List<StateTransition> hover) {
-            this(walk, drive, Mode.DEFAULT, skim, hover, 0f);
+        public Locomotion(Mode walk, DriveMode drive, List<StateTransition> hover) {
+            this(walk, drive, Mode.DEFAULT, hover, 0f);
         }
 
         public Locomotion(Mode walk, DriveMode drive) {
-            this(walk, drive, List.of(), List.of());
+            this(walk, drive, List.of());
         }
 
         public Locomotion(Mode walk, Mode drive) {
@@ -266,7 +264,6 @@ public record ArmsFrame(String core, Map<String, Member> parts, List<Connection>
             java.util.Objects.requireNonNull(walk, "walk");
             java.util.Objects.requireNonNull(drive, "drive");
             java.util.Objects.requireNonNull(slide, "slide");
-            skim = List.copyOf(skim);
             hover = List.copyOf(hover);
         }
     }

@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class LocomotionAssemblyTest {
     @Test
@@ -27,12 +29,23 @@ class LocomotionAssemblyTest {
     }
 
     @Test
+    void groundCycleAndFallbackSkipReservedCapabilityBit() {
+        assertEquals(List.of(LocomotionMode.WALK, LocomotionMode.DRIVE, LocomotionMode.SLIDE), LocomotionMode.GROUND_MODES);
+        for (var mode : LocomotionMode.values()) assertFalse(mode.availableIn(8));
+        assertEquals(4, LocomotionMode.HOVER.bit());
+        assertEquals(16, LocomotionMode.SLIDE.bit());
+        assertEquals(32, LocomotionMode.FLIGHT.bit());
+        assertNull(LocomotionMode.WALK.nextGroundMode(8 | LocomotionMode.HOVER.bit()));
+        assertEquals(LocomotionMode.SLIDE, LocomotionMode.HOVER.groundFallback(8 | LocomotionMode.SLIDE.bit()));
+    }
+
+    @Test
     void unboundAssemblyHasNoGroundDriveAndLeavesHoverGearsIndependent() {
         var assembly = new LocomotionAssembly();
         assertEquals(0, assembly.refresh());
         assertEquals(0, assembly.gaitMask(LocomotionMode.WALK));
         assertEquals(0, assembly.gaitMask(LocomotionMode.DRIVE));
-        assertEquals(Gait.ALL_GEARS, assembly.gaitMask(LocomotionMode.SKIM));
+        assertEquals(Gait.ALL_GEARS, assembly.gaitMask(LocomotionMode.SLIDE));
         assertEquals(Gait.ALL_GEARS, assembly.gaitMask(LocomotionMode.HOVER));
     }
 

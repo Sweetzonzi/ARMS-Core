@@ -28,14 +28,14 @@ public final class LocomotionLogicGraph {
 
     public static StateMachineGraph forFrame(ArmsFrame.Locomotion config) {
         return config.walk().transitions().isEmpty() && config.drive().transitions().isEmpty()
-                && config.slide().transitions().isEmpty() && config.skim().isEmpty() && config.hover().isEmpty()
+                && config.slide().transitions().isEmpty() && config.hover().isEmpty()
                 && config.flight().isEmpty() ? GRAPH : build(config);
     }
 
     private static StateMachineGraph build(ArmsFrame.Locomotion config) {
         return new StateMachineGraph(ground(WALK, config.walk().transitions()),
                 List.of(ground(DRIVE, config.drive().transitions()), ground(SLIDE, config.slide().transitions()),
-                        ground(SKIM, config.skim()), air(HOVER, config.hover()),
+                        air(HOVER, config.hover()),
                         air(FLIGHT, config.flight().map(ArmsFrame.Flight::transitions).orElse(List.of()))));
     }
 

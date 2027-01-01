@@ -8,6 +8,7 @@ import com.jme3.bullet.collision.shapes.CollisionShape;
 import com.jme3.math.Vector3f;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
+import io.github.sweetzonzi.arms_core.common.control.attr.LocomotionAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaBodyPreset;
 import io.github.sweetzonzi.arms_core.common.control.state.MechaStateVariableKeys;
@@ -244,7 +245,7 @@ class MechaControlTest {
     @Test
     void walkRequestChoosesFirstAvailableTargetEvenWhenBothModesCanCreep() {
         var config = ArmsFrame.Locomotion.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString("""
-                {"walk":{"transitions":[{"skim":"event.walk"},{"drive":"event.walk"}]},
+                {"walk":{"transitions":[{"slide":"event.walk"},{"drive":"event.walk"}]},
                  "drive":{"transitions":[{"walk":"event.walk"}]}}
                 """)).getOrThrow();
         available = LocomotionMode.WALK.bit() | LocomotionMode.DRIVE.bit();
@@ -498,6 +499,31 @@ class MechaControlTest {
         control.applyConditionSnapshot(start.toBuilder().moveWorld(warp).build());
         control.beginPhysicsStep(.01f, true, ControllerState.ACTIVE);
         assertEquals(warp, kcc.getMoveIntent());
+    }
+
+    @Test
+    void groundEffectTakesOffFromContactAndLosesHoverWhenOnlyHorizontalBoostRemains() {
+        var codec = LocomotionAttr.FIELDS.codec();
+        var cushion = codec.parse(JsonOps.INSTANCE, JsonParser.parseString("""
+                {"locomotion":{"hover":{"ground_effect_force":2000,"ground_effect_height":2}}}
+                """)).getOrThrow();
+        var booster = codec.parse(JsonOps.INSTANCE, JsonParser.parseString("""
+                {"locomotion":{"hover":{"max_force":400}}}
+                """)).getOrThrow();
+        available |= cushion.mask() | booster.mask();
+        control.postEvent(MechaEvent.TOGGLE_FLY);
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.HOVER, control.getCurrentLocomotionMode());
+        assertEquals(1, kcc.getHoverLift());
+
+        kcc.groundForTest = kcc.supportedForTest = false;
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.HOVER, control.getCurrentLocomotionMode());
+        assertEquals(0, kcc.getHoverLift());
+
+        available = LocomotionMode.WALK.bit() | booster.mask();
+        control.frameLogic(DT);
+        assertEquals(LocomotionMode.WALK, control.getCurrentLocomotionMode());
     }
 
     @Test

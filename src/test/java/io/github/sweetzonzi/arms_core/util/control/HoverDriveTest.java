@@ -2,7 +2,6 @@ package io.github.sweetzonzi.arms_core.util.control;
 
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverHorizontalAttr;
-import io.github.sweetzonzi.arms_core.common.control.attr.SkimDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 import org.junit.jupiter.api.Test;
 
@@ -11,7 +10,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * {@link HoverDrive} 的纯物理判据：斜距地效、快慢混装、多件不同悬浮高度平衡、
+ * {@link HoverDrive} 的纯物理判据涵盖斜距地效、快慢混装、多件不同作用距离的升力叠加、
  * 推重比爬升与超重缓降、推力球偏转、升限平滑衰减与双端同源表现推算。
  */
 class HoverDriveTest {
@@ -56,58 +55,62 @@ class HoverDriveTest {
     }
 
     @Test
-    void skimSettlesAtNominalHoverHeightAndOverloadedCraftSagsSmoothly() {
-        var normalSkim = new SkimDriveAttr(1400f, 0.6f, 1.6f, true, 0f,
-                new HoverHorizontalAttr(300f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 0f));
-
-        double h = 0.2;
+    void pureGroundEffectCanClimbAndHoldNearGroundButCannotSupportAnOverloadedCraft() {
+        var cushion = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 1400f, 2f, 0f, HoverHorizontalAttr.DEFAULT_HOVER);
+        double h = 0.1;
         double vy = 0.0;
         for (int step = 0; step < 300; step++) {
-            var res = HoverDrive.evaluateSkim(List.of(normalSkim), List.of(), JOG,
-                    false, 0, 0, false, 0, 0, vy, h, false, 0, 0, 1, MASS, GRAVITY, DT);
-            assertTrue(res.supported());
+            var res = HoverDrive.evaluateHover(List.of(cushion), List.of(), JOG,
+                    false, 0, 0, step < 10 ? 1 : 0, 0, 0, vy, 64, h, 0, 0, 1, MASS, GRAVITY, DT);
             vy += (res.forceUp() / MASS - GRAVITY) * DT;
-            h = Math.max(0.0, h + vy * DT);
+            h += vy * DT;
         }
-        assertEquals(0.6, h, 0.03);
-
-        // 重载至 170 kg（mg ≈ 1668 N > 1400 N，且低于压缩满额 1.5 * 1400 = 2100 N）：自然下沉到更低平衡高。
+        assertTrue(h > 0.2 && h < 0.6, "松开升降后应浮在地效能承重的范围内，实际 h=" + h);
+        assertEquals(0.0, vy, 1e-6);
         double heavyMass = 170.0;
-        double heavyH = 0.6;
-        double heavyVy = 0.0;
-        for (int step = 0; step < 300; step++) {
-            var res = HoverDrive.evaluateSkim(List.of(normalSkim), List.of(), JOG,
-                    false, 0, 0, false, 0, 0, heavyVy, heavyH, false, 0, 0, 1, heavyMass, GRAVITY, DT);
-            heavyVy += (res.forceUp() / heavyMass - GRAVITY) * DT;
-            heavyH = Math.max(0.0, heavyH + heavyVy * DT);
+        for (double clearance : new double[]{0, h, 2, 3, Double.NaN}) {
+            var res = HoverDrive.evaluateHover(List.of(cushion), List.of(), JOG,
+                    false, 0, 0, 1, 0, 0, 0, 64, clearance, 0, 0, 1, heavyMass, GRAVITY, DT);
+            assertTrue(res.forceUp() < heavyMass * GRAVITY);
+            if (!(clearance < 2)) assertEquals(0.0, res.forceUp());
         }
-        assertTrue(heavyH > 0.05 && heavyH < 0.45, "重载应自然下沉而非停在标称高或砸地，实际 h=" + heavyH);
     }
 
     @Test
-    void multipleSkimPartsWithDifferentHeightsReachNaturalEquilibrium() {
-        var lowStrong = new SkimDriveAttr(1000f, 0.4f, 1.0f, true, 0f, HoverHorizontalAttr.DEFAULT_SKIM);
-        var highWeak = new SkimDriveAttr(350f, 1.2f, 2.0f, true, 0f, HoverHorizontalAttr.DEFAULT_SKIM);
-
-        // 高空弱浮游单独撑不住 70kg（686.7 N），整机从 1.1m 下沉到 0.4m 以下由两件合力平衡。
-        double h = 1.1;
-        double vy = 0.0;
-        for (int step = 0; step < 400; step++) {
-            var res = HoverDrive.evaluateSkim(List.of(lowStrong, highWeak), List.of(), JOG,
-                    false, 0, 0, false, 0, 0, vy, h, false, 0, 0, 1, MASS, GRAVITY, DT);
-            vy += (res.forceUp() / MASS - GRAVITY) * DT;
-            h = Math.max(0.0, h + vy * DT);
-        }
-        assertTrue(h > 0.25 && h < 0.55, "高低混装应由强力低件主导平衡，实际 h=" + h);
+    void partsWithDifferentGroundEffectHeightsLoseLiftIndependently() {
+        var low = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 1000f, 1f, 0f, HoverHorizontalAttr.DEFAULT_HOVER);
+        var high = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 350f, 2f, 0f, HoverHorizontalAttr.DEFAULT_HOVER);
+        var parts = List.of(low, high);
+        var near = HoverDrive.evaluateHover(parts, List.of(), JOG,
+                false, 0, 0, 1, 0, 0, 0, 64, 0.5, 0, 0, 1, MASS, GRAVITY, DT);
+        assertEquals(1000 * 0.25 + 350 * 0.5625, near.forceUp(), 1e-9);
+        var far = HoverDrive.evaluateHover(parts, List.of(), JOG,
+                false, 0, 0, 1, 0, 0, 0, 64, 1, 0, 0, 1, MASS, GRAVITY, DT);
+        assertEquals(0.0, far.parts().getFirst().forceUp());
+        assertEquals(350 * 0.25, far.forceUp(), 1e-9);
     }
 
     @Test
-    void skimOverWaterRespectsPerPartFlag() {
-        var nonWater = new SkimDriveAttr(1200f, 0.5f, 1.5f, false, 0f, HoverHorizontalAttr.DEFAULT_SKIM);
-        var res = HoverDrive.evaluateSkim(List.of(nonWater), List.of(), JOG,
-                false, 0, 0, false, 0, 0, 0, 0.4, true, 0, 0, 1, MASS, GRAVITY, DT);
-        assertFalse(res.supported());
-        assertEquals(0.0, res.forceUp(), 1e-9);
+    void waterSurfaceGatesOnlyGroundEffectPerPartForPhysicsAndPresentation() {
+        var land = new HoverDriveAttr(100f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 1200f, 2f, false, 0f, HoverHorizontalAttr.DEFAULT_HOVER);
+        var amphibious = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 800f, 2f, true, 0f, HoverHorizontalAttr.DEFAULT_HOVER);
+        var parts = List.of(land, amphibious);
+        var physical = HoverDrive.evaluateHover(parts, List.of(), JOG,
+                false, 0, 0, 1, 0, 0, 0, 64, 1, true, false, 0, 0, 1, MASS, GRAVITY, DT);
+        var visual = HoverDrive.estimatePresentation(parts, List.of(), 0, 0, 0, 0, 0, Gait.JOG,
+                64, 1, true, false, MASS, GRAVITY, DT);
+        for (var result : List.of(physical, visual)) {
+            assertEquals(100.0, result.parts().getFirst().forceUp(), 1e-9);
+            assertEquals(0.0, result.parts().getFirst().groundEffectRatio());
+            assertEquals(0.25, result.parts().getLast().groundEffectRatio());
+            assertEquals(300.0, result.forceUp(), 1e-9);
+            assertEquals(0.1, result.telemetry().groundEffectRatio(), 1e-9);
+        }
     }
 
     @Test
@@ -158,17 +161,18 @@ class HoverDriveTest {
 
     @Test
     void tiltedGroundEffectReducesVerticalLiftCapForTiltingPartOnly() {
-        var uprightSkirt = new SkimDriveAttr(600f, 0.5f, 1.5f, true, 0f,
+        var uprightSkirt = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 600f, 1.5f, true, 0f,
                 new HoverHorizontalAttr(0f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 0f));
-        var tiltingNozzle = new SkimDriveAttr(600f, 0.5f, 1.5f, true, 0f,
+        var tiltingNozzle = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 600f, 1.5f, true, 0f,
                 new HoverHorizontalAttr(0f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 30f));
 
-        // 喷口偏转 30°、直立裙甲保持 0°：裙甲地效保持在标称高 0.5m（= 1.0），喷口因斜距 0.5/cos30° > 0.5 进入衰减区而下降。
         var states = List.of(new HoverDrive.PartState(-30, 0), new HoverDrive.PartState(-30, 0));
-        var res = HoverDrive.evaluateSkim(List.of(uprightSkirt, tiltingNozzle), states, JOG,
-                false, 0, 0, false, 0, 0, 0, 0.5, false, 0, 0, 1, MASS, GRAVITY, DT);
-        assertEquals(1.0, res.parts().get(0).groundEffectRatio(), 1e-6);
-        assertEquals(HoverDrive.skimLiftScale(0.5 / Math.cos(Math.toRadians(30)), 0.5, 1.5),
+        var res = HoverDrive.evaluateHover(List.of(uprightSkirt, tiltingNozzle), states, JOG,
+                false, 0, 0, 1, 0, 0, 0, 64, 0.5, 0, 0, 1, MASS, GRAVITY, DT);
+        assertEquals(4.0 / 9.0, res.parts().get(0).groundEffectRatio(), 1e-6);
+        assertEquals(HoverDrive.groundEffectEnvelope(0.5 / Math.cos(Math.toRadians(30)), 1.5),
                 res.parts().get(1).groundEffectRatio(), 1e-6);
         assertTrue(res.parts().get(1).groundEffectRatio() < res.parts().get(0).groundEffectRatio());
     }
@@ -203,12 +207,12 @@ class HoverDriveTest {
 
     @Test
     void presentationEstimationProducesDistinctPerPartTiltAndThrustWithZeroInput() {
-        var uprightLift = HoverDrive.PresentationSpec.fromHover(new HoverDriveAttr(700f, 0f, 6f, 6f,
+        var uprightLift = new HoverDriveAttr(700f, 0f, 6f, 6f,
                 Float.POSITIVE_INFINITY, HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
-                new HoverHorizontalAttr(0f, 0f, 4f, 10f, 14f, Float.NaN, 0.8f, 0f)));
-        var tiltingRotor = HoverDrive.PresentationSpec.fromHover(new HoverDriveAttr(700f, 0f, 6f, 6f,
+                new HoverHorizontalAttr(0f, 0f, 4f, 10f, 14f, Float.NaN, 0.8f, 0f));
+        var tiltingRotor = new HoverDriveAttr(700f, 0f, 6f, 6f,
                 Float.POSITIVE_INFINITY, HoverDriveAttr.CeilingMode.ALTITUDE, 0f, 0f, 0f,
-                new HoverHorizontalAttr(0f, 0f, 4f, 14f, 24f, Float.NaN, 0.8f, 30f)));
+                new HoverHorizontalAttr(0f, 0f, 4f, 14f, 24f, Float.NaN, 0.8f, 30f));
 
         var est = HoverDrive.estimatePresentation(
                 List.of(uprightLift, tiltingRotor), List.of(),
@@ -229,44 +233,44 @@ class HoverDriveTest {
 
         // 常规空气推进器（underwater_efficiency = 0）在水下不产生任何升力、水平推力或反拖。
         var dryRes = HoverDrive.evaluateHover(List.of(airOnly), List.of(), JOG,
-                true, 1, 0, 1.0, 15, 0, 0, 64, 0.5, true, 0, 0, 1, MASS, GRAVITY, DT);
+                true, 1, 0, 1.0, 15, 0, 0, 64, 0.5, false, true, 0, 0, 1, MASS, GRAVITY, DT);
         assertEquals(0.0, dryRes.forceUp(), 1e-9);
         assertEquals(0.0, dryRes.forceFwd(), 1e-9);
         assertEquals(0.0, dryRes.parts().getFirst().thrustRatio(), 1e-9);
 
         // 两栖推进器（underwater_efficiency = 0.4）只折减推力与地效上限，目标速度保持 10 m/s（v=5 m/s 时出力为 75% 的折减上限）。
         var airRef = HoverDrive.evaluateHover(List.of(amphibious), List.of(), JOG,
-                true, 1, 0, 1.0, 5, 0, 0, 64, 1.0, false, 0, 0, 1, MASS, GRAVITY, DT);
+                true, 1, 0, 1.0, 5, 0, 0, 64, 1.0, false, false, 0, 0, 1, MASS, GRAVITY, DT);
         var waterRes = HoverDrive.evaluateHover(List.of(amphibious), List.of(), JOG,
-                true, 1, 0, 1.0, 5, 0, 0, 64, 1.0, true, 0, 0, 1, MASS, GRAVITY, DT);
+                true, 1, 0, 1.0, 5, 0, 0, 64, 1.0, false, true, 0, 0, 1, MASS, GRAVITY, DT);
         assertEquals(airRef.forceUp() * 0.4, waterRes.forceUp(), 1e-4);
         assertEquals(airRef.forceFwd() * 0.4, waterRes.forceFwd(), 1e-4);
     }
 
     @Test
-    void skimUnderwaterIgnoresWaterSurfaceAndUsesSolidSeabedByEfficiency() {
-        var airCushion = new SkimDriveAttr(1000f, 0.6f, 1.6f, true, 0f,
+    void underwaterGroundEffectIgnoresWaterSurfaceAndUsesSolidSeabedByEfficiency() {
+        var airCushion = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 1000f, 2f, true, 0f,
                 new HoverHorizontalAttr(400f, 0f, 3f, 10f, 18f, 300f, 0.3f, 10f));
-        var hydroSkim = new SkimDriveAttr(1000f, 0.6f, 1.6f, true, 0.5f,
+        var hydro = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 1000f, 2f, true, 0.5f,
                 new HoverHorizontalAttr(400f, 0f, 3f, 10f, 18f, 300f, 0.3f, 0f));
 
         // 常规气垫水下完全失效。
-        var airInWater = HoverDrive.evaluateSkim(List.of(airCushion), List.of(), JOG,
-                true, 1, 0, false, 0, 0, 0, 0.4, false, true, 0, 0, 1, MASS, GRAVITY, DT);
-        assertFalse(airInWater.supported());
+        var airInWater = HoverDrive.evaluateHover(List.of(airCushion), List.of(), JOG,
+                true, 1, 0, 1, 0, 0, 0, 64, 0.4, false, true, 0, 0, 1, MASS, GRAVITY, DT);
         assertEquals(0.0, airInWater.forceUp(), 1e-9);
         assertEquals(0.0, airInWater.forceFwd(), 1e-9);
 
         // 水下贴底机构：即使误传水面（onWater=true）也不把水面当支撑；面对水底实体（onWater=false）按 0.5 效率工作。
-        var hydroOnWaterSurface = HoverDrive.evaluateSkim(List.of(hydroSkim), List.of(), JOG,
-                false, 0, 0, false, 0, 0, 0, 0.4, true, true, 0, 0, 1, MASS, GRAVITY, DT);
-        assertFalse(hydroOnWaterSurface.supported());
+        var hydroOnWaterSurface = HoverDrive.evaluateHover(List.of(hydro), List.of(), JOG,
+                false, 0, 0, 1, 0, 0, 0, 64, 0.4, true, true, 0, 0, 1, MASS, GRAVITY, DT);
         assertEquals(0.0, hydroOnWaterSurface.forceUp(), 1e-9);
 
-        var hydroOnSeabed = HoverDrive.evaluateSkim(List.of(hydroSkim), List.of(), JOG,
-                true, 1, 0, false, 0, 0, 0, 0.6, false, true, 0, 0, 1, MASS, GRAVITY, DT);
-        assertTrue(hydroOnSeabed.supported());
-        assertEquals(500.0, hydroOnSeabed.forceUp(), 1e-6, "标称高 0.6m 处 1000N×0.5=500N 钳位上限");
+        var hydroOnSeabed = HoverDrive.evaluateHover(List.of(hydro), List.of(), JOG,
+                true, 1, 0, 1, 0, 0, 0, 64, 0.6, false, true, 0, 0, 1, MASS, GRAVITY, DT);
+        assertEquals(0.49, hydroOnSeabed.parts().getFirst().groundEffectRatio(), 1e-6);
+        assertEquals(245.0, hydroOnSeabed.forceUp(), 1e-6);
         assertEquals(200.0, hydroOnSeabed.forceFwd(), 1e-6, "独立水平推力 400N×0.5=200N");
     }
 }

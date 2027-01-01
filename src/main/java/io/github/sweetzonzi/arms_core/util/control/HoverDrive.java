@@ -2,14 +2,13 @@ package io.github.sweetzonzi.arms_core.util.control;
 
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverHorizontalAttr;
-import io.github.sweetzonzi.arms_core.common.control.attr.SkimDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 悬浮驱动（{@code skim} 地效悬浮与 {@code hover} 自由悬浮）的纯数学求解器。
+ * 悬浮驱动的物理与表现求解器。
  *
  * <p>全部方法无世界与引擎依赖，输入输出采用机体局部坐标系（前 {@code +fwd}、右 {@code +right}、
  * 竖直向上 {@code +up}），国际单位制（N、m/s、m、kg、s），倾角单位为度：
@@ -26,14 +25,8 @@ public final class HoverDrive {
 
     /** 推力偏角一阶响应时间常数（s），用于解耦“倾角 ↔ 斜距地效”代数环。 */
     public static final double TILT_RESPONSE_SECONDS = 0.12;
-    /** 自由悬浮松开升降键后的垂直定高响应时间常数（s）。 */
+    /** 松开升降键后垂直速度趋近零的响应时间常数（s）。 */
     public static final double VERTICAL_RESPONSE_SECONDS = 0.15;
-    /** 地效悬浮垂向弹簧-阻尼固有响应时间（s）。 */
-    public static final double SKIM_RESPONSE_SECONDS = 0.18;
-    /** 地效悬浮垂向阻尼比。 */
-    public static final double SKIM_DAMPING_RATIO = 0.85;
-    /** 蹲伏请求时对标称悬浮高度的缩放比例。 */
-    public static final double SKIM_CROUCH_HEIGHT_SCALE = 0.5;
     /** 世界海拔升限（ALTITUDE）下方的平滑衰减带宽度（m）。 */
     public static final double ALTITUDE_CEILING_FADE_BAND = 16.0;
     /** 相对离地高度升限（AGL）的顶部平滑衰减比例。 */
@@ -55,7 +48,7 @@ public final class HoverDrive {
     /**
      * 构造一份按当前质量与重力定标的创造模式虚拟悬浮源，直接并入 {@link #evaluateHover}。
      *
-     * <p>{@code drag_limit = 0} 使创造源在超速时自动退出，与更高速的部件自由悬浮叠加时不拖后腿；
+     * <p>{@code drag_limit = 0} 使创造源在超速时自动退出，与更高速的部件悬浮叠加时不拖后腿；
      * 爬升空载速度按当前推重比补偿，确保任意重力下满油门稳态爬升率保持 {@value #CREATIVE_CLIMB_SPEED} m/s。
      */
     public static HoverDriveAttr creativeSource(double mass, double gravity) {
@@ -111,45 +104,17 @@ public final class HoverDrive {
             double forceFwd,
             double forceRight,
             double forceUp,
-            boolean supported,
             Telemetry telemetry,
             List<PartOutput> parts
     ) {
         public static Result empty(double clearance) {
-            return new Result(0, 0, 0, false, new Telemetry(0, 0, 0, 0, clearance), List.of());
+            return new Result(0, 0, 0, new Telemetry(0, 0, 0, 0, clearance), List.of());
         }
     }
 
     // ═══════════════════════════════════════════════
     // 基础曲线与几何辅助
     // ═══════════════════════════════════════════════
-
-    /**
-     * 地效悬浮（{@code skim}）的承载倍率曲线：
-     * <ul>
-     *   <li>{@code d = h_0}（标称悬浮高）：恰为 {@code 1.0}，使作者填写的 {@code lift_force} 直接代表标称高处的额定托举力；</li>
-     *   <li>{@code 0 ≤ d < h_0}（压低压缩区）：平滑增压至 {@code 1.5}，使适度重载的机体自然下沉到更低平衡高而非直接砸地；</li>
-     *   <li>{@code h_0 < d < h_max}（外缘衰减区）：二次平滑衰减至 {@code 0.0}，偏转斜距变长或离地拉高时地效连续减弱。</li>
-     * </ul>
-     */
-    public static double skimLiftScale(double distance, double hoverHeight, double maxHeight) {
-        if (!Double.isFinite(distance) || maxHeight <= 0.0 || distance >= maxHeight) {
-            return 0.0;
-        }
-        if (distance <= 0.0) {
-            return 1.5;
-        }
-        if (distance <= hoverHeight) {
-            double compress = 1.0 - distance / hoverHeight;
-            return 1.0 + 0.5 * compress * compress;
-        }
-        double span = maxHeight - hoverHeight;
-        if (span <= EPS) {
-            return 0.0;
-        }
-        double ratio = 1.0 - (distance - hoverHeight) / span;
-        return ratio * ratio;
-    }
 
     /**
      * 二次平滑地效包络 {@code φ(d, h_max) = clamp(1 − d/h_max, 0, 1)²}，用于 {@code hover} 模式的 IGE 增升。
@@ -164,6 +129,32 @@ public final class HoverDrive {
         }
         double ratio = 1.0 - distance / maxDistance;
         return ratio * ratio;
+    }
+
+    /**
+     * 物理线程和表现更新线程按部件计算地效。物理步可提供喷流方向的探测距离，表现侧用局部平面估算。
+     *
+     * @param attr 部件的悬浮配置
+     * @param state 步初倾角和喷流探测斜距（m）
+     * @param clearance 竖直离地间隙（m），探空为 NaN
+     * @param onWater 下方表面是否为水面
+     * @param inWater 机体是否浸水，浸水时仅实体表面提供地效
+     * @param normalFwd 表面法线前向分量
+     * @param normalRight 表面法线右向分量
+     * @param normalUp 表面法线竖直分量
+     * @param pitch 俯仰角（度）
+     * @param roll 横滚角（度）
+     * @return 地效倍率，范围 [0, 1]，无有效表面或部件停用时为零
+     */
+    private static double groundEffectScale(HoverDriveAttr attr, PartState state, double clearance,
+                                            boolean onWater, boolean inWater,
+                                            double normalFwd, double normalRight, double normalUp,
+                                            double pitch, double roll) {
+        if (!Double.isFinite(clearance) || !attr.allowsGroundEffect(onWater, inWater)) return 0.0;
+        double distance = Double.isFinite(state.measuredPlumeDistance())
+                ? state.measuredPlumeDistance()
+                : obliqueDistance(clearance, normalFwd, normalRight, normalUp, pitch, roll);
+        return groundEffectEnvelope(distance, attr.groundEffectHeight());
     }
 
     /**
@@ -241,181 +232,11 @@ public final class HoverDrive {
     }
 
     // ═══════════════════════════════════════════════
-    // 地效悬浮（skim）
+    // 悬浮（hover）
     // ═══════════════════════════════════════════════
 
     /**
-     * 求解一步地效悬浮（{@code skim}）。
-     *
-     * @param attrs        完好连通的 {@code skim} 部件列表
-     * @param states       各件步初偏角状态（长度与 {@code attrs} 相同；传空或不足时缺省取 {@link PartState#ZERO}）
-     * @param weights      三档步态权重
-     * @param hasMoveInput 是否有有效水平移动输入
-     * @param dirFwd       移动意图局部前向分量（有输入时与 {@code dirRight} 共同构成单位向量）
-     * @param dirRight     移动意图局部右向分量
-     * @param crouching    是否处于压低悬浮高度请求
-     * @param velFwd       相对支撑面的局部前向速度（m/s）
-     * @param velRight     相对支撑面的局部右向速度（m/s）
-     * @param velUp        相对支撑面的竖直速度（m/s，向上为正）
-     * @param clearance    竖直离地间隙 {@code h}（m），无有效支撑面时传 {@link Double#NaN}
-     * @param onWater      当前有效支撑面是否为水面
-     * @param normalFwd    支撑面局部法线前向分量
-     * @param normalRight  支撑面局部法线右向分量
-     * @param normalUp     支撑面局部法线竖直分量
-     * @param mass         整机连通质量（kg）
-     * @param gravity      重力加速度（m/s²）
-     * @param dt           物理步长（s）
-     */
-    public static Result evaluateSkim(
-            List<SkimDriveAttr> attrs,
-            List<PartState> states,
-            double[] weights,
-            boolean hasMoveInput,
-            double dirFwd,
-            double dirRight,
-            boolean crouching,
-            double velFwd,
-            double velRight,
-            double velUp,
-            double clearance,
-            boolean onWater,
-            double normalFwd,
-            double normalRight,
-            double normalUp,
-            double mass,
-            double gravity,
-            double dt
-    ) {
-        return evaluateSkim(attrs, states, weights, hasMoveInput, dirFwd, dirRight, crouching,
-                velFwd, velRight, velUp, clearance, onWater, false,
-                normalFwd, normalRight, normalUp, mass, gravity, dt);
-    }
-
-    /**
-     * 求解一步地效悬浮（{@code skim}），支持浸水效率折减；浸入水中时忽略水面、仅对水底实体地形生效。
-     */
-    public static Result evaluateSkim(
-            List<SkimDriveAttr> attrs,
-            List<PartState> states,
-            double[] weights,
-            boolean hasMoveInput,
-            double dirFwd,
-            double dirRight,
-            boolean crouching,
-            double velFwd,
-            double velRight,
-            double velUp,
-            double clearance,
-            boolean onWater,
-            boolean inWater,
-            double normalFwd,
-            double normalRight,
-            double normalUp,
-            double mass,
-            double gravity,
-            double dt
-    ) {
-        validateStepParams(mass, gravity, dt, weights);
-        int n = attrs.size();
-        if (n == 0) {
-            return Result.empty(clearance);
-        }
-
-        double[] eff = new double[n];
-        double[] axialCap = new double[n];
-        double[] vertCap = new double[n];
-        double[] geRatio = new double[n];
-        double[] fUp = new double[n];
-        double[] hTiltCap = new double[n];
-        double[] indepHorizCap = new double[n];
-        double[] dragCap = new double[n];
-        double[] hCap = new double[n];
-        double[] brakeCap = new double[n];
-        HoverHorizontalAttr[] horiz = new HoverHorizontalAttr[n];
-
-        double totalNominalLift = 0.0;
-        for (int i = 0; i < n; i++) {
-            SkimDriveAttr attr = attrs.get(i);
-            horiz[i] = attr.horizontal();
-            eff[i] = attr.efficiency(inWater);
-            if (attr.providesLift() && eff[i] > 0.0 && (!onWater || (!inWater && attr.overWater()))) {
-                totalNominalLift += attr.liftForce() * eff[i];
-            }
-        }
-
-        double omega = 1.0 / SKIM_RESPONSE_SECONDS;
-        double dampingCoeff = 2.0 * SKIM_DAMPING_RATIO * omega;
-        boolean supported = false;
-        double totalUp = 0.0;
-
-        for (int i = 0; i < n; i++) {
-            SkimDriveAttr attr = attrs.get(i);
-            double partEff = eff[i];
-            PartState state = partState(states, i);
-            double pitch = clampAngle(state.tiltPitchDeg(), attr.horizontal().maxTiltAngle());
-            double roll = clampAngle(state.tiltRollDeg(), attr.horizontal().maxTiltAngle());
-            double thetaDeg = Math.min(Math.hypot(pitch, roll), attr.horizontal().maxTiltAngle());
-            double cosT = Math.cos(Math.toRadians(thetaDeg));
-
-            boolean surfaceValid = Double.isFinite(clearance) && (!onWater || (!inWater && attr.overWater()));
-            if (attr.providesLift() && partEff > 0.0 && surfaceValid && clearance < attr.maxHeight()) {
-                supported = true;
-            }
-
-            double dist = Double.isFinite(state.measuredPlumeDistance())
-                    ? state.measuredPlumeDistance()
-                    : obliqueDistance(clearance, normalFwd, normalRight, normalUp, pitch, roll);
-
-            double liftScale = (attr.providesLift() && partEff > 0.0 && surfaceValid)
-                    ? skimLiftScale(dist, attr.hoverHeight(), attr.maxHeight())
-                    : 0.0;
-            geRatio[i] = Math.clamp(liftScale, 0.0, 1.0);
-            axialCap[i] = attr.liftForce() * partEff * liftScale;
-            vertCap[i] = axialCap[i] * cosT;
-
-            if (vertCap[i] > 0.0 && totalNominalLift > 0.0) {
-                double mShare = mass * ((attr.liftForce() * partEff) / totalNominalLift);
-                double targetH = attr.hoverHeight() * (crouching ? SKIM_CROUCH_HEIGHT_SCALE : 1.0);
-                double dampingForce = -dampingCoeff * mShare * velUp;
-                // 防止极大步长下阻尼项一步把垂速反向拉过零。
-                if (velUp < 0.0) {
-                    dampingForce = Math.min(dampingForce, mShare * (-velUp) / dt);
-                } else if (velUp > 0.0) {
-                    dampingForce = Math.max(dampingForce, -mShare * velUp / dt);
-                }
-                double desired;
-                if (clearance <= targetH) {
-                    desired = mShare * gravity + mShare * omega * omega * (targetH - clearance) + dampingForce;
-                } else if (clearance < attr.maxHeight()) {
-                    // 高于标称高度但在最大地效范围内：仅对下坠速度做气垫缓冲，不主动继续抬升。
-                    desired = velUp < 0.0 ? Math.max(0.0, dampingForce) : 0.0;
-                } else {
-                    desired = 0.0;
-                }
-                fUp[i] = Math.clamp(desired, 0.0, vertCap[i]);
-            }
-            totalUp += fUp[i];
-
-            hTiltCap[i] = computeTiltHorizontalCap(axialCap[i], fUp[i], attr.horizontal().maxTiltAngle());
-            indepHorizCap[i] = attr.horizontal().maxForce() * partEff;
-            dragCap[i] = attr.horizontal().dragLimit() * partEff;
-            hCap[i] = indepHorizCap[i] + hTiltCap[i];
-            brakeCap[i] = attr.horizontal().effectiveBrakeCap(hCap[i], partEff);
-        }
-
-        return finishHorizontalAndTelemetry(
-                horiz, states, axialCap, fUp, hTiltCap, indepHorizCap, dragCap, hCap, brakeCap, geRatio,
-                weights, hasMoveInput, dirFwd, dirRight, velFwd, velRight,
-                mass, dt, totalUp, supported, clearance
-        );
-    }
-
-    // ═══════════════════════════════════════════════
-    // 自由悬浮（hover / VTOL）
-    // ═══════════════════════════════════════════════
-
-    /**
-     * 求解一步自由悬浮（{@code hover}）。
+     * 物理线程求解空气中、下方为实体表面或探空的一步悬浮。
      *
      * @param attrs        完好连通的 {@code hover} 部件列表
      * @param states       各件步初偏角状态
@@ -435,6 +256,7 @@ public final class HoverDrive {
      * @param mass         整机连通质量（kg）
      * @param gravity      重力加速度（m/s²）
      * @param dt           物理步长（s）
+     * @return 整机合力和各部件出力，空列表时合力为零
      */
     public static Result evaluateHover(
             List<HoverDriveAttr> attrs,
@@ -457,12 +279,16 @@ public final class HoverDrive {
             double dt
     ) {
         return evaluateHover(attrs, states, weights, hasMoveInput, dirFwd, dirRight, liftInput,
-                velFwd, velRight, velUp, worldY, clearance, false,
+                velFwd, velRight, velUp, worldY, clearance, false, false,
                 normalFwd, normalRight, normalUp, mass, gravity, dt);
     }
 
     /**
-     * 求解一步自由悬浮（{@code hover}），支持浸水效率折减（只折减各件出力上限，不改目标速度）。
+     * 物理线程求解一步悬浮。参数单位和返回值同空气中的求解，水面影响地效，浸水效率影响推力上限。
+     *
+     * @param onWater 下方表面是否为水面
+     * @param inWater 机体是否浸水
+     * @return 整机合力和各部件出力，空列表时合力为零
      */
     public static Result evaluateHover(
             List<HoverDriveAttr> attrs,
@@ -477,6 +303,7 @@ public final class HoverDrive {
             double velUp,
             double worldY,
             double clearance,
+            boolean onWater,
             boolean inWater,
             double normalFwd,
             double normalRight,
@@ -509,6 +336,8 @@ public final class HoverDrive {
         double totalDownCap = 0.0;
         double weightedDescent = 0.0;
         double descentWeightSum = 0.0;
+        double sumGeNum = 0.0;
+        double sumGeDen = 0.0;
 
         for (int i = 0; i < n; i++) {
             HoverDriveAttr attr = attrs.get(i);
@@ -525,16 +354,14 @@ public final class HoverDrive {
             double ceilScale = ceilingFactor(refHeight, attr.ceiling(), attr.ceilingMode());
             double freeLift = attr.liftForce() * partEff * ceilScale;
 
-            double phi = 0.0;
-            if (partEff > 0.0 && attr.groundEffectForce() > 0f && attr.groundEffectHeight() > 0f) {
-                double dist = Double.isFinite(state.measuredPlumeDistance())
-                        ? state.measuredPlumeDistance()
-                        : obliqueDistance(clearance, normalFwd, normalRight, normalUp, pitch, roll);
-                phi = groundEffectEnvelope(dist, attr.groundEffectHeight());
-            }
+            double phi = groundEffectScale(attr, state, clearance, onWater, inWater,
+                    normalFwd, normalRight, normalUp, pitch, roll);
+            double geForce = attr.groundEffectForce() * partEff;
+            sumGeNum += phi * geForce;
+            sumGeDen += geForce;
             geRatio[i] = phi;
 
-            axialCap[i] = freeLift + attr.groundEffectForce() * partEff * phi;
+            axialCap[i] = freeLift + geForce * phi;
             vertCap[i] = axialCap[i] * cosT;
             downCap[i] = attr.downForce() * partEff;
             totalVertCap += vertCap[i];
@@ -598,40 +425,13 @@ public final class HoverDrive {
         return finishHorizontalAndTelemetry(
                 horiz, states, axialCap, fUp, hTiltCap, indepHorizCap, dragCap, hCap, brakeCap, geRatio,
                 weights, hasMoveInput, dirFwd, dirRight, velFwd, velRight,
-                mass, dt, totalUp, false, clearance
+                mass, dt, totalUp, sumGeDen > EPS ? sumGeNum / sumGeDen : 0.0, clearance
         );
     }
 
     // ═══════════════════════════════════════════════
-    // 双端同源表现推算（零新增同步带宽）
+    // 双端同源表现推算
     // ═══════════════════════════════════════════════
-
-    /** 供双端表现层推算的统一部件摘要，避免将 {@code skim} 与 {@code hover} 逻辑复制两份。 */
-    public record PresentationSpec(
-            double liftForce,
-            double hoverHeight,
-            double maxGroundEffectDist,
-            double groundEffectForce,
-            boolean isSkim,
-            boolean overWater,
-            double underwaterEfficiency,
-            double ceiling,
-            HoverDriveAttr.CeilingMode ceilingMode,
-            HoverHorizontalAttr horizontal
-    ) {
-        public static PresentationSpec fromSkim(SkimDriveAttr attr) {
-            return new PresentationSpec(0.0, attr.hoverHeight(), attr.maxHeight(), attr.liftForce(),
-                    true, attr.overWater(), attr.underwaterEfficiency(),
-                    Float.POSITIVE_INFINITY, HoverDriveAttr.CeilingMode.ALTITUDE,
-                    attr.horizontal());
-        }
-
-        public static PresentationSpec fromHover(HoverDriveAttr attr) {
-            return new PresentationSpec(attr.liftForce(), 0.0, attr.groundEffectHeight(), attr.groundEffectForce(),
-                    false, true, attr.underwaterEfficiency(),
-                    attr.ceiling(), attr.ceilingMode(), attr.horizontal());
-        }
-    }
 
     /**
      * 双端同源本地推算：由权威速度、平滑净加速度、离地间隙与各完好部件属性推算整机 {@code arms.hover_*}
@@ -653,7 +453,7 @@ public final class HoverDrive {
      * @param dt           步长（s）
      */
     public static Result estimatePresentation(
-            List<PresentationSpec> specs,
+            List<HoverDriveAttr> specs,
             List<PartState> prevStates,
             double accelFwd,
             double accelRight,
@@ -674,7 +474,7 @@ public final class HoverDrive {
 
     /** 双端同源本地推算（支持浸水效率折减，浸入水中时忽略水面）。 */
     public static Result estimatePresentation(
-            List<PresentationSpec> specs,
+            List<HoverDriveAttr> specs,
             List<PartState> prevStates,
             double accelFwd,
             double accelRight,
@@ -708,9 +508,9 @@ public final class HoverDrive {
 
         double totalVertCap = 0.0;
         for (int i = 0; i < n; i++) {
-            PresentationSpec spec = specs.get(i);
+            HoverDriveAttr spec = specs.get(i);
             horiz[i] = spec.horizontal();
-            double partEff = inWater ? spec.underwaterEfficiency() : 1.0;
+            double partEff = spec.efficiency(inWater);
             eff[i] = partEff;
             PartState state = partState(prevStates, i);
             double pitch = clampAngle(state.tiltPitchDeg(), spec.horizontal().maxTiltAngle());
@@ -718,21 +518,11 @@ public final class HoverDrive {
             double thetaDeg = Math.min(Math.hypot(pitch, roll), spec.horizontal().maxTiltAngle());
             double cosT = Math.cos(Math.toRadians(thetaDeg));
 
-            double freeLift = 0.0;
-            if (!spec.isSkim()) {
-                double refH = spec.ceilingMode() == HoverDriveAttr.CeilingMode.AGL ? clearance : worldY;
-                freeLift = spec.liftForce() * partEff * ceilingFactor(refH, spec.ceiling(), spec.ceilingMode());
-            }
-            boolean geValid = partEff > 0.0 && spec.groundEffectForce() > 0.0 && spec.maxGroundEffectDist() > 0.0
-                    && Double.isFinite(clearance) && (!onWater || (!inWater && spec.overWater()));
-            double liftScale = 0.0;
-            if (geValid) {
-                double dist = obliqueDistance(clearance, 0.0, 0.0, 1.0, pitch, roll);
-                liftScale = spec.isSkim()
-                        ? skimLiftScale(dist, spec.hoverHeight(), spec.maxGroundEffectDist())
-                        : groundEffectEnvelope(dist, spec.maxGroundEffectDist());
-            }
-            geRatio[i] = Math.clamp(liftScale, 0.0, 1.0);
+            double refH = spec.ceilingMode() == HoverDriveAttr.CeilingMode.AGL ? clearance : worldY;
+            double freeLift = spec.liftForce() * partEff * ceilingFactor(refH, spec.ceiling(), spec.ceilingMode());
+            double liftScale = groundEffectScale(spec, state, clearance, onWater, inWater,
+                    0.0, 0.0, 1.0, pitch, roll);
+            geRatio[i] = liftScale;
             axialCap[i] = freeLift + spec.groundEffectForce() * partEff * liftScale;
             vertCap[i] = axialCap[i] * cosT;
             totalVertCap += vertCap[i];
@@ -830,7 +620,7 @@ public final class HoverDrive {
                 sumGeDen > EPS ? Math.clamp(sumGeNum / sumGeDen, 0.0, 1.0) : 0.0,
                 clearance
         );
-        return new Result(estHorizFwd, estHorizRight, estVertTotal, false, telemetry, List.copyOf(outputs));
+        return new Result(estHorizFwd, estHorizRight, estVertTotal, telemetry, List.copyOf(outputs));
     }
 
     // ═══════════════════════════════════════════════
@@ -857,7 +647,7 @@ public final class HoverDrive {
             double mass,
             double dt,
             double totalUp,
-            boolean supported,
+            double groundEffectRatio,
             double clearance
     ) {
         int n = horiz.length;
@@ -930,8 +720,6 @@ public final class HoverDrive {
         double sumPitchNum = 0.0;
         double sumRollNum = 0.0;
         double sumTiltWeight = 0.0;
-        double sumGeNum = 0.0;
-        double sumGeDen = 0.0;
 
         for (int i = 0; i < n; i++) {
             double pf;
@@ -978,20 +766,16 @@ public final class HoverDrive {
                 sumRollNum += out.nextTiltRollDeg() * tw;
                 sumTiltWeight += tw;
             }
-            if (geRatio[i] > 0.0 || axialCap[i] > 0.0) {
-                sumGeNum += geRatio[i] * Math.max(axialCap[i], 1.0);
-                sumGeDen += Math.max(axialCap[i], 1.0);
-            }
         }
 
         Telemetry telemetry = new Telemetry(
                 sumThrustDen > EPS ? Math.clamp(sumThrustNum / sumThrustDen, 0.0, 1.0) : 0.0,
                 sumTiltWeight > EPS ? sumPitchNum / sumTiltWeight : 0.0,
                 sumTiltWeight > EPS ? sumRollNum / sumTiltWeight : 0.0,
-                sumGeDen > EPS ? Math.clamp(sumGeNum / sumGeDen, 0.0, 1.0) : 0.0,
+                Math.clamp(groundEffectRatio, 0.0, 1.0),
                 clearance
         );
-        return new Result(execFwd, execRight, totalUp, supported, telemetry, List.copyOf(outputs));
+        return new Result(execFwd, execRight, totalUp, telemetry, List.copyOf(outputs));
     }
 
     private static PartOutput buildPartOutput(

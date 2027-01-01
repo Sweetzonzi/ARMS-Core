@@ -3,7 +3,7 @@ package io.github.sweetzonzi.arms_core.common.control.attr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.Gait;
 
 /**
- * 悬浮模式（{@code skim} 与 {@code hover}）共用的水平驱动参数。
+ * 悬浮的水平驱动参数，适用于自由升力、地效升力与独立水平推进部件。
  *
  * <p>与 {@link LegDriveAttr} 共享同一套力速曲线语义，差异在于：
  * <ul>
@@ -35,10 +35,6 @@ public record HoverHorizontalAttr(
 ) {
     /** 允许配置的最大推力偏转角（度）。 */
     public static final float MAX_ALLOWED_TILT_DEGREES = 60f;
-
-    public static final HoverHorizontalAttr DEFAULT_SKIM = new HoverHorizontalAttr(
-            0f, 0f, 3.0f, 10.0f, 18.0f, Float.NaN, 0.3f, 0f
-    );
 
     public static final HoverHorizontalAttr DEFAULT_HOVER = new HoverHorizontalAttr(
             0f, 0f, 4.0f, 9.0f, 18.0f, Float.NaN, 0.8f, 0f

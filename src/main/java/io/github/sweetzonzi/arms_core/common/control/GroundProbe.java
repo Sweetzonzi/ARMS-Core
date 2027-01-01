@@ -57,9 +57,8 @@ final class GroundProbe {
     record Hit(float gap, float surfaceY, Vector3f normal, @Nullable PhysicsRigidBody deck,
                Vector3f deckVelocity) {}
 
-    /** 悬浮模式探测到的下方有效支撑面（固体地形、物理甲板或流体液面）。 */
-    record HoverSurface(float clearance, float surfaceY, Vector3f normal, boolean water,
-                        @Nullable PhysicsRigidBody deck, Vector3f deckVelocity) {}
+    /** 悬浮测高结果只用于升力与表现，接地状态由独立的地面接触探测决定。 */
+    record HoverSurface(float clearance, Vector3f normal, boolean water) {}
 
     record Diagnostics(float startY, float endY, int rawResults, int rejectedOwner,
                        int rejectedContact, int rejectedGroup, int rejectedNormal,
@@ -353,11 +352,18 @@ final class GroundProbe {
     }
 
     /**
-     * 悬浮模式（{@code skim} 与 {@code hover}）的下方支撑面探测：同时核验固体地形／物理甲板与可选的 Spark-Core
-     * 物理线程流体液面，返回允许射程内最高且法线合格的表面。
+     * 物理线程查询控制器下方的地形、物理甲板和可选流体液面。
      *
+     * @param space 当前物理空间
+     * @param physicsLevel 流体采样所用物理世界，缺省时只查询实体表面
+     * @param owner 控制器刚体，探测时排除自身
+     * @param motion 本步连通装配体，用于排除自身部件
+     * @param center 控制器中心的世界坐标（m）
+     * @param soleY 控制器底面的世界高度（m）
      * @param maxRange     向下最大探测距离（m），须为正
-     * @param includeWater 是否把流体液面视为有效支撑面（使用 {@link PhysicsLevel#sampleFluid}，物理线程安全）
+     * @param includeWater 是否使用 {@link PhysicsLevel#sampleFluid} 采样液面
+     * @param riding 当前乘坐的装配体，未乘坐时为空
+     * @return 量程内最高的有效表面，量程非正或探空时为空
      */
     @Nullable
     HoverSurface probeHoverSurface(PhysicsSpace space, @Nullable PhysicsLevel physicsLevel,
@@ -374,12 +380,10 @@ final class GroundProbe {
                 ? sampleWaterSurfaceY(physicsLevel, center.x, center.z, soleY, maxRange)
                 : Float.NaN;
         if (Float.isFinite(waterY) && (bestSolid == null || waterY > bestSolid.surfaceY)) {
-            return new HoverSurface(Math.max(0f, soleY - waterY), waterY, new Vector3f(Vector3f.UNIT_Y),
-                    true, null, new Vector3f());
+            return new HoverSurface(Math.max(0f, soleY - waterY), new Vector3f(Vector3f.UNIT_Y), true);
         }
         if (bestSolid != null) {
-            return new HoverSurface(Math.max(0f, bestSolid.gap), bestSolid.surfaceY, bestSolid.normal,
-                    false, bestSolid.deck, bestSolid.deckVelocity);
+            return new HoverSurface(Math.max(0f, bestSolid.gap), bestSolid.normal, false);
         }
         return null;
     }

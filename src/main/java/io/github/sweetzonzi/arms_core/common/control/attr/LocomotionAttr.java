@@ -19,11 +19,11 @@ import java.util.Optional;
 
 /** 单个身体变体授予的运动能力。支撑点名称只在该变体内有效。 */
 public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, Mode<Drive> driving,
-                             Mode<Slide> sliding, Mode<Skim> skimming, Mode<Hover> hovering,
+                             Mode<Slide> sliding, Mode<Hover> hovering,
                              Optional<ThrusterRules> flight,
                              PushOff pushOff, ThrusterRules thrusters) {
     public static final LocomotionAttr NONE = new LocomotionAttr(
-            Map.of(), Mode.empty(), Mode.empty(), Mode.empty(), Mode.empty(), Mode.empty(), Optional.empty(), PushOff.NONE, ThrusterRules.NONE);
+            Map.of(), Mode.empty(), Mode.empty(), Mode.empty(), Mode.empty(), Optional.empty(), PushOff.NONE, ThrusterRules.NONE);
 
     /** 各模式的驱动能力与喷口授权独立。纯授权块只含 thrusters，不构造带默认牵引和支撑的驱动件。 */
     public record Mode<T>(Optional<T> drive, ThrusterRules jets) {
@@ -46,7 +46,6 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
     public Optional<Walk> walk() { return walking.drive; }
     public Optional<Drive> drive() { return driving.drive; }
     public Optional<Slide> slide() { return sliding.drive; }
-    public Optional<Skim> skim() { return skimming.drive; }
     public Optional<Hover> hover() { return hovering.drive; }
 
     /** 取本模式的覆盖层，缺少的动作由本件通用表提供。 */
@@ -55,7 +54,6 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
             case WALK -> walking.jets;
             case DRIVE -> driving.jets;
             case SLIDE -> sliding.jets;
-            case SKIM -> skimming.jets;
             case HOVER -> hovering.jets;
             case FLIGHT -> flight.orElse(ThrusterRules.NONE);
         };
@@ -192,7 +190,7 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
         ).apply(i, Drive::new));
     }
 
-    /** 悬浮模式（skim 与 hover）共用的平铺水平字段。 */
+    /** 悬浮部件平铺在驱动配置中的水平推力与制动参数。 */
     private static MapCodec<HoverHorizontalAttr> horizontalFields(HoverHorizontalAttr defaults) {
         return RecordCodecBuilder.mapCodec(i -> i.group(
                 FORCE.optionalFieldOf("max_force", defaults.maxForce()).forGetter(HoverHorizontalAttr::maxForce),
@@ -211,40 +209,8 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
                 new HoverHorizontalAttr(force, drag, walk, jog, sprint, brake.orElse(Float.NaN), assist, tilt)));
     }
 
-    /** 单个部件的地效悬浮配置，平铺水平驱动字段。 */
-    public record Skim(List<String> supports, SkimDriveAttr skim) {}
-
-    /** 单个部件的自由悬浮（VTOL）配置，平铺水平驱动字段。 */
+    /** 单个部件的悬浮配置，可组合自由升力、地效升力和独立水平推进。 */
     public record Hover(HoverDriveAttr hover) {}
-
-    private static Codec<Skim> skimCodec() {
-        return RecordCodecBuilder.<RawSkim>create(i -> i.group(
-                NAME.listOf().optionalFieldOf("supports", List.of()).forGetter(RawSkim::supports),
-                FORCE.optionalFieldOf("lift_force", 0f).forGetter(RawSkim::lift),
-                SPEED.optionalFieldOf("hover_height", SkimDriveAttr.DEFAULT_HOVER_HEIGHT).forGetter(RawSkim::hoverH),
-                SPEED.optionalFieldOf("max_height").forGetter(RawSkim::maxH),
-                Codec.BOOL.optionalFieldOf("over_water", SkimDriveAttr.DEFAULT_OVER_WATER).forGetter(RawSkim::water),
-                Codec.floatRange(0f, 1f).optionalFieldOf("underwater_efficiency", SkimDriveAttr.DEFAULT_UNDERWATER_EFFICIENCY)
-                        .forGetter(RawSkim::underwaterEff),
-                horizontalFields(HoverHorizontalAttr.DEFAULT_SKIM).forGetter(RawSkim::horiz)
-        ).apply(i, RawSkim::new)).flatXmap(raw -> {
-            float maxH = raw.maxH().orElse(2f * raw.hoverH());
-            if (maxH < raw.hoverH()) return DataResult.error(() -> "skim 的 max_height 不能小于 hover_height");
-            if (raw.lift() <= 0f && raw.horiz().maxForce() <= 0f) {
-                return DataResult.error(() -> "skim 的 lift_force 与 max_force 不能同时为 0");
-            }
-            return DataResult.success(new Skim(raw.supports(),
-                    new SkimDriveAttr(raw.lift(), raw.hoverH(), maxH, raw.water(), raw.underwaterEff(), raw.horiz())));
-        }, skim -> {
-            var s = skim.skim();
-            return DataResult.success(new RawSkim(skim.supports(), s.liftForce(), s.hoverHeight(),
-                    s.maxHeight() == 2f * s.hoverHeight() ? Optional.empty() : Optional.of(s.maxHeight()),
-                    s.overWater(), s.underwaterEfficiency(), s.horizontal()));
-        });
-    }
-
-    private record RawSkim(List<String> supports, float lift, float hoverH, Optional<Float> maxH,
-                           boolean water, float underwaterEff, HoverHorizontalAttr horiz) {}
 
     private static Codec<Hover> hoverCodec() {
         return RecordCodecBuilder.<RawHover>create(i -> i.group(
@@ -257,12 +223,13 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
                         .forGetter(RawHover::ceilingMode),
                 FORCE.optionalFieldOf("ground_effect_force", 0f).forGetter(RawHover::geForce),
                 FORCE.optionalFieldOf("ground_effect_height", 0f).forGetter(RawHover::geHeight),
+                Codec.BOOL.optionalFieldOf("over_water", true).forGetter(RawHover::overWater),
                 Codec.floatRange(0f, 1f).optionalFieldOf("underwater_efficiency", HoverDriveAttr.DEFAULT_UNDERWATER_EFFICIENCY)
                         .forGetter(RawHover::underwaterEff),
                 horizontalFields(HoverHorizontalAttr.DEFAULT_HOVER).forGetter(RawHover::horiz)
         ).apply(i, RawHover::new)).flatXmap(raw -> {
-            if (raw.lift() <= 0f && raw.horiz().maxForce() <= 0f) {
-                return DataResult.error(() -> "hover 的 lift_force 与 max_force 不能同时为 0");
+            if (raw.lift() <= 0f && raw.geForce() <= 0f && raw.horiz().maxForce() <= 0f) {
+                return DataResult.error(() -> "hover 的 lift_force、ground_effect_force 和 max_force 至少有一项为正");
             }
             if (raw.geForce() > 0f && raw.geHeight() <= 0f) {
                 return DataResult.error(() -> "hover 配置 ground_effect_force 时 ground_effect_height 必须为正");
@@ -276,22 +243,21 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
             }
             return DataResult.success(new Hover(new HoverDriveAttr(raw.lift(), raw.down(), raw.climb(),
                     raw.descent().orElse(raw.climb()), ceil, raw.ceilingMode(), raw.geForce(), raw.geHeight(),
-                    raw.underwaterEff(), raw.horiz())));
+                    raw.overWater(), raw.underwaterEff(), raw.horiz())));
         }, hover -> {
             var h = hover.hover();
             return DataResult.success(new RawHover(h.liftForce(), h.downForce(), h.climbSpeed(),
                     h.descentSpeed() == h.climbSpeed() ? Optional.empty() : Optional.of(h.descentSpeed()),
                     h.hasCeiling() ? Optional.of(h.ceiling()) : Optional.empty(),
                     h.ceilingMode(), h.groundEffectForce(), h.groundEffectHeight(),
-                    h.underwaterEfficiency(), h.horizontal()));
+                    h.overWater(), h.underwaterEfficiency(), h.horizontal()));
         });
     }
 
     private record RawHover(float lift, float down, float climb, Optional<Float> descent,
                             Optional<Float> ceiling, HoverDriveAttr.CeilingMode ceilingMode,
-                            float geForce, float geHeight, float underwaterEff, HoverHorizontalAttr horiz) {}
+                            float geForce, float geHeight, boolean overWater, float underwaterEff, HoverHorizontalAttr horiz) {}
 
-    private static final Codec<Skim> SKIM_CODEC = skimCodec();
     private static final Codec<Hover> HOVER_CODEC = hoverCodec();
 
     private static final Codec<LocomotionAttr> CODEC = RecordCodecBuilder.<LocomotionAttr>create(i -> i.group(
@@ -300,7 +266,6 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
             Mode.field("walk", Walk.CODEC).forGetter(LocomotionAttr::walking),
             Mode.field("drive", Drive.CODEC).forGetter(LocomotionAttr::driving),
             Mode.field("slide", Slide.CODEC).forGetter(LocomotionAttr::sliding),
-            Mode.field("skim", SKIM_CODEC).forGetter(LocomotionAttr::skimming),
             Mode.field("hover", HOVER_CODEC).forGetter(LocomotionAttr::hovering),
             ThrusterRules.CODEC.optionalFieldOf("thrusters", ThrusterRules.NONE).codec()
                     .optionalFieldOf("flight").forGetter(LocomotionAttr::flight),
@@ -313,8 +278,7 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
         }
         for (var refs : List.of(attr.walk().map(Walk::supports).orElse(List.of()),
                 attr.drive().map(Drive::supports).orElse(List.of()),
-                attr.slide().map(Slide::supports).orElse(List.of()),
-                attr.skim().map(Skim::supports).orElse(List.of()))) {
+                attr.slide().map(Slide::supports).orElse(List.of()))) {
             for (var name : refs) {
                 if (!attr.supports.containsKey(name)) return DataResult.error(() -> "未定义支撑点 " + name);
             }
@@ -334,25 +298,24 @@ public record LocomotionAttr(Map<String, Support> supports, Mode<Walk> walking, 
         return DataResult.success(new LocomotionAttr(Map.of(),
                 new Mode<>(legacy.filter(m -> m.contains(LocomotionMode.WALK)).map(m -> new Walk(List.of(), DEFAULT_LEG, WalkSounds.NONE)), ThrusterRules.NONE),
                 new Mode<>(legacy.filter(m -> m.contains(LocomotionMode.DRIVE)).map(m -> new Drive(List.of(), Drive.DEFAULT)), ThrusterRules.NONE),
-                Mode.empty(), Mode.empty(), Mode.empty(), Optional.empty(), PushOff.NONE, ThrusterRules.NONE));
+                Mode.empty(), Mode.empty(), Optional.empty(), PushOff.NONE, ThrusterRules.NONE));
     }, attr -> DataResult.success(Pair.of(attr.isEmpty() ? Optional.empty() : Optional.of(attr), Optional.empty())));
 
     public boolean isEmpty() {
         return !hasDrive() && thrusters.actions().isEmpty() && walking.jets.actions().isEmpty()
                 && driving.jets.actions().isEmpty() && sliding.jets.actions().isEmpty()
-                && skimming.jets.actions().isEmpty() && hovering.jets.actions().isEmpty();
+                && hovering.jets.actions().isEmpty();
     }
 
     /** 声明过运动能力的机体在末件损毁后保持失能，纯喷口部件不影响兼容腿。 */
     public boolean hasDrive() {
-        return walk().isPresent() || drive().isPresent() || slide().isPresent() || skim().isPresent() || hover().isPresent() || flight.isPresent();
+        return walk().isPresent() || drive().isPresent() || slide().isPresent() || hover().isPresent() || flight.isPresent();
     }
 
     public int mask() {
         return (walk().isPresent() ? LocomotionMode.WALK.bit() : 0)
                 | (drive().isPresent() ? LocomotionMode.DRIVE.bit() : 0)
                 | (slide().isPresent() ? LocomotionMode.SLIDE.bit() : 0)
-                | (skim().filter(s -> s.skim().providesLift()).isPresent() ? LocomotionMode.SKIM.bit() : 0)
                 | (hover().filter(h -> h.hover().providesLift()).isPresent() ? LocomotionMode.HOVER.bit() : 0)
                 | (flight.isPresent() ? LocomotionMode.FLIGHT.bit() : 0);
     }

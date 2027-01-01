@@ -9,7 +9,6 @@ import com.jme3.math.Vector3f;
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.HoverHorizontalAttr;
 import io.github.sweetzonzi.arms_core.common.control.attr.MechaControlAttr;
-import io.github.sweetzonzi.arms_core.common.control.attr.SkimDriveAttr;
 import io.github.sweetzonzi.arms_core.common.control.state.domain.LocomotionMode;
 import org.junit.jupiter.api.Test;
 
@@ -18,7 +17,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 真实 Bullet {@link PhysicsSpace} 上的 {@code skim} 与部件版 {@code hover} 集成测试：
+ * 真实 Bullet {@link PhysicsSpace} 上的地效升力与自由升力集成测试，
  * 验证 {@link MechaCharacter}、{@link GroundProbe} 与 {@link MechaRootConstraint} 联调行为。
  */
 class HoverPhysicsTest {
@@ -38,40 +37,64 @@ class HoverPhysicsTest {
     }
 
     @Test
-    void skimFloatsAboveTerrainFloorAndAcceleratesHorizontally() {
+    void pureGroundEffectClimbsHoldsAndAcceleratesAboveTheFloor() {
         var space = createFlatFloorSpace(20f, 20f);
         var rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
         float halfH = MechaControlAttr.DEFAULT.height() * 0.5f;
         rig.setPhysicsLocation(new Vector3f(0f, halfH + 0.3f, 0f));
         rig.enter();
 
-        var skim = new SkimDriveAttr(1100f, 0.6f, 1.8f, true, 0f,
+        var cushion = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 2000f, 2f, 0f,
                 new HoverHorizontalAttr(400f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 10f));
-        var parts = List.of(new LocomotionAssembly.SkimPart(null, skim));
+        var parts = List.of(new LocomotionAssembly.HoverPart(null, cushion));
 
-        // 悬停稳定 2.5 秒：应浮在约 0.6 m 高度而非压在地板上。
+        // 短按上升，松开后依靠地效抵消重力。
         for (int i = 0; i < 250; i++) {
-            rig.setSkimInput(parts, JOG, false, 1.8f, true);
+            rig.setHoverInput(i < 12, false, false);
+            rig.setHoverDriveInput(parts, JOG, 2f, false);
             rig.prePhysicsTick(DT, rig.motion, rig.root, rig.joint, Transform.IDENTITY, 0f,
-                    true, true, null, LocomotionMode.SKIM, ControllerState.ACTIVE);
+                    true, true, null, LocomotionMode.HOVER, ControllerState.ACTIVE);
             space.update(DT, 0);
         }
-        assertTrue(rig.isSupported(), "地效范围内应判定为有支撑");
+        assertFalse(rig.isSupported(), "地效托举不提供地面接触");
         float clearance = rig.getHoverClearance();
         assertTrue(Float.isFinite(clearance) && clearance > 0.45f && clearance < 0.75f,
-                "应稳定浮在标称 0.6m 附近，实际 clearance=" + clearance);
+                "松开上升应保持低空悬停，实际 clearance=" + clearance);
 
         // 向前加速 1 秒：应平滑提速至接近巡航速度且保持悬浮。
         rig.setBodyYaw(0f);
         rig.setMoveIntent(1f, 0f);
         for (int i = 0; i < 100; i++) {
-            rig.setSkimInput(parts, JOG, false, 1.8f, true);
+            rig.setHoverDriveInput(parts, JOG, 2f, false);
             rig.prePhysicsTick(DT, rig.motion, rig.root, rig.joint, Transform.IDENTITY, 0f,
-                    true, true, null, LocomotionMode.SKIM, ControllerState.ACTIVE);
+                    true, true, null, LocomotionMode.HOVER, ControllerState.ACTIVE);
             space.update(DT, 0);
         }
-        assertTrue(rig.getLinearVelocity(null).z > 4.0f, "skim 应向前明显加速");
-        assertTrue(rig.isSupported(), "平地加速过程应保持地效支撑");
+        assertTrue(rig.getLinearVelocity(null).z > 4.0f, "纯地效机体应向前明显加速");
+        assertFalse(rig.isSupported());
+        assertEquals(clearance, rig.getHoverClearance(), 0.05f, "平地加速过程中应保持悬浮");
+    }
+
+    @Test
+    void pureGroundEffectFallsWithoutAReachableSurfaceEvenWithClimbHeld() {
+        var space = createFlatFloorSpace(20f, 20f);
+        var rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
+        rig.setPhysicsLocation(new Vector3f(0f, MechaControlAttr.DEFAULT.height() * 0.5f + 5f, 0f));
+        rig.enter();
+        var cushion = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 2000f, 2f, 0f, HoverHorizontalAttr.DEFAULT_HOVER);
+        var parts = List.of(new LocomotionAssembly.HoverPart(null, cushion));
+        rig.setHoverInput(true, false, false);
+        for (int i = 0; i < 30; i++) {
+            rig.setHoverDriveInput(parts, JOG, 2f, false);
+            rig.prePhysicsTick(DT, rig.motion, rig.root, rig.joint, Transform.IDENTITY, 0f,
+                    true, true, null, LocomotionMode.HOVER, ControllerState.ACTIVE);
+            space.update(DT, 0);
+        }
+        assertTrue(Float.isNaN(rig.getHoverClearance()));
+        assertTrue(rig.getLinearVelocity(null).y < -2.5f);
+        assertEquals(0f, rig.getLastAppliedForce().y, 1e-4f);
     }
 
     @Test
@@ -112,7 +135,7 @@ class HoverPhysicsTest {
     }
 
     @Test
-    void underwaterSkimDisablesAirCushionButAllowsHydroSkimAboveSeabed() {
+    void underwaterEfficiencyGatesGroundEffectAboveSeabed() {
         var space = createFlatFloorSpace(20f, 20f);
         var rig = new VirtualCharacterRig(MechaControlAttr.DEFAULT, space);
         float halfH = MechaControlAttr.DEFAULT.height() * 0.5f;
@@ -120,30 +143,34 @@ class HoverPhysicsTest {
         rig.enter();
 
         // 常规气垫（underwater_efficiency = 0）浸水后应关闭地效托举并回落到水底地形。
-        var airSkim = new SkimDriveAttr(1100f, 0.6f, 1.8f, true, 0f,
+        var air = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 2000f, 2f, 0f,
                 new HoverHorizontalAttr(400f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 0f));
-        var airParts = List.of(new LocomotionAssembly.SkimPart(null, airSkim));
+        var airParts = List.of(new LocomotionAssembly.HoverPart(null, air));
+        rig.setHoverInput(true, false, false);
         for (int i = 0; i < 150; i++) {
-            rig.setSkimInput(airParts, JOG, false, 1.8f, true, true, false);
+            rig.setHoverDriveInput(airParts, JOG, 2f, false, true);
             rig.prePhysicsTick(DT, rig.motion, rig.root, rig.joint, Transform.IDENTITY, 0f,
-                    true, true, null, LocomotionMode.SKIM, ControllerState.ACTIVE);
+                    true, true, null, LocomotionMode.HOVER, ControllerState.ACTIVE);
             space.update(DT, 0);
         }
         assertEquals(0f, rig.getLastAppliedForce().length(), 1e-4f, "水下空气气垫不应输出推力");
         assertTrue(rig.getPhysicsLocation(null).y - halfH < 0.15f, "空气气垫浸水后应沉落到水底");
 
         // 水下贴底机构（underwater_efficiency = 0.8）应能从水底重新浮起并稳定贴底悬浮。
-        var hydroSkim = new SkimDriveAttr(1400f, 0.6f, 1.8f, true, 0.8f,
+        var hydro = new HoverDriveAttr(0f, 0f, 6f, 6f, Float.POSITIVE_INFINITY,
+                HoverDriveAttr.CeilingMode.ALTITUDE, 2500f, 2f, 0.8f,
                 new HoverHorizontalAttr(400f, 0f, 3f, 10f, 18f, Float.NaN, 0.3f, 0f));
-        var hydroParts = List.of(new LocomotionAssembly.SkimPart(null, hydroSkim));
+        var hydroParts = List.of(new LocomotionAssembly.HoverPart(null, hydro));
         for (int i = 0; i < 250; i++) {
-            rig.setSkimInput(hydroParts, JOG, false, 1.8f, true, true, true);
+            rig.setHoverInput(i < 15, false, false);
+            rig.setHoverDriveInput(hydroParts, JOG, 2f, false, true);
             rig.prePhysicsTick(DT, rig.motion, rig.root, rig.joint, Transform.IDENTITY, 0f,
-                    true, true, null, LocomotionMode.SKIM, ControllerState.ACTIVE);
+                    true, true, null, LocomotionMode.HOVER, ControllerState.ACTIVE);
             space.update(DT, 0);
         }
         float clearance = rig.getHoverClearance();
-        assertTrue(rig.isSupported() && Float.isFinite(clearance) && clearance > 0.45f && clearance < 0.75f,
+        assertTrue(!rig.isSupported() && Float.isFinite(clearance) && clearance > 0.45f && clearance < 0.75f,
                 "水下贴底机构应稳定浮在水底 0.6m 附近，实际 clearance=" + clearance);
     }
 }

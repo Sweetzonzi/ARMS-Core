@@ -11,11 +11,11 @@ public enum LocomotionMode {
     WALK("walk", 1),
     DRIVE("drive", 2),
     HOVER("hover", 4),
-    SKIM("skim", 8),
+    // 能力位按协议固定，8 保留。
     SLIDE("slide", 16),
     FLIGHT("flight", 32);
 
-    public static final List<LocomotionMode> GROUND_MODES = List.of(WALK, DRIVE, SLIDE, SKIM);
+    public static final List<LocomotionMode> GROUND_MODES = List.of(WALK, DRIVE, SLIDE);
 
     private static final LocomotionMode[] ORDER = values();
     public static final Codec<LocomotionMode> CODEC = Codec.STRING.comapFlatMap(name -> {
